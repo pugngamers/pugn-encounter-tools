@@ -76,7 +76,11 @@ def verify(folder, manifest=MANIFEST):
 def install_local(source, manifest=MANIFEST):
     destination=local_root(manifest)
     if destination.exists():
-        return verify(destination,manifest)
+        try:
+            return verify(destination,manifest)
+        except (OSError, ValueError):
+            # Never replace or delete an invalid cache until a new source is verified.
+            pass
     destination.parent.mkdir(parents=True,exist_ok=True)
     _,files=required(manifest)
     stage=Path(tempfile.mkdtemp(prefix=".compat-",dir=destination.parent))
@@ -88,7 +92,19 @@ def install_local(source, manifest=MANIFEST):
             with out.open("xb") as f:
                 f.write(raw)
         verify(stage,manifest)
-        stage.rename(destination)
+        if destination.exists():
+            # Preserve the invalid cache locally rather than deleting it. The
+            # verified staged files are complete before any rename occurs.
+            import uuid
+            backup=destination.with_name(destination.name+'.invalid-'+uuid.uuid4().hex)
+            destination.rename(backup)
+            try:
+                stage.rename(destination)
+            except OSError:
+                backup.rename(destination)
+                raise
+        else:
+            stage.rename(destination)
         return destination
     finally:
         if stage.exists():
@@ -97,7 +113,9 @@ def install_local(source, manifest=MANIFEST):
 
 def find_previous_data(root=ROOT, manifest=MANIFEST):
     """Search only this installation and its Setup-created sibling backups."""
-    root=Path(root)
+    # Windows may provide an 8.3 short name (e.g. RUNNER~1). Canonicalize
+    # the installation parent before checking descendants for redirection.
+    root=Path(root).resolve()
     candidates=[root/"modules"/"data"]
     candidates.extend(
         p/"modules"/"data" for p in sorted(
@@ -116,7 +134,7 @@ def find_previous_data(root=ROOT, manifest=MANIFEST):
 
 def selected_data_folder(folder, manifest=MANIFEST):
     """Accept an old installation folder, a modules folder, or data itself."""
-    folder=Path(folder)
+    folder=Path(folder).resolve()
     for candidate in (folder,folder/"modules"/"data",folder/"data"):
         try:
             return verify(candidate,manifest)
@@ -131,8 +149,12 @@ def require_for_launch(parent):
     from tkinter import filedialog, messagebox
     dest=local_root()
     if dest.exists():
-        verify(dest)
-        return True
+        try:
+            verify(dest)
+            return True
+        except (OSError, ValueError):
+            messagebox.showwarning('Game support files need repair',
+                'The previously imported game support files are incomplete or changed. Choose a matching local copy to repair them. Your saves and old files will be kept.',parent=parent)
 
     previous=find_previous_data()
     if previous is not None:

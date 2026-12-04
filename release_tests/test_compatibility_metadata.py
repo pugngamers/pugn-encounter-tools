@@ -81,7 +81,7 @@ class CompatibilityTests(unittest.TestCase):
             file.parent.mkdir(parents=True)
             file.write_bytes(raw)
         selected=c.find_previous_data(install,self.manifest)
-        self.assertEqual(selected,self.root/"PokeBotTurbo.backup-20261204-100000.000"/"modules"/"data")
+        self.assertEqual(selected,(self.root/"PokeBotTurbo.backup-20261204-100000.000"/"modules"/"data").resolve())
         self.assertEqual((selected/self.name).read_bytes(),self.raw)
 
     def test_find_previous_data_returns_none_without_matching_files(self):
@@ -96,6 +96,21 @@ class CompatibilityTests(unittest.TestCase):
         file.parent.mkdir(parents=True)
         file.write_bytes(self.raw)
         for selected in (install,install/"modules",data):
-            self.assertEqual(c.selected_data_folder(selected,self.manifest),data)
+            self.assertEqual(c.selected_data_folder(selected,self.manifest),data.resolve())
         with self.assertRaises(ValueError):
             c.selected_data_folder(self.root/"wrong",self.manifest)
+
+
+    def test_repair_preserves_invalid_cache_and_requires_valid_source(self):
+        dest=c.install_local(self.source,self.manifest)
+        (dest/self.name).write_bytes(b"broken")
+        self.data.write_bytes(b"wrong")
+        with self.assertRaises(ValueError):
+            c.install_local(self.source,self.manifest)
+        self.assertEqual((dest/self.name).read_bytes(),b"broken")
+        self.data.write_bytes(self.raw)
+        self.assertEqual(c.install_local(self.source,self.manifest),dest)
+        self.assertEqual((dest/self.name).read_bytes(),self.raw)
+        backups=list(dest.parent.glob(dest.name+".invalid-*"))
+        self.assertEqual(len(backups),1)
+        self.assertEqual((backups[0]/self.name).read_bytes(),b"broken")
