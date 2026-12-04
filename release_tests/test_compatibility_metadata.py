@@ -70,3 +70,32 @@ class CompatibilityTests(unittest.TestCase):
         self.write({self.name:self.record,self.name.upper():self.record})
         with self.assertRaises(ValueError):
             c.required(self.manifest)
+
+
+    def test_find_previous_data_ignores_newer_wrong_backup(self):
+        install=self.root/"PokeBotTurbo"
+        install.mkdir()
+        for stamp,raw in (("20261204-100000.000",self.raw),("20261204-110000.000",b"wrong")):
+            folder=self.root/("PokeBotTurbo.backup-"+stamp)/"modules"/"data"
+            file=folder/self.name
+            file.parent.mkdir(parents=True)
+            file.write_bytes(raw)
+        selected=c.find_previous_data(install,self.manifest)
+        self.assertEqual(selected,self.root/"PokeBotTurbo.backup-20261204-100000.000"/"modules"/"data")
+        self.assertEqual((selected/self.name).read_bytes(),self.raw)
+
+    def test_find_previous_data_returns_none_without_matching_files(self):
+        install=self.root/"PokeBotTurbo"
+        install.mkdir()
+        self.assertIsNone(c.find_previous_data(install,self.manifest))
+
+    def test_select_installation_modules_or_data(self):
+        install=self.root/"old"
+        data=install/"modules"/"data"
+        file=data/self.name
+        file.parent.mkdir(parents=True)
+        file.write_bytes(self.raw)
+        for selected in (install,install/"modules",data):
+            self.assertEqual(c.selected_data_folder(selected,self.manifest),data)
+        with self.assertRaises(ValueError):
+            c.selected_data_folder(self.root/"wrong",self.manifest)

@@ -95,6 +95,36 @@ def install_local(source, manifest=MANIFEST):
             shutil.rmtree(stage)
 
 
+def find_previous_data(root=ROOT, manifest=MANIFEST):
+    """Search only this installation and its Setup-created sibling backups."""
+    root=Path(root)
+    candidates=[root/"modules"/"data"]
+    candidates.extend(
+        p/"modules"/"data" for p in sorted(
+            root.parent.glob(root.name+".backup-*"), reverse=True
+        ) if p.is_dir() and not p.is_symlink()
+        and not (hasattr(p,"is_junction") and p.is_junction())
+    )
+    for folder in candidates:
+        try:
+            if folder.is_dir() and folder.resolve()==folder.absolute():
+                return verify(folder,manifest)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def selected_data_folder(folder, manifest=MANIFEST):
+    """Accept an old installation folder, a modules folder, or data itself."""
+    folder=Path(folder)
+    for candidate in (folder,folder/"modules"/"data",folder/"data"):
+        try:
+            return verify(candidate,manifest)
+        except (OSError, ValueError):
+            continue
+    raise ValueError("No matching game support files were found in that folder. Choose the previous PokéBot Turbo installation or its modules/data folder.")
+
+
 def require_for_launch(parent):
     if not MANIFEST.is_file():
         return True  # Existing private, bundled-data builds.
@@ -103,15 +133,50 @@ def require_for_launch(parent):
     if dest.exists():
         verify(dest)
         return True
-    if not messagebox.askyesno("Compatibility metadata required",
-        "This development build excludes game-derived data. Supply only a compatible local metadata folder that you have permission to use. No data is downloaded or shared. A ROM alone is not enough. Select an authorized metadata folder now?",
+
+    previous=find_previous_data()
+    if previous is not None:
+        choice=messagebox.askyesnocancel(
+            "Import game support files",
+            "We found the matching game support files in your existing or previous PokéBot Turbo installation.\n\n"
+            "These files help the app recognize Pokémon, items, moves and game locations. They are not your ROM or saved game.\n\n"
+            "If you have permission to use these files, choose Yes to copy them locally. "
+            "Nothing will be downloaded, uploaded, or removed from your backup.\n\n"
+            "Yes: use the detected files\nNo: choose another folder\nCancel: exit setup\n\n"
+            f"Found in:\n{previous}",
+            parent=parent)
+        if choice is None:
+            return False
+        if choice:
+            try:
+                install_local(previous)
+                messagebox.showinfo("Game support files ready",
+                    "The required files were verified and imported. Your game saves were not changed.",parent=parent)
+                return True
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Could not import game support files",str(exc),parent=parent)
+
+    if not messagebox.askokcancel("Game support files required",
+        "Before playing, the app needs game support files that identify Pokémon, items, moves and game locations.\n\n"
+        "If you have an older PokéBot Turbo installation, choose that folder or its modules/data folder. "
+        "A ROM or saved game by itself is not enough.\n\n"
+        "Only select compatible files you have permission to use. Nothing is downloaded or uploaded. "
+        "If you do not have these files, cancel setup.",
         parent=parent):
         return False
-    folder=filedialog.askdirectory(parent=parent,title="Select authorized compatibility metadata folder")
-    if not folder:
-        return False
-    install_local(folder)
-    return True
+    while True:
+        folder=filedialog.askdirectory(parent=parent,title="Choose previous installation or game support files",
+            initialdir=str(ROOT.parent))
+        if not folder:
+            return False
+        try:
+            install_local(selected_data_folder(folder))
+            messagebox.showinfo("Game support files ready",
+                "The required files were verified and imported. Your game saves were not changed.",parent=parent)
+            return True
+        except (OSError, ValueError) as exc:
+            if not messagebox.askretrycancel("Folder not compatible",str(exc)+"\n\nChoose a different folder?",parent=parent):
+                return False
 
 
 def data_path():
