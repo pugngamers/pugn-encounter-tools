@@ -1,0 +1,197 @@
+{
+  "files": {
+    "abilities.json": {
+      "sha256": "44caa47b6eca7ad00c48103330db55ddab59e400f5745ca9ae838fc524686e54",
+      "size": 37073
+    },
+    "event_flags/emerald.txt": {
+      "sha256": "87e57309a6204d3ac5f130aad9a401c3bbfc5053461302e7f3bcf502b14195f1",
+      "size": 36434
+    },
+    "event_flags/frlg.txt": {
+      "sha256": "f0b48240a776f557bc12067f25d19a42f658a0c72cc2b8195457bb813954ab98",
+      "size": 27195
+    },
+    "event_flags/rs.txt": {
+      "sha256": "2a5d0ef9e4cc079ab6e68e7c0dff9bfc9beebd2268c35c83ec5967d59f9d5417",
+      "size": 20891
+    },
+    "event_vars/emerald.txt": {
+      "sha256": "416b9d14142eebba260987da828fe2bb85cd1d3eef4b9ce76cc282bc3e79d2bd",
+      "size": 5950
+    },
+    "event_vars/frlg.txt": {
+      "sha256": "ca29852cdd1ad6c5679b9bcaa3b43f0eaf7d30b05f95aa14be3fe8d5f5c27db0",
+      "size": 5189
+    },
+    "event_vars/rs.txt": {
+      "sha256": "bcb6311fd86727752908bd7cf49617cf175e039d702622eb88699233226769d3",
+      "size": 3049
+    },
+    "frlg_safari_catch_strategies/lookup-1.yml": {
+      "sha256": "afda11f37927e6ab1147f255d3a4defd55474a33d4a7f36602bdeb8713c914e8",
+      "size": 7009
+    },
+    "frlg_safari_catch_strategies/lookup-2.yml": {
+      "sha256": "2a6994718684bd1a4e65ca0f845df5dbd53a57395edd9ce3dd6c9161e5b112a0",
+      "size": 6909
+    },
+    "frlg_safari_catch_strategies/lookup-3.yml": {
+      "sha256": "b84939a0023710eb307364f5282219119c91c624d65da2a025ec440bec064e1a",
+      "size": 7159
+    },
+    "frlg_safari_catch_strategies/lookup-4.yml": {
+      "sha256": "eca2abecd87da6c079a4e361b81bf1bb650e471a3a0993a286ea3bdaf6c0f5be",
+      "size": 6869
+    },
+    "frlg_safari_catch_strategies/lookup-5.yml": {
+      "sha256": "411033a5375bc6dc5251e27e43f118ce71691db745c049058ed6672d0de7348a",
+      "size": 6589
+    },
+    "frlg_safari_catch_strategies/lookup-6.yml": {
+      "sha256": "ff3a8fdcd0578f84f7bddf08e148baf8bfdf46ea9e34c08152151cedece99b5d",
+      "size": 6909
+    },
+    "items.json": {
+      "sha256": "3ed330b8a9748392cd358a7a6260b1377dcac030104d46d092f4db7db86035dd",
+      "size": 293186
+    },
+    "keyboard.json": {
+      "sha256": "bb41fffe324ebbc9f7cdbb2f73b7490a2fd867b65212c5be44ff220cb439c3c2",
+      "size": 6578
+    },
+    "moves.json": {
+      "sha256": "9e370731f561c748914eaaef66f2eb075b5de3901693b22434b666f444caa3e0",
+      "size": 350632
+    },
+    "natures.json": {
+      "sha256": "1961117c3cfc5cd7bf23d1cbd8c6cd85a3d47fe0c84cf112bf9d4ccda2c8ed10",
+      "size": 11086
+    },
+    "species.json": {
+      "sha256": "e4c1b6b268459e1682dc119fcf6beb76b4cf27bdeb139def583ff3c57a2a5375",
+      "size": 1127822
+    },
+    "symbols/patches/language/pokeemerald.yml": {
+      "sha256": "3bdc0f7fb3d22b40ad349f28a03d0b7568533f15228ac82e5088004364406c89",
+      "size": 17966
+    },
+    "symbols/patches/language/pokefirered.yml": {
+      "sha256": "e011df189b307160a5386773ddebdc3ba3aaa42b05f13a3b4b040c9fd3274c2e",
+      "size": 16162
+    },
+    "symbols/patches/language/pokeleafgreen.yml": {
+      "sha256": "6f19b58545d6901360461cd82a882baaf291078c91562f3a2ae90f8f5e3d8927",
+      "size": 15692
+    },
+    "symbols/patches/language/pokeruby.yml": {
+      "sha256": "9461e68a36e1fec555da4a491d58b2e185cef5c7b651d6cdfe3935aade1ffcc9",
+      "size": 7524
+    },
+    "symbols/patches/language/pokeruby_rev1.yml": {
+      "sha256": "55119d35cc597bb688ca778076e905499a9d225c9c0bcd1db369377baaeaa54d",
+      "size": 9932
+    },
+    "symbols/patches/language/pokesapphire.yml": {
+      "sha256": "258e5f28614350d397e5cd78129b6b935c8708fe090f1e01fbda0fb8d326501a",
+      "size": 7482
+    },
+    "symbols/patches/language/pokesapphire_rev1.yml": {
+      "sha256": "d193d3850b3c1c00369e4b2d6c53fc44e46c73594a07ac3e6fd27e6476f44067",
+      "size": 10319
+    },
+    "symbols/patches/pokeemerald.sym": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    "symbols/patches/pokefirered.sym": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    "symbols/patches/pokefirered_rev1.sym": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    "symbols/patches/pokeleafgreen.sym": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    "symbols/patches/pokeleafgreen_rev1.sym": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    "symbols/patches/pokeruby.sym": {
+      "sha256": "9c43ce01bcfd39c4286fec73bcbb508a365c26b94006fa2c73c0b13599a8600b",
+      "size": 124
+    },
+    "symbols/patches/pokeruby_de.sym": {
+      "sha256": "2595c24dedef6dcb4baa6c6626bb87a683913f62a8277949f0776ed4fe4a86bb",
+      "size": 36
+    },
+    "symbols/patches/pokeruby_rev1.sym": {
+      "sha256": "d1fbf48c3a07d3155d0f94f5c0e8e25ec90eb633ce747974b5239b4f75b9b110",
+      "size": 124
+    },
+    "symbols/patches/pokesapphire.sym": {
+      "sha256": "9c43ce01bcfd39c4286fec73bcbb508a365c26b94006fa2c73c0b13599a8600b",
+      "size": 124
+    },
+    "symbols/patches/pokesapphire_de.sym": {
+      "sha256": "2595c24dedef6dcb4baa6c6626bb87a683913f62a8277949f0776ed4fe4a86bb",
+      "size": 36
+    },
+    "symbols/patches/pokesapphire_rev1.sym": {
+      "sha256": "9c43ce01bcfd39c4286fec73bcbb508a365c26b94006fa2c73c0b13599a8600b",
+      "size": 124
+    },
+    "symbols/pokeemerald.sym": {
+      "sha256": "112f51ae073a1046dbc5fa07fbc8929166798499a63542d938227e130961eb74",
+      "size": 3631337
+    },
+    "symbols/pokefirered.sym": {
+      "sha256": "3e251fc4904f32bb00c632a9e6437a64d8a6f5e122bc25452118ee8dd7c21988",
+      "size": 2434853
+    },
+    "symbols/pokefirered_rev1.sym": {
+      "sha256": "c6a16b0c8bbd30947eeae8837448f9375641719e429064bac5b853ef7fedee51",
+      "size": 2434903
+    },
+    "symbols/pokeleafgreen.sym": {
+      "sha256": "9cf53b307fcd84b98546a8100934dfa0e0bc3498b7906d9a6c589b193a530bc3",
+      "size": 2435824
+    },
+    "symbols/pokeleafgreen_rev1.sym": {
+      "sha256": "8e8a498c7d4ee8bfc601835d27214187b837d7b18357335f2a163df9c352b065",
+      "size": 2435874
+    },
+    "symbols/pokeruby.sym": {
+      "sha256": "4326c4f6d94682837fc6ad8288bb172ae3f586463dfca12b8d26d479ac4d8b11",
+      "size": 2288662
+    },
+    "symbols/pokeruby_de.sym": {
+      "sha256": "5e71019dc9ab5b6beeb7fa1e71bca34314b0fdf38ec196c542ffea4f10ebbc73",
+      "size": 2289517
+    },
+    "symbols/pokeruby_rev1.sym": {
+      "sha256": "fa88bac9c9bba866db89df0ef946afed2aa43303742a595e0198398ff701403d",
+      "size": 2288662
+    },
+    "symbols/pokesapphire.sym": {
+      "sha256": "d1d03f8c3df637d25282e3d90af9625aab45c94472c304d7985efed26af3a72a",
+      "size": 2290094
+    },
+    "symbols/pokesapphire_de.sym": {
+      "sha256": "467efad03e9cc8ab3855903b0cb5571d7cdbc341ddf7e15fe1fcf462b9d87640",
+      "size": 2290949
+    },
+    "symbols/pokesapphire_rev1.sym": {
+      "sha256": "34dd5946dab317f1811f865eec6b814efd49ff32a5696d71a7874b883f43e254",
+      "size": 2290094
+    },
+    "types.json": {
+      "sha256": "fd19cd3d93f744251a442de44232e5e329b5ebbd324299a91c7252bbd0bcb725",
+      "size": 8310
+    }
+  },
+  "schema": 1
+}

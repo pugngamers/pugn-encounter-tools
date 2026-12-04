@@ -1,0 +1,519 @@
+import tkinter.font
+import webbrowser
+from textwrap import dedent
+from tkinter import Menu, Tk, ttk, BooleanVar
+from typing import Union
+
+from showinfm import show_in_file_manager
+
+from modules.console import console
+from modules.context import context
+from modules.gui.debug_menu import DebugMenu
+from modules.gui.multi_select_window import ask_for_confirmation
+from modules.gui.scaling import scaled
+from modules.libmgba import LibmgbaEmulator
+from modules.memory import GameState, get_game_state
+from modules.modes import get_bot_modes
+from modules.version import pokebot_name, pokebot_version
+
+
+class EmulatorControls:
+    def __init__(self, window: Tk):
+        self.window = window
+        self.last_known_bot_mode = context.bot_mode
+        self._next_status_refresh=0.0
+
+        self.frame: Union[ttk.Frame, None] = None
+        self.menu_bar: Union[Menu, None] = None
+        self.bot_mode_button: ttk.Button
+        self.bot_mode_menu: tkinter.Menu | None
+        self.speed_1x_button: ttk.Button
+        self.speed_menu_button: ttk.Button | None
+        self.unthrottled_button: ttk.Button
+        self.toggle_video_button: ttk.Button
+        self.toggle_audio_button: ttk.Button
+        self.bot_message: ttk.Label
+        self.stats_label: ttk.Label
+
+        self.emulator_menu: Menu | None = None
+        self.profile_menu: Menu | None = None
+        self.help_menu: Menu | None = None
+        self.debug_menu: Menu | None = None
+
+    def get_additional_width(self) -> int:
+        return 0
+
+    def get_additional_height(self) -> int:
+        return scaled(280)
+
+    def add_to_window(self) -> None:
+        from modules.gui import LoadStateWindow
+
+        self.menu_bar = Menu(self.window)
+
+        self.emulator_menu = Menu(self.window, tearoff=0)
+        self.emulator_menu.add_command(label="Load Save State", command=lambda: LoadStateWindow(self.window))
+        self.emulator_menu.add_command(
+            label="New Save State", command=lambda: context.emulator.create_save_state("Manual")
+        )
+        self.emulator_menu.add_command(
+            label="Take Screenshot", command=lambda: context.emulator.take_screenshot("manual")
+        )
+        self.emulator_menu.add_separator()
+        self.emulator_menu.add_command(label="Toggle Fullscreen", accelerator="F11",
+                                       command=lambda: self.window.event_generate("<<ToggleFullscreen>>"))
+        self.emulator_menu.add_command(label="Edit Poké Balls…",command=self._edit_balls)
+        self.emulator_menu.add_separator()
+        controller_menu = Menu(self.emulator_menu, tearoff=0)
+        for label, mode in (("Auto (XInput first)", "auto"), ("Xbox / XInput", "xinput"),
+                            ("Bluetooth generic HID", "generic"), ("Keyboard receiver only", "keyboard")):
+            controller_menu.add_command(label=label, command=lambda m=mode: self.window.event_generate(f"<<Controller-{m}>>"))
+        self.emulator_menu.add_cascade(label="Controller input", menu=controller_menu)
+        self.emulator_menu.add_separator()
+        self.emulator_menu.add_command(label="Reset", command=context.emulator.reset)
+
+        self.profile_menu = Menu(self.window, tearoff=0)
+        self.profile_menu.add_command(
+            label="Open Profile Folder", command=lambda: show_in_file_manager(str(context.profile.path))
+        )
+        self.profile_menu.add_command(label="Reset Shiny Phase Stats", command=self._reset_shiny_phase_stats)
+        self.profile_menu.add_command(label="Export in-game save (.sav)…", command=lambda: __import__("celio_trade").export_ui(self.window))
+        # Independent quick toggle works even if the synced folder is offline.
+        from cloud_save import load_settings, set_auto_save, enabled_profile
+        auto_save_var=BooleanVar(self.window,value=True)
+        def refresh_autosave_menu():
+            try:
+                auto_save_var.set(load_settings(context.profile.path)['auto_save'])
+                self.profile_menu.entryconfigure('Automatic in-game saving',state='normal' if enabled_profile(context.profile) else 'disabled')
+            except Exception:
+                self.profile_menu.entryconfigure('Automatic in-game saving',state='disabled')
+        def toggle_autosave():
+            from tkinter import messagebox
+            try:
+                set_auto_save(context.profile.path,auto_save_var.get())
+                context.message=('Automatic in-game saving enabled before cloud export.' if auto_save_var.get() else 'Automatic in-game saving disabled. Save manually before syncing.')
+            except Exception as e:
+                refresh_autosave_menu(); messagebox.showerror('Automatic saving',str(e),parent=self.window)
+        self.profile_menu.add_checkbutton(label="Automatic in-game saving",variable=auto_save_var,command=toggle_autosave)
+        self.profile_menu.configure(postcommand=refresh_autosave_menu)
+        self.profile_menu.add_command(label="Cloud saves…", command=lambda: __import__("cloud_save_ui").settings(self.window))
+
+        self.help_menu = Menu(self.window, tearoff=0)
+        self.help_menu.add_command(label="Software updates…", command=lambda: __import__("update_client").settings(self.window))
+        self.help_menu.add_separator()
+        self.help_menu.add_command(
+            label=f"{pokebot_name} Wiki",
+            command=lambda: webbrowser.open_new_tab("https://github.com/40Cakes/pokebot-gen3/tree/main/wiki"),
+        )
+        self.help_menu.add_command(
+            label="Discord #pokebot-gen3-support",
+            command=lambda: webbrowser.open_new_tab(
+                "https://discord.com/channels/1057088810950860850/1139190426834833528"
+            ),
+        )
+
+        self.menu_bar.add_cascade(label="Emulator", menu=self.emulator_menu)
+        self.menu_bar.add_cascade(label="Profile", menu=self.profile_menu)
+        trade_menu = Menu(self.window, tearoff=0)
+        trade_menu.add_command(label="Celio trading…", command=lambda: __import__("celio_trade").trading_ui(self.window))
+        self.menu_bar.add_cascade(label="Trading", menu=trade_menu)
+        self.menu_bar.add_cascade(label="Help", menu=self.help_menu)
+
+        if context.debug:
+            self.debug_menu = DebugMenu(self.window)
+            self.menu_bar.add_cascade(label="Debug", menu=self.debug_menu)
+
+        self.window.config(menu=self.menu_bar)
+
+        self.frame = ttk.Frame(self.window, padding=8)
+        self.frame.grid(row=1, sticky="NSWE")
+        self.frame.columnconfigure(1, weight=1)
+        self.frame.rowconfigure(1, weight=1)
+
+        self._add_bot_mode_controls(row=0, column=0)
+        self._add_speed_controls(row=0, column=1, sticky="N")
+        self._add_settings_controls(row=0, column=2)
+
+        self._add_message_area(row=1, column=0, columnspan=3)
+        self._add_stats_and_version_notice(row=2, column=0, columnspan=3)
+        if not context.debug:
+            bar=ttk.Frame(self.frame); bar.grid(row=3,column=0,columnspan=3,sticky='ew',pady=(4,0))
+            bar.columnconfigure(0,weight=1); bar.columnconfigure(1,weight=1)
+            ttk.Button(bar,text='Fullscreen (Y)',style='Touch.TButton',command=lambda:self.window.event_generate('<<ToggleFullscreen>>')).grid(row=0,column=0,sticky='ew',padx=2)
+            ttk.Button(bar,text='Controller input',style='Touch.TButton',command=self._controller_sheet).grid(row=0,column=1,sticky='ew',padx=2)
+            self._control_groups=[self.bot_mode_button.master,self.speed_menu_button.master,self.toggle_video_button.master]
+            self._other_groups=sorted([w for w in self.frame.grid_slaves() if w not in self._control_groups],key=lambda w:int(w.grid_info()["row"]))
+            self._responsive_rows=None
+            self.frame.bind('<Configure>',self._reflow)
+
+
+        self.update()
+
+    def _reflow(self,event):
+        width=event.width
+        narrow=width < sum(g.winfo_reqwidth() for g in self._control_groups)+30
+        if narrow!=self._responsive_rows:
+            self._responsive_rows=narrow
+            for i,g in enumerate(self._control_groups):
+                g.grid_configure(row=i if narrow else 0,column=0 if narrow else i, columnspan=3 if narrow else 1,sticky='w')
+            for i,w in enumerate(self._other_groups): w.grid_configure(row=i+(3 if narrow else 1))
+            for i in range(6): self.frame.rowconfigure(i,weight=0)
+            self.frame.rowconfigure(3 if narrow else 1,weight=1)
+        self.bot_message.configure(wraplength=max(80,width-36))
+
+    def _edit_balls(self):
+        from tkinter import messagebox
+        if context.bot_mode!='Manual' or get_game_state()!=GameState.OVERWORLD:
+            messagebox.showinfo('Poké Balls','Use Manual mode in the overworld, outside battles and menus.',parent=self.window); return
+        from poke_ball_manager import ask_before_hunt
+        if ask_before_hunt(standalone=True):
+            context.message='Bag updated. Save normally in-game before starting a reset hunt.'
+
+    def _controller_sheet(self):
+        from responsive_ui import Sheet
+        sheet=Sheet(self.window,'Controller input','Choose your controller',
+                    'Manual mode only. Choose the connection you are using.',preferred=(520,460))
+        from modules.gui.ally_xinput import GamepadPoller
+        poller=context.gui._emulator_screen._ally_gamepad
+        sheet.label('Current setting: '+poller.mode,section=True)
+        source=getattr(poller,'_source',None)
+        sheet.label('Last active input: '+(source[0] if source else 'No controller detected in focused Manual play')+'. Return to the game and press a direction to test.')
+        for label,mode,detail in [('Auto','auto','Try Xbox input first, then generic gamepad.'),('Xbox / local Ally X','xinput','Built-in Gamepad mode or virtual Xbox controller.'),('Bluetooth generic gamepad','generic','Remote controller must appear in Windows game controllers.'),('Keyboard receiver','keyboard','Use the separate Bluetooth receiver keyboard mapping.')]:
+            def choose(m=mode):
+                self.window.event_generate(f'<<Controller-{m}>>'); sheet.box.destroy()
+            ttk.Button(sheet.body,text=label,style='Touch.TButton',command=choose).pack(fill='x',pady=3)
+            sheet.label(detail,pady=(0,6))
+        sheet.button('Close',sheet.box.destroy); sheet.wait()
+
+    def remove_from_window(self) -> None:
+        if self.frame:
+            self.frame.destroy()
+
+        self.frame = None
+
+    def update(self) -> None:
+        if self.frame is None:
+            return
+
+        self.bot_mode_button.config(text="Choose hunt / mode ▾" if context.bot_mode=="Manual" else f"{context.bot_mode} ▾")
+        self._set_button_colour(self.bot_mode_button, active_condition=context.bot_mode == "Manual")
+
+        if context.emulation_speed > 1:
+            speed_text = f"{context.emulation_speed}× ▾"
+        else:
+            speed_text = "… ▾"
+        self.speed_menu_button.config(text=speed_text)
+
+        self._set_button_colour(self.speed_1x_button, active_condition=context.emulation_speed == 1)
+        self._set_button_colour(self.speed_menu_button, active_condition=context.emulation_speed > 1)
+        self._set_button_colour(self.unthrottled_button, active_condition=context.emulation_speed == 0)
+
+        self._set_button_colour(self.toggle_video_button, active_condition=context.video)
+        self._set_button_colour(
+            self.toggle_audio_button, active_condition=context.audio, disabled_condition=context.emulation_speed == 0
+        )
+
+        self.bot_message.config(text=context.message or ("Ready — play manually or choose a hunt." if context.bot_mode=="Manual" else "Automation active."))
+
+    def on_frame_render(self):
+        import time
+        now=time.monotonic()
+        if now>=self._next_status_refresh:
+            self._next_status_refresh=now+1.0
+            self._update_stats()
+            msg=context.message or ('Ready — play manually or choose a hunt.' if context.bot_mode=='Manual' else 'Automation active.')
+            if self.bot_message.cget('text')!=msg: self.bot_message.configure(text=msg)
+        if context.bot_mode != self.last_known_bot_mode:
+            self.last_known_bot_mode = context.bot_mode
+            self.update()
+
+    def on_video_output_click(self, click_location: tuple[int, int], scale: int):
+        pass
+
+    def _add_bot_mode_controls(self, row: int, column: int):
+        group = ttk.Frame(self.frame)
+        group.grid(row=row, column=column, sticky="W")
+
+        def select_bot_mode(mode: str):
+            import os
+            if os.environ.get("POKEBOT_TURBO_HANDOFF") == "1" and mode != "Manual":
+                context.message = "Finish the winning encounter and save in-game before starting another hunt."
+                return
+            if mode == "Manual":
+                context.set_manual_mode(enable_video_and_slow_down=False)
+            else:
+                context.bot_mode = mode
+                if mode in ("Spin", "Sweet Scent", "Fishing", "Static Soft Resets", "Static Run Away", "Static Gift Resets"):
+                    # One entrypoint for every non-starter multi-instance hunt.
+                    # Existing mode-specific launch routines are retained.
+                    from universal_batch_launcher import launch_for_mode
+                    launch_for_mode(mode)
+            if self.bot_mode_menu:
+                self.bot_mode_menu.destroy()
+                self.bot_mode_menu = None
+
+        def open_bot_mode_menu():
+            if not context.debug:
+                from responsive_ui import Sheet
+                sheet=Sheet(self.window,'Hunting mode','Choose what to do','Available modes depend on your game position.',preferred=(560,640))
+                picked=[]
+                def choose(name): picked.append(name); sheet.box.destroy()
+                ttk.Button(sheet.body,text='Manual play',style='Touch.TButton',command=lambda:choose('Manual')).pack(fill='x',pady=3)
+                descriptions={'Spin':'Wild encounters in grass or water.','Sweet Scent':'Wild encounters using the move Sweet Scent.','Fishing':'Use your registered fishing rod.','Starters':'Reset for a starter Pokémon.','Static Soft Resets':'Save before interacting with a fixed Pokémon.','Static Run Away':'Use supported repeatable fixed encounters.','Static Gift Resets':'Reset for a gift Pokémon.'}
+                sheet.label('Shiny hunts',section=True,pady=(10,2))
+                modes=get_bot_modes()
+                for mode in sorted(modes,key=lambda m:(m.name() not in descriptions,m.name())):
+                    name=mode.name()
+                    if name=='Manual': continue
+                    try: enabled=get_game_state() not in (GameState.TITLE_SCREEN,GameState.MAIN_MENU) and mode.is_selectable()
+                    except Exception: enabled=False
+                    ttk.Button(sheet.body,text=name,style='Touch.TButton',state='normal' if enabled else 'disabled',command=lambda n=name:choose(n)).pack(fill='x',pady=3)
+                    if name in descriptions: sheet.label(descriptions[name] if enabled else descriptions[name]+' Not available here.',pady=(0,4))
+                sheet.button('Cancel',sheet.box.destroy); sheet.wait()
+                if picked: select_bot_mode(picked[0])
+                return
+            bold_font = tkinter.font.Font(self.window, weight="bold", size=10)
+
+            self.bot_mode_menu = tkinter.Menu(self.window, tearoff=0)
+            if context.bot_mode == "Manual":
+                self.bot_mode_menu.add_command(label="Manual", font=bold_font)
+            else:
+                self.bot_mode_menu.add_command(label="Manual", command=lambda: select_bot_mode("Manual"))
+            self.bot_mode_menu.add_separator()
+            disabled_modes = []
+            for mode in get_bot_modes():
+                if mode.name() == context.bot_mode:
+                    self.bot_mode_menu.add_command(label=mode.name(), font=bold_font)
+                    continue
+
+                if get_game_state() not in (GameState.TITLE_SCREEN, GameState.MAIN_MENU):
+                    try:
+                        is_selectable = mode.is_selectable()
+                    except Exception:
+                        if context.debug:
+                            console.print_exception()
+                        is_selectable = False
+                else:
+                    is_selectable = False
+
+                if is_selectable:
+                    self.bot_mode_menu.add_command(label=mode.name(), command=lambda m=mode: select_bot_mode(m.name()))
+                else:
+                    disabled_modes.append(mode.name())
+            if disabled_modes:
+                if len(disabled_modes) < len(get_bot_modes()):
+                    self.bot_mode_menu.add_separator()
+                for mode_name in disabled_modes:
+                    self.bot_mode_menu.add_command(label=mode_name, state="disabled")
+            self.bot_mode_menu.tk_popup(
+                self.bot_mode_button.winfo_rootx(),
+                self.bot_mode_button.winfo_rooty() + self.bot_mode_button.winfo_height(),
+            )
+
+        ttk.Label(group, text="Play / Hunt", justify="left").grid(row=0, sticky="W")
+        self.bot_mode_button = ttk.Button(
+            group, text=f"{context.bot_mode} ▾", width=22, padding=(0, 6), cursor="hand2", command=open_bot_mode_menu
+        )
+        self.bot_mode_button.grid(row=1, sticky="W", padx=0)
+
+    def _add_speed_controls(self, row: int, column: int, sticky: str = "W"):
+        def set_emulation_speed(speed: int) -> None:
+            context.emulation_speed = speed
+            self.update()
+
+        def open_speed_menu():
+            bold_font = tkinter.font.Font(self.window, weight="bold", size=10)
+            self.speed_menu = tkinter.Menu(self.window, tearoff=0)
+
+            speeds = [
+                (f"1× (key: {context.config.keys.emulator.set_speed_1x})", 1),
+                (f"2× (key: {context.config.keys.emulator.set_speed_2x})", 2),
+                (f"3× (key: {context.config.keys.emulator.set_speed_3x})", 3),
+                (f"4× (key: {context.config.keys.emulator.set_speed_4x})", 4),
+                (f"8× (key: {context.config.keys.emulator.set_speed_8x})", 8),
+                (f"16× (key: {context.config.keys.emulator.set_speed_16x})", 16),
+                (f"32× (key: {context.config.keys.emulator.set_speed_32x})", 32),
+                (f"Unthrottled (key: {context.config.keys.emulator.set_speed_unthrottled})", 0),
+            ]
+            for label, speed in speeds:
+                if context.emulation_speed == speed:
+                    self.speed_menu.add_command(
+                        label=label, font=bold_font, command=lambda s=speed: set_emulation_speed(s)
+                    )
+                else:
+                    self.speed_menu.add_command(label=label, command=lambda s=speed: set_emulation_speed(s))
+
+            self.speed_menu.tk_popup(
+                self.speed_menu_button.winfo_rootx(),
+                self.speed_menu_button.winfo_rooty() + self.speed_menu_button.winfo_height(),
+            )
+
+        group = ttk.Frame(self.frame)
+        group.grid(row=row, column=column, sticky=sticky)
+        group.columnconfigure(3, weight=1)
+
+        ttk.Label(group, text="Emulation Speed:", justify="left").grid(row=0, column=0, columnspan=4, sticky="W")
+
+        button_settings = {"width": 4, "padding": (0, 3), "cursor": "hand2"}
+        menu_button_settings = {**button_settings, "width": 6}
+        self.speed_1x_button = ttk.Button(group, text="1×", **button_settings, command=lambda: set_emulation_speed(1))
+        self.speed_menu_button = ttk.Button(group, text="…", **menu_button_settings, command=open_speed_menu)
+        self.unthrottled_button = ttk.Button(group, text="∞", **button_settings, command=lambda: set_emulation_speed(0))
+
+        self.speed_1x_button.grid(row=1, column=0)
+        self.speed_menu_button.grid(row=1, column=1)
+        self.unthrottled_button.grid(row=1, column=2)
+
+    def _add_settings_controls(self, row: int, column: int):
+        group = ttk.Frame(self.frame)
+        style = ttk.Style()
+        style.map(
+            "Accent.TButton",
+            foreground=[("!active", "white"), ("active", "white"), ("pressed", "white")],
+            background=[("!active", "purple1"), ("active", "purple3"), ("pressed", "purple1")],
+        )
+        group.grid(row=row, column=column, sticky="W")
+
+        ttk.Label(group, text="Other Settings:").grid(row=0, columnspan=2, sticky="W")
+
+        button_settings = {"width": 6, "padding": (0, 3), "cursor": "hand2"}
+        self.toggle_video_button = ttk.Button(group, text="Video", **button_settings, command=context.toggle_video)
+        self.toggle_audio_button = ttk.Button(group, text="Audio", **button_settings, command=context.toggle_audio)
+
+        self.toggle_video_button.grid(row=1, column=0, padx=2)
+        self.toggle_audio_button.grid(row=1, column=1, padx=2)
+
+    def _add_message_area(self, row: int, column: int, columnspan: int = 1):
+        group = ttk.LabelFrame(self.frame, text="Message:", padding=(10, 5))
+        group.grid(row=row, column=column, columnspan=columnspan, sticky="NSWE", pady=10)
+
+        self.bot_message = ttk.Label(group, wraplength=440, justify="left")
+        self.bot_message.grid(row=0, sticky="NW")
+
+    def _add_stats_and_version_notice(self, row: int, column: int, columnspan: int = 1):
+        group = ttk.Frame(self.frame)
+        group.columnconfigure(0, weight=1)
+        group.grid(row=row, column=column, columnspan=columnspan, sticky="SWE")
+
+        self.stats_label = ttk.Label(group, text="", foreground="grey", font=tkinter.font.Font(size=9))
+        self.stats_label.grid(row=0, column=0, sticky="W")
+
+        version_label = ttk.Label(
+            group,
+            text=f"{context.rom.short_game_name} - {pokebot_name} {pokebot_version}",
+            foreground="grey" if not context.rom.game_name.startswith("Unsupported") else "red",
+            font=tkinter.font.Font(size=9),
+        )
+
+        # In debug mode, we are displaying more performance stats in the footer (left side.)
+        # So for game with particularly long names (e.g. 'LeafGreen (E) (Rev 1)', the stats
+        # and the game/version info on the right combined become wider than the emulator screen,
+        # leading to the window growing and shrinking.
+        #
+        # This puts the game/version info in a separate line in debug mode.
+        if context.debug:
+            version_label.grid(row=1, column=0, sticky="W")
+        else:
+            version_label.grid(row=1, column=0, sticky="W")
+
+    def _set_button_colour(self, button: ttk.Button, active_condition: bool, disabled_condition: bool = False) -> None:
+        if disabled_condition:
+            button.config(style="TButton", state="disabled")
+        elif active_condition:
+            button.config(style="Accent.TButton", state="normal")
+        else:
+            button.config(style="TButton", state="normal")
+
+    def _update_stats(self):
+        stats = []
+        current_fps = context.emulator.get_current_fps()
+        current_load = context.emulator.get_current_time_spent_in_bot_fraction()
+        if current_fps:
+            stats.append(f"{current_fps:,}fps ({current_fps / 59.727500569606:0.2f}x)")
+        if context.profile:
+            stats.append(f"{context.stats.encounter_rate:,}/h")
+        if context.debug:
+            stats.append(f"{round(current_load * 100, 1)}%")
+        self.stats_label.config(text=" | ".join(stats))
+
+    def _reset_shiny_phase_stats(self):
+        is_the_user_sure = ask_for_confirmation(dedent("""
+                This will reset all stats from your current shiny phase -- such
+                as encounters, IV/SV records, fishing attempts etc. -- to zero.
+                
+                That can be useful if for example you have changed location and
+                would like to start hunting on this route with a clean slate
+                instead of having some random encounters from the way to get
+                here show up.
+                
+                Total encounter numbers will not be affected.
+                
+                This cannot be undone! Are you sure you want to proceed?
+                """))
+
+        if is_the_user_sure:
+            context.stats.clear_current_shiny_phase()
+            context.message = "Shiny phase stats have been reset to zero."
+
+
+class DebugTab:
+    def draw(self, root: ttk.Notebook):
+        pass
+
+    def update(self, emulator: "LibmgbaEmulator"):
+        pass
+
+    def on_video_output_click(self, click_location: tuple[int, int], scale: int):
+        pass
+
+
+class DebugEmulatorControls(EmulatorControls):
+    def __init__(self, window: Tk):
+        super().__init__(window)
+        self.debug_notebook = None
+        self.debug_frame: Union[ttk.Frame, None] = None
+        self.debug_notebook: ttk.Notebook
+        self.debug_tabs: list[DebugTab] = []
+
+    def get_additional_width(self) -> int:
+        return scaled(550)
+
+    def add_to_window(self):
+        self.debug_frame = ttk.Frame(self.window, padding=(10, 5))
+        self.debug_frame.rowconfigure(0, weight=1)
+        self.debug_frame.columnconfigure(0, weight=1)
+        self.debug_frame.grid(row=0, column=1, rowspan=2, sticky="NWES")
+
+        self.debug_notebook = ttk.Notebook(self.debug_frame)
+        for tab in self.debug_tabs:
+            tab.draw(self.debug_notebook)
+        self.debug_notebook.grid(sticky="NWES")
+        self.debug_notebook.bind("<<NotebookTabChanged>>", self.on_tab_change)
+
+        super().add_to_window()
+
+    def add_tab(self, tab: DebugTab):
+        self.debug_tabs.append(tab)
+        if self.debug_frame is not None:
+            tab.draw(self.debug_notebook)
+
+    def on_frame_render(self):
+        super().on_frame_render()
+        index = self.debug_notebook.index("current")
+        self.debug_tabs[index].update(context.emulator)
+
+    def on_video_output_click(self, click_location: tuple[int, int], scale: int):
+        super().on_video_output_click(click_location, scale)
+        index = self.debug_notebook.index("current")
+        self.debug_tabs[index].on_video_output_click(click_location, scale)
+
+    def on_tab_change(self, event):
+        index = self.debug_notebook.index("current")
+        self.debug_tabs[index].update(context.emulator)
+
+    def remove_from_window(self):
+        super().remove_from_window()
+
+        if self.debug_frame:
+            self.debug_frame.destroy()
+        self.debug_frame = None

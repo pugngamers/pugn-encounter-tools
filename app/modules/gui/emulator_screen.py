@@ -1,0 +1,440 @@
+from modules.gui.ally_xinput import GamepadPoller
+from modules.gui.fullscreen_layout import fit_game
+import os
+import time
+from collections import deque
+from tkinter import Button, PhotoImage, Tk
+
+import PIL.Image
+import PIL.ImageTk
+
+try:
+    from modules.gui.glfw import GlfwGui
+    import threading
+
+    can_use_opengl = True
+except ImportError:
+    can_use_opengl = False
+
+from modules.gui.debug_tabs import *
+from modules.gui.emulator_controls import DebugEmulatorControls, EmulatorControls
+from modules.gui.scaling import get_integer_ui_scale, scaled
+from modules.sprites import generate_placeholder_image
+from modules.version import pokebot_name, pokebot_version
+
+# Defines how many frames can be reverted at the most in stepping mode.
+stepping_mode_frame_history_size = 128
+stepping_mode_forward_key = "<space>"
+stepping_mode_reverse_key = "<Control-space>"
+
+
+class EmulatorScreen:
+    def __init__(self, window: Tk, use_opengl: bool = False):
+        if use_opengl and not can_use_opengl:
+            raise RuntimeError(
+                "Cannot use OpenGL because importing the library failed. Did you do `pip install PyOpenGL PyOpenGL_accelerate pyopengltk`?"
+            )
+
+        self.window = window
+        self.frame: Union[ttk.Frame, None] = None
+        self.canvas: Union[Canvas, None] = None
+        self.current_canvas_image: Union[PhotoImage, None] = None
+        self._current_canvas_image_id: int | None = None
+        self._glfw_gui: "GlfwGui | None" = None
+        self._placeholder_image: Union[PhotoImage, None] = None
+        self.center_of_canvas: tuple[int, int] = (240, 160)
+        self._use_opengl: bool = use_opengl
+
+        self.width: int = 240
+        self.height: int = 160
+        self._scale: int = 2 * get_integer_ui_scale()
+
+        self._stepping_mode: bool = False
+        self._stepping_button: Union[Button, None] = None
+        self._current_step: int = 0
+        self._step_history: deque[bytes] = deque(maxlen=stepping_mode_frame_history_size + 1)
+        self._stepping_mode_bound_keys: list[tuple[str, str]] = []
+
+        self._controls: EmulatorControls | None = None
+        self._ally_gamepad = GamepadPoller()
+        for mode in GamepadPoller.MODES:
+            self.window.bind(f"<<Controller-{mode}>>", lambda event, m=mode: self._set_controller_mode(m))
+        self._next_grid_winner_check = 0.0
+        self._fullscreen = False
+        self._windowed_layout = None
+        self._fullscreen_placeholder_size = None
+        self._exit_fullscreen_button = None
+
+    def _initialise_controls(self, debug: bool = False) -> None:
+        if debug:
+            controls = DebugEmulatorControls(self.window)
+            controls.add_tab(TasksTab())
+            controls.add_tab(BattleTab())
+            controls.add_tab(PlayerTab())
+            controls.add_tab(MapTab(self.canvas))
+            controls.add_tab(MiscTab())
+            controls.add_tab(SymbolsTab())
+            controls.add_tab(EventFlagsTab())
+            controls.add_tab(EventVarsTab())
+            controls.add_tab(EmulatorTab())
+        else:
+            controls = EmulatorControls(self.window)
+        self._controls = controls
+
+    def enable(self) -> None:
+        app_name = pokebot_name
+        try:
+            language = ""
+            with contextlib.suppress(ImportError):
+                import locale
+                import platform
+
+                if platform.system() == "Windows":
+                    import ctypes
+
+                    language = locale.windows_locale[ctypes.windll.kernel32.GetUserDefaultUILanguage()]
+                else:
+                    language = locale.getlocale()[0]
+
+            if language.startswith("fr_"):
+                app_name = "Un bot qui joue à Pokémon"
+        except:
+            pass
+
+        self.window.title(f"{context.profile.path.name} | {app_name} {pokebot_version}")
+        self.window.resizable(True, True)
+        self.window.rowconfigure(0, weight=1)
+        self.window.columnconfigure(0, weight=1)
+
+        self.frame = ttk.Frame(self.window)
+        self.frame.grid(sticky="NSWE")
+        self.frame.rowconfigure(0, weight=1)
+        self.frame.columnconfigure(0, weight=1)
+
+        self._add_canvas()
+        self._initialise_controls(context.debug)
+        # Worker processes get a compact video-only 1x window so 20 game
+        # windows can fit in a grid. Existing scale=1 already hides controls.
+        is_worker = any(os.environ.get(k) == '1' for k in (
+            'POKEBOT_STARTER_BATCH_CHILD',
+            'POKEBOT_WILD_BATCH_CHILD',
+            'POKEBOT_STATIC_BATCH_CHILD',
+        ))
+        if is_worker:
+            os.environ['POKEBOT_GRID_COMPACT'] = '1'
+        self.scale = 1 if is_worker else 2 * get_integer_ui_scale()
+
+    def disable(self) -> None:
+        if self._fullscreen:
+            self.toggle_fullscreen()
+        if self.frame:
+            self.frame.destroy()
+        self.window.geometry(f"{scaled(540)}x{scaled(400)}")
+        self.window.resizable(context.debug, True)
+
+    def _set_controller_mode(self, mode):
+        self._ally_gamepad.set_mode(mode, context.emulator)
+        context.message = "Controller input: " + mode
+
+    def update(self) -> None:
+        focused = self.window.focus_get()
+        active = (focused is not None and focused.winfo_toplevel() == self.window
+                  and self.window.grab_current() is None)
+        self._ally_gamepad.update(
+            context.emulator, context.bot_mode == "Manual" and active, self._gamepad_toggle_fullscreen
+        )
+        self._restore_winner_scale_if_needed()
+        if context.emulator._performance_tracker.time_since_last_render() >= (1 / 60) * 1_000_000_000:
+            if not self._use_opengl and context.emulator.get_video_enabled():
+                self._update_image(context.emulator.get_current_screen_image())
+            else:
+                self._update_window()
+            context.emulator._performance_tracker.track_render()
+
+        previous_step = self._current_step
+        while self._stepping_mode and previous_step == self._current_step:
+            self.window.update_idletasks()
+            self.window.update()
+            time.sleep(1 / 60)
+
+    def _gamepad_toggle_fullscreen(self) -> None:
+        """Y toggles only the active, manual-mode emulator (not another window)."""
+        if context.bot_mode != "Manual" or self._stepping_mode or self._use_opengl:
+            return
+        # Do not switch layouts while a dialog or another application has focus.
+        focused = self.window.focus_get()
+        if focused is not None and focused.winfo_toplevel() == self.window:
+            if self.canvas is not None and self.canvas.winfo_exists():
+                self.toggle_fullscreen()
+
+    def _restore_winner_scale_if_needed(self) -> None:
+        """Restore normal GUI only for the shiny-winning batch member.
+
+        Check at most once every 1.5 s; never touch game RNG or save data.
+        """
+        if self._scale != 1 or os.environ.get('POKEBOT_GRID_COMPACT') != '1':
+            return
+        now = time.monotonic()
+        if now < self._next_grid_winner_check:
+            return
+        self._next_grid_winner_check = now + 1.5
+        batch = os.environ.get('POKEBOT_STARTER_BATCH_ID')
+        if not batch:
+            return
+        try:
+            from starter_batch_coordinator import read_winner
+            winner = read_winner(batch)
+            if winner and winner.get('profile') == context.profile.path.name:
+                self.scale = 2 * get_integer_ui_scale()
+                os.environ['POKEBOT_GRID_COMPACT'] = '0'
+        except (OSError, ValueError, AttributeError):
+            return
+
+    def on_settings_updated(self) -> None:
+        self._controls.update()
+        if not context.video and self._placeholder_image is None:
+            self._generate_placeholder_image()
+        elif context.video and self._placeholder_image is not None:
+            self._placeholder_image = None
+
+    @property
+    def scale(self) -> int:
+        return self._scale
+
+    @scale.setter
+    def scale(self, scale: int) -> None:
+        if self._fullscreen:
+            self.toggle_fullscreen()
+        self._controls.remove_from_window()
+        self._scale = scale
+        if scale > 1:
+            self.window.geometry(
+                "%dx%d"
+                % (
+                    self.width * self._scale + self._controls.get_additional_width(),
+                    self.height * self._scale + self._controls.get_additional_height(),
+                )
+            )
+        else:
+            self.window.geometry(f"{self.width}x{self.height}")
+
+        self.window.rowconfigure(0, weight=0, minsize=self.height * self._scale)
+        self.window.rowconfigure(1, weight=1)
+        self.window.columnconfigure(0, weight=0, minsize=self.width * self._scale)
+        self.window.columnconfigure(1, weight=1)
+
+        self.canvas.config(width=self.width * self._scale, height=self.height * self._scale)
+        self.center_of_canvas = (self._scale * self.width // 2, self._scale * self.height // 2)
+
+        if not context.video:
+            self._generate_placeholder_image()
+
+        if scale > 1:
+            self._controls.add_to_window()
+            if not context.debug and not self._use_opengl:
+                from responsive_ui import place_window, work_area
+                _,_,aw,ah=work_area(self.window)
+                self.window.grid_rowconfigure(0,weight=1,minsize=0)
+                self.window.grid_rowconfigure(1,weight=0,minsize=0)
+                self.window.grid_columnconfigure(0,weight=1,minsize=0)
+                self.window.grid_columnconfigure(1,weight=0,minsize=0)
+                self.canvas.configure(width=1,height=1,background='black',highlightthickness=0)
+                self.canvas.grid_configure(sticky='NSEW')
+                self.window.minsize(min(360,max(1,aw-48)),min(340,max(1,ah-70)))
+                place_window(self.window,(max(scaled(620),self.width*scale),max(scaled(650),self.height*scale+self._controls.get_additional_height())))
+        else:
+            self.window.minsize(1,1)
+
+    @property
+    def fullscreen(self) -> bool:
+        return self._fullscreen
+
+    def toggle_fullscreen(self, event=None):
+        """Game-only fullscreen; preserve controls, emulator, and current profile."""
+        if self.canvas is None or self._controls is None:
+            return "break"
+        if self._use_opengl:
+            context.message = "Fullscreen is available in the standard (non-OpenGL) display."
+            return "break"
+        if not self._fullscreen:
+            if self._stepping_mode:
+                return "break"
+            self.window.update_idletasks()
+            # Keep controls alive (including debug tabs and current menu state).
+            hidden = [w for w in (self.frame, self._controls.frame,
+                       getattr(self._controls, "debug_frame", None))
+                      if w is not None and w.winfo_manager() == "grid"]
+            self._windowed_layout = {
+                "geometry": self.window.geometry(),
+                "resizable": self.window.resizable(),
+                "menu": self.window.cget("menu"),
+                "rows": [self.window.grid_rowconfigure(i) for i in (0, 1)],
+                "columns": [self.window.grid_columnconfigure(i) for i in (0, 1)],
+                "canvas_bg": self.canvas.cget("background"),
+                "canvas_highlight": self.canvas.cget("highlightthickness"),
+                "canvas_sticky":self.canvas.grid_info().get("sticky","nw"),
+                "canvas_size":(self.canvas.cget("width"),self.canvas.cget("height")),
+                "hidden": hidden,
+            }
+            for w in hidden:
+                w.grid_remove()
+            self.window.config(menu="")
+            self.window.resizable(True, True)
+            self.window.grid_rowconfigure(0, weight=1, minsize=0)
+            self.window.grid_rowconfigure(1, weight=0, minsize=0)
+            self.window.grid_columnconfigure(0, weight=1, minsize=0)
+            self.window.grid_columnconfigure(1, weight=0, minsize=0)
+            self.canvas.configure(width=1, height=1, background="black", highlightthickness=0)
+            self.canvas.grid_configure(sticky="NSEW")
+            self._fullscreen = True
+            self.window.attributes("-fullscreen", True)
+            self._exit_fullscreen_button=ttk.Button(self.window,text='Exit fullscreen (Y)',style='Touch.TButton',command=self.toggle_fullscreen)
+            self._exit_fullscreen_button.place(relx=1.0,x=-8,y=8,anchor='ne')
+        else:
+            state = self._windowed_layout
+            self._fullscreen = False
+            self.window.attributes("-fullscreen", False)
+            if getattr(self,'_exit_fullscreen_button',None) is not None:
+                self._exit_fullscreen_button.destroy(); self._exit_fullscreen_button=None
+            self.window.config(menu=state["menu"])
+            for i, config in enumerate(state["rows"]):
+                self.window.grid_rowconfigure(i, **config)
+            for i, config in enumerate(state["columns"]):
+                self.window.grid_columnconfigure(i, **config)
+            self.canvas.configure(width=state["canvas_size"][0], height=state["canvas_size"][1],
+                                  background=state["canvas_bg"], highlightthickness=state["canvas_highlight"])
+            self.canvas.grid_configure(sticky=state["canvas_sticky"])
+            for w in state["hidden"]:
+                if w.winfo_exists():
+                    w.grid()
+            self.window.resizable(*state["resizable"])
+            self.window.geometry(state["geometry"])
+            self.center_of_canvas = (self.width*self.scale//2, self.height*self.scale//2)
+            self._windowed_layout = None
+        self._fullscreen_placeholder_size = None
+        self.window.update_idletasks()
+        # The regular render loop redraws video at the new dimensions.
+        # Avoid a nested window.update() while handling a Tk input event.
+        if not context.video:
+            self._generate_placeholder_image()
+        return "break"
+
+    def _display_size(self):
+        if not self._fullscreen and (context.debug or self._use_opengl or self.scale==1):
+            return self.width*self.scale, self.height*self.scale
+        w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
+        if w <= 1 or h <= 1:
+            w, h = self.window.winfo_width(), self.window.winfo_height()
+        if w <= 1 or h <= 1:
+            w, h = self.window.winfo_screenwidth(), self.window.winfo_screenheight()
+        self.center_of_canvas = (w//2, h//2)
+        return fit_game(w, h)
+
+    def toggle_stepping_mode(self) -> None:
+        if self._fullscreen:
+            return
+
+        self._stepping_mode = not self._stepping_mode
+        if self._stepping_mode:
+
+            def update_back_button():
+                if len(self._step_history) > 1:
+                    self._back_button.config(background="orange", state="normal")
+                else:
+                    self._back_button.config(background="grey", state="disabled")
+
+            def next_step(*args):
+                if len(args) > 0 and args[0].state & 4 != 0 and not stepping_mode_forward_key.startswith("<Control-"):
+                    return
+
+                self._current_step += 1
+                self._step_history.append(context.emulator.get_save_state())
+                update_back_button()
+
+            def previous_step(*args):
+                if len(args) > 0 and args[0].state & 4 != 0 and not stepping_mode_reverse_key.startswith("<Control-"):
+                    return
+
+                if len(self._step_history) > 1:
+                    self._current_step -= 1
+                    self._step_history.pop()
+                    save_state = self._step_history[-1]
+                    context.emulator.load_save_state(save_state)
+                    update_back_button()
+
+            self._stepping_button = Button(
+                self.window, text="⮞", padx=8, background="red", foreground="white", command=next_step, cursor="hand2"
+            )
+            self._stepping_button.place(x=32, y=0)
+
+            self._back_button = Button(
+                self.window, text="⮜", padx=8, foreground="white", command=previous_step, cursor="hand2"
+            )
+            self._back_button.place(x=0, y=0)
+            update_back_button()
+
+            self._current_step = 0
+            self._step_history.append(context.emulator.get_save_state())
+
+            bind_reference_forward = self.window.bind(stepping_mode_forward_key, next_step)
+            bind_reference_reverse = self.window.bind(stepping_mode_reverse_key, previous_step)
+
+            self._stepping_mode_bound_keys.append((stepping_mode_forward_key, bind_reference_forward))
+            self._stepping_mode_bound_keys.append((stepping_mode_reverse_key, bind_reference_reverse))
+        else:
+            self._back_button.destroy()
+            self._stepping_button.destroy()
+            self._step_history.clear()
+            for sequence, function_reference in self._stepping_mode_bound_keys:
+                self.window.unbind(sequence, function_reference)
+            self._stepping_mode_bound_keys.clear()
+
+    def _generate_placeholder_image(self):
+        size = self._display_size()
+        self._fullscreen_placeholder_size = size
+        image = generate_placeholder_image(*size)
+        if self._current_canvas_image_id:
+            self.canvas.delete(self._current_canvas_image_id)
+        self._current_canvas_image_id = None
+        self._placeholder_image = PIL.ImageTk.PhotoImage(image)
+        self.current_canvas_image = self._placeholder_image
+        self._current_canvas_image_id = self.canvas.create_image(self.center_of_canvas, image=self.current_canvas_image, state="normal")
+
+    def _update_image(self, image: PIL.Image):
+        self.current_canvas_image = PIL.ImageTk.PhotoImage(
+            image=image.resize(self._display_size(), resample=PIL.Image.Resampling.NEAREST)
+        )
+        if self._current_canvas_image_id:
+            self.canvas.itemconfigure(self._current_canvas_image_id,image=self.current_canvas_image)
+            self.canvas.coords(self._current_canvas_image_id,*self.center_of_canvas)
+        else:
+            self._current_canvas_image_id=self.canvas.create_image(self.center_of_canvas,image=self.current_canvas_image,state='normal')
+        self._update_window()
+
+    def _update_window(self):
+        if not context.video and self._display_size() != self._fullscreen_placeholder_size:
+            self._generate_placeholder_image()
+        if self.scale > 1 and not self._fullscreen:
+            self._controls.on_frame_render()
+
+        self.window.update_idletasks()
+        self.window.update()
+
+    def _add_canvas(self) -> None:
+        if self._use_opengl:
+            self._glfw_gui = GlfwGui(None, None)
+            threading.Thread(target=self._glfw_gui.run_opengl_window, daemon=True).start()
+        self.canvas = Canvas(self.window, width=self.width * self._scale, height=self.height * self._scale)
+        if not self._use_opengl:
+            self.canvas.grid(sticky="NW", row=0, column=0)
+
+        if not self._use_opengl and not context.debug:
+            self.canvas.bind("<Double-Button-1>", self.toggle_fullscreen)
+
+        if context.debug:
+
+            def handle_click_on_video_output(event):
+                if context.video:
+                    self._controls.on_video_output_click((event.x // self.scale, event.y // self.scale), self.scale)
+
+            self.canvas.bind("<Button-1>", handle_click_on_video_output)
