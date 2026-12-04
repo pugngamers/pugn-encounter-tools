@@ -32,14 +32,30 @@ class ReleasePolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             u.HTTPSRedirect(REPO).redirect_request(None, None, 302, '', {}, 'https://evil.example/file')
     def test_payload_repository_binding(self):
-        with tempfile.TemporaryDirectory() as t, patch.object(u, 'pinned_repo', return_value=REPO):
-            p=Path(t)/'setup.exe'
-            for repo in (REPO, 'other/turbo', ''):
-                buf=io.BytesIO()
-                with zipfile.ZipFile(buf,'w') as z:
-                    z.writestr('PokeBot/release.json', json.dumps(dict(name='PokeBot Turbo', version='2.5.5', github_repository=repo)))
-                payload=buf.getvalue()
-                p.write_bytes(b'MZ'+payload+u.MAGIC+struct.pack('<Q',len(payload))+hashlib.sha256(payload).digest())
-                if repo==REPO: u.validate_payload(p,'2.5.5')
-                else:
-                    with self.assertRaises(ValueError): u.validate_payload(p,'2.5.5')
+        # Synthetic key; never depend on a developer's installed release metadata.
+        key = 'ab' * 32
+        cases = (
+            (REPO, key, None),
+            ('other/turbo', key, 'pinned GitHub repository'),
+            ('', key, 'pinned GitHub repository'),
+            (REPO, 'cd' * 32, 'trusted publisher key'),
+            (REPO, '', 'trusted publisher key'),
+            (REPO, None, 'trusted publisher key'),
+        )
+        with tempfile.TemporaryDirectory() as t, patch.object(u, 'pinned_repo', return_value=REPO), patch.object(u, 'trusted_key', return_value=key):
+            p = Path(t) / 'setup.exe'
+            for repo, embedded_key, error in cases:
+                with self.subTest(repo=repo, embedded_key=embedded_key):
+                    meta = dict(name='PokeBot Turbo', version='2.5.5', github_repository=repo)
+                    if embedded_key is not None:
+                        meta['update_public_key'] = embedded_key
+                    buf = io.BytesIO()
+                    with zipfile.ZipFile(buf, 'w') as z:
+                        z.writestr('PokeBot/release.json', json.dumps(meta))
+                    payload = buf.getvalue()
+                    p.write_bytes(b'MZ' + payload + u.MAGIC + struct.pack('<Q', len(payload)) + hashlib.sha256(payload).digest())
+                    if error is None:
+                        u.validate_payload(p, '2.5.5')
+                    else:
+                        with self.assertRaisesRegex(ValueError, error):
+                            u.validate_payload(p, '2.5.5')
