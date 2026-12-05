@@ -258,8 +258,8 @@ waitLoop:
 	if e != nil || installed.Version != r.Version {
 		return fmt.Errorf("The update was not confirmed installed. Your previous installation or its backup remains available. Check the Setup message and update-status.txt before retrying.")
 	}
-	set(s.heading, "Installation complete • Opening application…")
-	set(s.detail, "Version "+r.Version+" is installed. Waiting for the new application window to open.")
+	set(s.heading, "Installation complete • Starting application…")
+	set(s.detail, "Version "+r.Version+" is installed. Follow the first-time setup or application window if prompted.")
 	deadline := time.Now().Add(25 * time.Second)
 	for time.Now().Before(deadline) {
 		s.pump()

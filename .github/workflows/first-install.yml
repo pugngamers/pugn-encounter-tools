@@ -1,0 +1,52 @@
+name: 2.5.9 clean-install candidate
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [fix/2.5.9-first-run]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  first-install:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+      - run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: cryptography==51.0.1
+      - name: Run release regression tests
+        run: python -m unittest discover -s release_tests -v
+      - name: Inspect compatibility against pinned public reference (test only)
+        uses: actions/checkout@v4
+        with:
+          repository: 40Cakes/pokebot-gen3
+          ref: d8c6a71378c2592e6e0dbf97790a99f913cc546d
+          path: reference-source
+          persist-credentials: false
+      - name: Verify fresh local data import (no reference files uploaded)
+        run: python release_tests/check_reference_import.py reference-source/modules/data
+      - name: Build candidate
+        run: python build_release.py --repo pugngamers/pugn-encounter-tools --version 2.5.9 --external-metadata --out dist
+      - name: Verify candidate has no bundled support data or update feed
+        run: python release_tests/verify_external_payload.py dist/PokeBot_Turbo_2.5.9_Setup.exe
+      - name: Verify Windows installer and migration
+        working-directory: build
+        run: |
+          $env:PBT_SETUP_TEST = (Resolve-Path ../dist/PokeBot_Turbo_2.5.9_Setup.exe).Path
+          go test -count=1 ./installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PBT_WINDOWS_PROVISION = '1'
+          go test -timeout 30m -count=1 -run '^TestWindows(Provision|UninstallRegistry)OnDisposableRunner$' -v ./installer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UNSIGNED-2.5.9-first-install-candidate
+          path: dist/*
+          retention-days: 7

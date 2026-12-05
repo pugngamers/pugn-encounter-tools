@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -42,5 +43,14 @@ func TestImportValidation(t *testing.T) {
 	}
 	if e := validateImportSource(d); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestSetupDisclosesAutomaticSupportPreparation(t *testing.T) {
+	for _, installed := range []string{"", "2.5.8"} {
+		p := installationPrompt("2.5.9", "dest", installed, "")
+		if !strings.Contains(p.Detail, "automatically downloads") || !strings.Contains(p.Detail, "GitHub") || !strings.Contains(p.Detail, "Internet access is required") {
+			t.Fatalf("missing network disclosure: %s", p.Detail)
+		}
 	}
 }
