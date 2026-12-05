@@ -165,11 +165,20 @@ class CreateProfileScreen:
             self.return_profile(profile)
 
         def handle_load_save_press():
+            selected = get_selected_rom()
+            if selected is not None and selected.is_unbound:
+                from tkinter import messagebox
+                messagebox.showinfo("Unbound preview", "Create a fresh test profile. Existing save import is not enabled for Unbound yet.", parent=self.window)
+                return
             def handle_selected_file(selection: list[str]) -> None:
                 if selection is None or not selection:
                     return
                 selected_rom = get_selected_rom()
                 if selected_rom is None:
+                    return
+                if selected_rom.is_unbound:
+                    from tkinter import messagebox
+                    messagebox.showinfo("Unbound preview", "Create a fresh test profile. Existing save import is not enabled for Unbound yet.", parent=self.window)
                     return
                 try:
                     with open(selection[0], "rb") as file:
@@ -233,8 +242,8 @@ class CreateProfileScreen:
         error_message = (
             "There don't seem to be any Pokémon ROMs in the 'roms/' folder. "
             "Choose your own legally obtained GBA ROM below. No games are included.\n\n"
-            "Note that only the original ROMs for Pokémon Ruby, Sapphire, Emerald, FireRed and LeafGreen "
-            "are supported by this bot. Any modified ROM will not be detected."
+            "Original Ruby, Sapphire, Emerald, FireRed and LeafGreen are supported. The exact Unbound 2.1.1.1 "
+            "development target is also available for experimental manual play and read-only monitoring."
         )
         message = ttk.Label(group, text=error_message, wraplength=300, foreground="red", padding=(0, 0, 0, 25))
         message.grid(row=0, column=0, sticky="S")
@@ -258,7 +267,7 @@ class CreateProfileScreen:
                 target=ROMS_DIRECTORY/source.name
                 if not target.exists(): shutil.copy2(source,target)
                 handle_button_click()
-                if not list_available_roms(force_recheck=True): messagebox.showwarning("ROM not supported","Choose a supported, unmodified game ROM.",parent=self.window)
+                if not list_available_roms(force_recheck=True): messagebox.showwarning("ROM not supported","Choose a supported original ROM or the exact Unbound 2.1.1.1 target.",parent=self.window)
             except Exception as e: messagebox.showerror("ROM import",str(e),parent=self.window)
         ttk.Button(group,text="Choose GBA ROM…",command=import_rom,style="Touch.TButton").grid(row=2,column=0,sticky="EW",pady=6)
 

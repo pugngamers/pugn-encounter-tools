@@ -1,4 +1,4 @@
-name: Unbound development identity checks
+name: 2.6.0 Unbound integrated preview
 on:
   push:
     branches: [feature/2.6.0-unbound]
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  identity:
+  preview:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,4 +17,19 @@ jobs:
           python-version: '3.13'
       - run: python -m pip install --disable-pip-version-check --only-binary=:all: cryptography==51.0.1
       - run: python -m unittest discover -s release_tests -v
-      - run: python -m py_compile app/unbound_probe.py app/modules/unbound_identity.py app/modules/roms.py
+      - run: python -m py_compile app/unbound_probe.py app/modules/unbound_identity.py app/modules/roms.py app/unbound_session.py app/modules/unbound_monitor.py
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+      - name: Build unsigned preview
+        run: python build_release.py --repo pugngamers/pugn-encounter-tools --version 2.6.0 --external-metadata --out dist
+      - name: Verify excluded support files
+        run: python release_tests/verify_external_payload.py dist/PokeBot_Turbo_2.6.0_Setup.exe
+      - name: Verify installer
+        working-directory: build
+        run: go test -count=1 ./installer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UNSIGNED-2.6.0-unbound-preview
+          path: dist/*
+          retention-days: 7

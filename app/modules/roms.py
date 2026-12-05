@@ -160,8 +160,12 @@ class ROM:
         return self.is_gold or self.is_silver
 
     @property
+    def is_unbound(self) -> bool:
+        return self.game_code == "UBN"
+
+    @property
     def is_gen3(self) -> bool:
-        return self.is_rse or self.is_frlg
+        return self.is_rse or self.is_frlg or self.is_unbound
 
     @property
     def is_gen2(self) -> bool:
@@ -231,10 +235,8 @@ def _load_gba_rom(file: Path, handle: BinaryIO) -> ROM:
     raw = handle.read()
     sha1 = hashlib.sha1(raw)
     if match_unbound(raw):
-        raise InvalidROMError(
-            "Pokémon Unbound 2.1.1.1 identified. Its separate compatibility adapter is in development; "
-            "vanilla FireRed automation is blocked to protect saves."
-        )
+        return ROM(file, "Pokémon Unbound 2.1.1.1 (Experimental)", "POKEMON UNBOUND",
+                   "UBN", ROMLanguage.English, "01", 0)
     is_unsupported = False
     if sha1.hexdigest() not in GBA_ROMS:
         if CUSTOM_GBA_ROM_HASHES is not None and (

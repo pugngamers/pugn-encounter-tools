@@ -199,6 +199,13 @@ if __name__ == "__main__":
     if profile is None:
         raise RuntimeError("No profile was selected.")
 
+    if profile.rom.is_unbound:
+        if startup_settings.headless or startup_settings.bot_mode != "Manual":
+            raise RuntimeError("Unbound preview supports only graphical manual play.")
+        from unbound_session import run_unbound
+        run_unbound(gui, profile, audio=not startup_settings.no_audio)
+        sys.exit(0)
+
     from turbo_common import ProfileLock, read_json
     profile_lock = ProfileLock(profile.path)
     for journal in (profile.path / "hunt_backups").glob("*/promotion.json"):

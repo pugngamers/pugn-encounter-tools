@@ -8,7 +8,7 @@ from modules import exceptions
 from modules.config import load_config_file, save_config_file
 from modules.config.schemas_v1 import ProfileMetadata, ProfileMetadataROM
 from modules.console import console
-from modules.roms import ROM, ROMS_DIRECTORY, list_available_roms, load_rom_data
+from modules.roms import ROM, ROMS_DIRECTORY, InvalidROMError, list_available_roms, load_rom_data
 from modules.runtime import get_base_path
 
 PROFILES_DIRECTORY = get_base_path() / "profiles"
@@ -44,7 +44,7 @@ def list_available_profiles() -> list[Profile]:
         try:
             profile = load_profile(entry)
             profiles.append(profile)
-        except RuntimeError:
+        except (RuntimeError, InvalidROMError):
             pass
     return profiles
 
@@ -68,6 +68,11 @@ def load_profile(path: Path) -> Profile:
         rom = load_rom_data(rom_file)
         if rom.is_gen2:
             raise RuntimeError("Only Generation 3 games are supported")
+        if rom.is_unbound != (metadata.rom.game_code == "UBN"):
+            raise RuntimeError("Unbound and original-game profiles cannot be mixed.")
+        if rom.is_unbound:
+            from modules.unbound_identity import verify_unbound
+            verify_unbound(rom.file)
         return Profile(rom, path, last_played)
     else:
         for rom in list_available_roms():
@@ -80,6 +85,8 @@ def load_profile(path: Path) -> Profile:
             ):
                 return Profile(rom, path, last_played)
 
+    if metadata.rom.game_code == "UBN":
+        raise RuntimeError("Exact Unbound ROM is missing; profile has not been changed.")
     console.print(
         f"[bold red]Could not find ROM `{metadata.rom.file_name}` for profile `{path.name}`, "
         f"please place `{metadata.rom.file_name}` into `{ROMS_DIRECTORY}`!"

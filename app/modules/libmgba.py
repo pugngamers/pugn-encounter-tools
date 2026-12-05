@@ -111,7 +111,7 @@ class LibmgbaEmulator:
     _audio_sample_rate: int = 32768
     _last_audio_data: Queue[bytes]
 
-    def __init__(self, profile: Profile, on_frame_callback: Callable[[], None], is_test_run: bool = False, *, resume_state: bool = True):
+    def __init__(self, profile: Profile, on_frame_callback: Callable[[], None], is_test_run: bool = False, *, resume_state: bool = True, local_only: bool = False):
         if not is_test_run:
             console.print(f"Running [cyan]{libmgba_version_string()}[/]")
 
@@ -128,7 +128,7 @@ class LibmgbaEmulator:
         self._current_save_path = profile.path / "current_save.sav"
         self._cloud_clock_enabled = False
         self._cloud_observed_digest = None
-        if not is_test_run:
+        if not is_test_run and not local_only:
             from cloud_save import enabled_profile
             self._cloud_clock_enabled = enabled_profile(profile)
         if not is_test_run:

@@ -28,6 +28,8 @@ _current_game_data: GameData = GameData({}, {}, {}, {}, {}, {}, [])
 def get_game_data(rom: ROM) -> GameData:
     global _loaded_game_data
 
+    if rom.is_unbound:
+        raise RuntimeError("Unbound uses a separate experimental adapter; vanilla symbols are disabled.")
     if rom.id in _loaded_game_data:
         return _loaded_game_data[rom.id]
 

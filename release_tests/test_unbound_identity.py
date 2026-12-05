@@ -44,10 +44,14 @@ class UnboundIdentityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             u.verify_unbound(self.path)
 
-    def test_unbound_cannot_enter_vanilla_even_with_custom_allowlist(self):
+    def test_unbound_has_distinct_identity_even_with_custom_allowlist(self):
         with patch.object(roms, "CUSTOM_GBA_ROM_HASHES", {"*"}):
-            with self.assertRaisesRegex(roms.InvalidROMError, "Unbound 2.1.1.1"):
-                roms.load_rom_data(self.path)
+            result=roms.load_rom_data(self.path)
+            self.assertTrue(result.is_unbound)
+            self.assertTrue(result.is_gen3)
+            self.assertFalse(result.is_fr)
+            self.assertFalse(result.is_frlg)
+            self.assertEqual(result.id,"UBNE0")
 
     def test_vanilla_classification_unchanged(self):
         with patch.object(u, "UNBOUND_SHA256", "0" * 64), patch.object(roms, "GBA_ROMS", [hashlib.sha1(self.raw).hexdigest()]):
