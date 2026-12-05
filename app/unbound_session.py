@@ -38,10 +38,10 @@ def run_unbound(gui,profile,*,audio=True):
     display.grid(row=1,column=0,sticky="nsew",padx=(0,10))
     pane=ttk.Frame(frame)
     pane.grid(row=1,column=1,sticky="nsew")
-    ttk.Label(pane,text="Read-only monitor (unvalidated)",font=("Segoe UI",11,"bold")).pack(anchor="w")
+    ttk.Label(pane,text="Read-only encounter monitor",font=("Segoe UI",11,"bold")).pack(anchor="w")
     telemetry=tk.StringVar(value="Waiting for game data…")
     ttk.Label(pane,textvariable=telemetry,justify="left",wraplength=330).pack(anchor="w",fill="x",pady=8)
-    ttk.Label(pane,text="Enemy buffer can retain old encounters. Values are provisional; no automatic hunting or catching.",wraplength=320,justify="left").pack(anchor="w",pady=5)
+    ttk.Label(pane,text="IV/EV and shiny calculations remain experimental. Opponent party can include reserves. No automatic hunting or catching.",wraplength=320,justify="left").pack(anchor="w",pady=5)
     controls=ttk.Frame(frame)
     controls.grid(row=2,column=0,columnspan=2,sticky="ew")
     ttk.Label(controls,text="Arrows • Z=A • X=B • Enter=Start • Backspace=Select • A=L • S=R").pack(anchor="w")
@@ -67,7 +67,7 @@ def run_unbound(gui,profile,*,audio=True):
                 w=max(240,display.winfo_width())
                 h=max(160,display.winfo_height())
                 scale=max(1,min(4,w//240,h//160))
-                image=emulator.get_current_screen_image().resize((240*scale,160*scale),Image.Resampling.NEAREST)
+                image=emulator.get_current_screen_image().convert("RGB").resize((240*scale,160*scale),Image.Resampling.NEAREST)
                 display.image=ImageTk.PhotoImage(image)
                 display.configure(image=display.image)
             if frame_number%15==0:
@@ -76,14 +76,15 @@ def run_unbound(gui,profile,*,audio=True):
                     lines=["Party:"]
                     for mon in last["party"]:
                         if mon:
-                            lines.append(f"{mon.name} Lv{mon.level} HP {mon.hp}/{mon.max_hp}")
+                            lines.append(f"{mon.name} Lv{mon.level} HP {mon.hp}/{mon.max_hp} • {mon.nature_name}")
                         else:
                             lines.append("Unrecognized/empty slot")
-                    lines.append("\nEnemy buffer (may be stale):")
+                    lines.append("\nOpponent party:" if last["battle_ready"] else "\nNo active battle data")
                     for mon in last["enemy_buffer"]:
                         if mon:
-                            lines.append(f"{mon.name} Lv{mon.level} • IVs {'/'.join(map(str,mon.ivs))}")
-                            lines.append(f"PID nature #{mon.pid_nature} • shiny candidate: {'YES' if mon.possible_shiny else 'no'}")
+                            lines.append(f"{mon.name} Lv{mon.level} • {mon.nature_name}")
+                            lines.append(f"IVs {'/'.join(map(str,mon.ivs))} • EVs {'/'.join(map(str,mon.evs))}")
+                            lines.append(f"Shiny candidate: {'YES' if mon.possible_shiny else 'no'} (XOR {mon.shiny_xor})")
                     telemetry.set("\n".join(lines))
                 except (ValueError,RuntimeError,IndexError) as exc:
                     last=None

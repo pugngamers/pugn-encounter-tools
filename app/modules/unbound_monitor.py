@@ -2,7 +2,9 @@
 
 Addresses and structure offsets referenced from the public CFRU BPRE.ld and
 include/pokemon.h. Exact-ROM literal presence and the species-name table were
-checked locally; live RAM semantics remain experimental. Never writes memory.
+checked locally. Party and opponent buffer identity, level, HP and in-battle
+bit were checked against a real starter and tutorial double battle. IV/EV and
+shiny semantics remain provisional. Never writes memory.
 """
 from dataclasses import dataclass
 import struct
@@ -14,6 +16,9 @@ PLAYER_PARTY=0x02024284
 ENEMY_PARTY=0x0202402C
 BATTLE_FLAGS=0x02022B4C
 BATTLER_COUNT=0x02023BCC
+MAIN_BATTLE_BYTE=0x03003529
+BATTLE_OUTCOME=0x02023E8A
+NATURES=('Hardy','Lonely','Brave','Adamant','Naughty','Bold','Docile','Relaxed','Impish','Lax','Timid','Hasty','Serious','Jolly','Naive','Modest','Mild','Quiet','Bashful','Rash','Calm','Gentle','Sassy','Careful','Quirky')
 MON_SIZE=100
 NAME_OFFSET=0x166A98C
 NAME_STRIDE=11
@@ -60,6 +65,10 @@ class Candidate:
     pid_nature:int
     shiny_xor:int
     @property
+    def nature_name(self):
+        return NATURES[self.pid_nature]
+
+    @property
     def possible_shiny(self):
         # CFRU/Unbound 1/4096 convention, not an independently verified live result.
         return self.shiny_xor<16
@@ -88,8 +97,17 @@ def snapshot(read,names):
     if 0<=count<=6:
         block=read(PLAYER_PARTY,count*MON_SIZE) if count else b""
         players=[parse_mon(block[i*MON_SIZE:(i+1)*MON_SIZE],names) for i in range(count)]
-    foes=read(ENEMY_PARTY,6*MON_SIZE)
-    candidates=[parse_mon(foes[i*MON_SIZE:(i+1)*MON_SIZE],names) for i in range(6)]
-    return {"party":players,"enemy_buffer":candidates,
-            "battle_flags":int.from_bytes(read(BATTLE_FLAGS,4),"little"),
-            "battler_count":read(BATTLER_COUNT,1)[0]}
+    # Flags, count and enemy RAM persist after the end of a real battle.
+    # gMain.inBattle was observed set (0x02) in the tutorial double battle
+    # and clear (0x00) once the game returned to the overworld.
+    in_battle=bool(read(MAIN_BATTLE_BYTE,1)[0]&2)
+    flags=int.from_bytes(read(BATTLE_FLAGS,4),"little") if in_battle else 0
+    battlers=read(BATTLER_COUNT,1)[0] if in_battle else 0
+    outcome=read(BATTLE_OUTCOME,1)[0] if in_battle else 0
+    ready=in_battle and battlers in (2,4) and outcome==0
+    candidates=[]
+    if ready:
+        foes=read(ENEMY_PARTY,6*MON_SIZE)
+        candidates=[parse_mon(foes[i*MON_SIZE:(i+1)*MON_SIZE],names) for i in range(6)]
+    return {"party":players,"enemy_buffer":candidates,"in_battle":in_battle,
+            "battle_ready":ready,"battle_flags":flags,"battler_count":battlers,"battle_outcome":outcome}
