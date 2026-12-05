@@ -56,13 +56,19 @@ class AutoHunt:
         self.patrol=None
         self.origin=None
         self.targets=Targets()
+        self.max_attempts=1
+        self.run_attempts=0
+        self._run_identity=None
+        self.retries=0
 
     def stop(self,reason):
         self.active=False
         self.status=reason
         return None
 
-    def start(self,read,direction='Left',*,mode='Two tiles',targets=None):
+    def start(self,read,direction='Left',*,mode='Two tiles',targets=None,max_attempts=1):
+        if type(max_attempts) is not int or not 1<=max_attempts<=5:
+            raise ValueError('Escape attempts must be 1–5.')
         if not field_ready(read):
             raise ValueError('Start on two adjacent walkable grass tiles, outside menus and battles.')
         g,m,x,y=location(read)
@@ -72,6 +78,10 @@ class AutoHunt:
         self.origin=(g,m,x,y)
         self.patrol=TerrainPatrol(read,(x,y),mode) if mode in ("Smart grass","Spin") else None
         self.targets=targets if targets is not None else Targets()
+        self.max_attempts=max_attempts
+        self.run_attempts=0
+        self._run_identity=None
+        self.retries=0
         self.endpoints=((g,m,x,y),(g,m,x+dx,y+dy))
         self.goal=1
         self.wait=self.age=0
@@ -100,6 +110,7 @@ class AutoHunt:
             if self.phase=='field':
                 self.phase='battle';self.age=0;self.wait=0;self.battle_verified=False
                 self._identity=None;self._stable=0
+                self.run_attempts=0;self._run_identity=None
             flags=u(read,FLAGS)
             outcome=u(read,OUTCOME,1)
             if self.age>1800:
@@ -122,8 +133,15 @@ class AutoHunt:
                 matches=self.targets.matches(mon)
                 if matches:
                     return self.stop("Target found — "+getattr(mon,"name","Pokémon")+": "+", ".join(matches))
+                if self._run_identity is not None and key!=self._run_identity:
+                    return self.stop('Opponent changed during escape — manual control')
             else:
                 self._identity=None;self._stable=0
+            if outcome==0 and self.phase=='retry':
+                party=state.get('party',[])
+                lead=party[0] if party else None
+                if not lead or lead.max_hp<=0 or lead.hp*2<=lead.max_hp:
+                    return self.stop('Escape retry stopped — lead at or below 50% HP')
             if self.wait:
                 self.wait-=1;return None
             main=u(read,BATTLE_MAIN); controller=u(read,CONTROLLER); cmd=u(read,BUFFER,1)
@@ -134,22 +152,45 @@ class AutoHunt:
                 if main==ESCAPE_MAIN and controller==TEXT_CONTROLLER and cmd==0x10:
                     self.wait=20;return 'A'
                 return None
-            if self.phase=='run' and main==FAILED_RUN_MAIN and controller==TEXT_CONTROLLER and cmd==0x10:
-                return self.stop('Could not escape — choose a faster lead or handle battle manually')
-            if self.phase in ('run','escape'):
-                if main==ACTION_MAIN and controller==ACTION_CONTROLLER and cmd==0x12:
-                    return self.stop('Escape failed: manual control')
+            action_ready=main==ACTION_MAIN and controller==ACTION_CONTROLLER and cmd==0x12
+            failed_text=main==FAILED_RUN_MAIN and controller==TEXT_CONTROLLER and cmd==0x10
+            if self.phase=='run':
+                if not (failed_text or action_ready):
+                    return None
+                if self.run_attempts>=self.max_attempts:
+                    return self.stop(f'Could not escape after {self.run_attempts} attempt(s) — use a faster lead or Smoke Ball')
+                if len(mons)!=1 or self._stable<3 or self._identity!=self._run_identity:
+                    return None
+                party=state.get('party',[])
+                lead=party[0] if party else None
+                if not lead or lead.max_hp<=0 or lead.hp*2<=lead.max_hp:
+                    return self.stop('Escape retry stopped — lead at or below 50% HP')
+                self.phase='retry'
+                if failed_text:
+                    # Only acknowledge the exact observed failed-run message.
+                    # No blind confirmation of attack, item or other menus.
+                    self.wait=20
+                    return 'A'
+            if self.phase=='escape':
                 return None
-            if main==INTRO_MAIN and controller==TEXT_CONTROLLER and cmd==0x10:
+            if self.phase=='battle' and main==INTRO_MAIN and controller==TEXT_CONTROLLER and cmd==0x10:
                 self.wait=20;return 'A'
-            if main==ACTION_MAIN and controller==ACTION_CONTROLLER and cmd==0x12:
+            if action_ready:
                 if len(mons)!=1 or self._stable<3:return None
+                if self.phase=='retry' and self._identity!=self._run_identity:
+                    return self.stop('Opponent changed during escape — manual control')
                 if self.targets.matches(mons[0]):
                     return self.stop('Target found — battle preserved')
                 cursor=u(read,CURSOR,1)
                 if cursor not in (0,1,2,3):return self.stop('Unknown action cursor')
                 self.wait=8
                 if cursor==3:
+                    if self.run_attempts>=self.max_attempts:
+                        return self.stop('Escape attempt limit reached')
+                    if self.run_attempts:
+                        self.retries+=1
+                    self.run_attempts+=1
+                    self._run_identity=self._identity
                     self.phase='run';return 'A'
                 return 'Right' if cursor%2==0 else 'Down'
             return None

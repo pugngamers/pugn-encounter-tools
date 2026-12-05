@@ -113,6 +113,13 @@ def run_unbound(gui,profile,*,audio=True):
     iv_box=ttk.Combobox(target_row,textvariable=target_ivs,values=tuple(str(i) for i in range(7)),state="readonly",width=3)
     iv_box.pack(side="left")
     ttk.Label(options,text="Blank species / 0 IVs = no additional filter.",wraplength=320).pack(anchor="w")
+    escape_row=ttk.Frame(options)
+    escape_row.pack(fill="x",pady=2)
+    ttk.Label(escape_row,text="Max Run attempts:").pack(side="left")
+    escape_attempts=tk.StringVar(value="3")
+    escape_box=ttk.Combobox(escape_row,textvariable=escape_attempts,values=("1","2","3","4","5"),width=3,state="readonly")
+    escape_box.pack(side="left",padx=4)
+    ttk.Label(options,text="Retries stop at 50% HP or less, or if the menu is unrecognized.",wraplength=320).pack(anchor="w")
     gift_status=tk.StringVar(value="Starter/gift watch: off (manual selection; no resets)")
     ttk.Label(options,textvariable=gift_status,wraplength=320).pack(anchor="w",pady=2)
     ttk.Label(pane,textvariable=auto_status,wraplength=320).pack(anchor="w",pady=4)
@@ -310,6 +317,7 @@ def run_unbound(gui,profile,*,audio=True):
             mode_box.configure(state="readonly")
             species_entry.configure(state="normal")
             iv_box.configure(state="readonly")
+            escape_box.configure(state="readonly")
             gift_button.configure(state="normal")
 
         def toggle():
@@ -371,7 +379,7 @@ def run_unbound(gui,profile,*,audio=True):
                 if not last["party"] or not last["party"][0] or last["party"][0].hp==0:
                     raise ValueError("A healthy lead Pokémon is required.")
                 if gift.active:raise ValueError("Disarm starter/gift watch first.")
-                auto.start(emulator.read_bytes,direction.get(),mode=mode.get(),targets=selected_targets())
+                auto.start(emulator.read_bytes,direction.get(),mode=mode.get(),targets=selected_targets(),max_attempts=int(escape_attempts.get()))
                 clear()
                 paused=False
                 pacer.reset(time.monotonic())
@@ -383,6 +391,7 @@ def run_unbound(gui,profile,*,audio=True):
                 mode_box.configure(state="disabled")
                 species_entry.configure(state="disabled")
                 iv_box.configure(state="disabled")
+                escape_box.configure(state="disabled")
                 gift_button.configure(state="disabled")
                 hunt_started=time.monotonic()
                 auto_status.set(f"{auto.mode} • Esc stops")
@@ -457,7 +466,7 @@ def run_unbound(gui,profile,*,audio=True):
                             break
                         if frame_number%15==0:
                             elapsed=max(1,time.monotonic()-hunt_started)
-                            auto_status.set(f"{auto.mode} • Escapes: {auto.escapes} • {auto.escapes*3600/elapsed:.0f} escapes/hr")
+                            auto_status.set(f"{auto.mode} • Escapes: {auto.escapes} • Retries: {auto.retries} • {auto.escapes*3600/elapsed:.0f} escapes/hr")
                         if action:
                             emulator.press_button(action)
                     emulator.run_single_frame(external_pacing=True)

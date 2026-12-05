@@ -25,6 +25,7 @@ class Fake:
     def state(self,*,battle=True,verified=True,shiny=False,perfect=False):
         self.put(a.IN_BATTLE,2 if battle else 0,1)
         return {"in_battle":battle,"ordinary_wild":verified,
+                "party":[SimpleNamespace(hp=33,max_hp=33)],
                 "active_opponents":[SimpleNamespace(possible_shiny=shiny,perfect_ivs=perfect,species=1,personality=100,trainer_id=200,ivs=(31,)*6 if perfect else (1,)*6)] if verified else []}
 
 class AutoTests(unittest.TestCase):
@@ -134,4 +135,75 @@ class AutoTests(unittest.TestCase):
         self.h.start(self.f.read,mode="Manual trigger")
         self.f.mem[0x02001000]=struct.pack("<hhBB",14,10,3,68)
         self.assertIsNone(self.h.step(self.f.read,self.f.state(battle=False)))
+        self.assertFalse(self.h.active)
+
+    def begin_retry(self,attempts=3):
+        self.h.stop("reset")
+        self.f.put(a.IN_BATTLE,0,1)
+        self.h.start(self.f.read,"Left",max_attempts=attempts)
+        self.f.put(a.CURSOR,3,1)
+        s=self.f.state()
+        for _ in range(2):
+            self.assertIsNone(self.h.step(self.f.read,s))
+        self.assertEqual(self.h.step(self.f.read,s),"A")
+        self.h.wait=0
+        return s
+
+    def failed_message(self):
+        self.f.put(a.BATTLE_MAIN,a.FAILED_RUN_MAIN)
+        self.f.put(a.CONTROLLER,a.TEXT_CONTROLLER)
+        self.f.put(a.BUFFER,0x10,1)
+
+    def action_menu(self):
+        self.f.put(a.BATTLE_MAIN,a.ACTION_MAIN)
+        self.f.put(a.CONTROLLER,a.ACTION_CONTROLLER)
+        self.f.put(a.BUFFER,0x12,1)
+
+    def test_retry_confirmed_menu_and_attempt_limit(self):
+        s=self.begin_retry(2)
+        self.failed_message()
+        self.assertEqual(self.h.step(self.f.read,s),"A")
+        self.h.wait=0
+        self.assertIsNone(self.h.step(self.f.read,s))
+        self.action_menu()
+        self.assertEqual(self.h.step(self.f.read,s),"A")
+        self.assertEqual(self.h.retries,1)
+        self.h.wait=0
+        self.failed_message()
+        self.assertIsNone(self.h.step(self.f.read,s))
+        self.assertFalse(self.h.active)
+
+    def test_retry_stops_at_half_hp(self):
+        s=self.begin_retry()
+        self.failed_message()
+        s["party"][0].hp=16
+        self.assertIsNone(self.h.step(self.f.read,s))
+        self.assertFalse(self.h.active)
+
+    def test_retry_does_not_acknowledge_unrecognized_text(self):
+        s=self.begin_retry()
+        self.failed_message()
+        self.assertEqual(self.h.step(self.f.read,s),"A")
+        self.h.wait=0
+        self.f.put(a.BATTLE_MAIN,0x08000001)
+        for _ in range(30):
+            self.assertIsNone(self.h.step(self.f.read,s))
+        self.assertTrue(self.h.active)
+
+    def test_retry_checks_target_before_wait(self):
+        s=self.begin_retry()
+        self.failed_message()
+        self.assertEqual(self.h.step(self.f.read,s),"A")
+        self.assertIsNone(self.h.step(self.f.read,self.f.state(shiny=True)))
+        self.assertFalse(self.h.active)
+
+    def test_retry_when_action_menu_returns_directly(self):
+        s=self.begin_retry()
+        self.assertEqual(self.h.step(self.f.read,s),"A")
+        self.assertEqual(self.h.run_attempts,2)
+
+    def test_retry_changed_opponent_stops(self):
+        s=self.begin_retry()
+        s["active_opponents"][0].personality=123
+        self.assertIsNone(self.h.step(self.f.read,s))
         self.assertFalse(self.h.active)

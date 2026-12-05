@@ -1,4 +1,4 @@
-name: 2.6.0 Unbound RC3 autosave hotfix and profile management
+name: 2.6.0 Unbound RC4 escape recovery
 on:
   push:
     branches: [feature/2.6.0-unbound]
@@ -31,6 +31,6 @@ jobs:
         run: go test -count=1 ./installer
       - uses: actions/upload-artifact@v4
         with:
-          name: UNSIGNED-2.6.0-unbound-RC3-hotfix
+          name: UNSIGNED-2.6.0-unbound-RC4
           path: dist/*
           retention-days: 7
