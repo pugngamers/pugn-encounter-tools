@@ -44,7 +44,7 @@ def list_available_profiles() -> list[Profile]:
         try:
             profile = load_profile(entry)
             profiles.append(profile)
-        except (RuntimeError, InvalidROMError):
+        except (RuntimeError, InvalidROMError, ValueError):
             pass
     return profiles
 

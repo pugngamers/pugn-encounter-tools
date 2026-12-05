@@ -234,6 +234,7 @@ class CreateProfileScreen:
         load_save_button.grid(column=2, row=0)
 
         message_label = ttk.Label(container, text="", wraplength=340, padding=(0, 15, 0, 0))
+        ttk.Button(container,text="Add GBA ROM…",command=self._import_rom,style="Touch.TButton").grid(row=4,column=0,columnspan=2,sticky="ew",pady=6)
 
     def _show_missing_roms_screen(self) -> None:
         group = ttk.Frame(self.frame)
@@ -255,19 +256,30 @@ class CreateProfileScreen:
 
         button = ttk.Button(group, text="Try again", command=handle_button_click, cursor="hand2")
         button.grid(row=1, column=0, sticky="N")
-        def import_rom():
-            from tkinter import filedialog, messagebox
-            from pathlib import Path
-            import shutil
-            from modules.roms import load_rom_data, ROMS_DIRECTORY
-            selected=filedialog.askopenfilename(parent=self.window,title="Select your GBA game",filetypes=[("Game Boy Advance ROM","*.gba")])
-            if not selected: return
-            try:
-                source=Path(selected); load_rom_data(source)
-                target=ROMS_DIRECTORY/source.name
-                if not target.exists(): shutil.copy2(source,target)
-                handle_button_click()
-                if not list_available_roms(force_recheck=True): messagebox.showwarning("ROM not supported","Choose a supported original ROM or the exact Unbound 2.1.1.1 target.",parent=self.window)
-            except Exception as e: messagebox.showerror("ROM import",str(e),parent=self.window)
-        ttk.Button(group,text="Choose GBA ROM…",command=import_rom,style="Touch.TButton").grid(row=2,column=0,sticky="EW",pady=6)
+        ttk.Button(group,text="Choose GBA ROM…",command=self._import_rom,style="Touch.TButton").grid(row=2,column=0,sticky="EW",pady=6)
 
+
+    def _import_rom(self):
+        from tkinter import filedialog, messagebox
+        from pathlib import Path
+        import hashlib
+        import shutil
+        from modules.roms import load_rom_data, ROMS_DIRECTORY
+        selected=filedialog.askopenfilename(parent=self.window,title="Select your GBA game",filetypes=[("Game Boy Advance ROM","*.gba")])
+        if not selected:
+            return
+        try:
+            source=Path(selected)
+            load_rom_data(source)
+            target=ROMS_DIRECTORY/source.name
+            if target.exists() and source.resolve()!=target.resolve():
+                if hashlib.sha256(source.read_bytes()).digest()!=hashlib.sha256(target.read_bytes()).digest():
+                    raise ValueError("A different ROM with this filename already exists. Rename your source ROM before importing; nothing was overwritten.")
+            if not target.exists():
+                with source.open("rb") as inp,target.open("xb") as out:
+                    shutil.copyfileobj(inp,out)
+            list_available_roms(force_recheck=True)
+            self.disable()
+            self.enable()
+        except Exception as exc:
+            messagebox.showerror("ROM import",str(exc),parent=self.window)
