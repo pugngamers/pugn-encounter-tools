@@ -1,0 +1,95 @@
+import struct
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
+from modules import unbound_auto as a
+
+class Fake:
+    def __init__(self):
+        self.mem={}
+        self.put(a.SAVE_PTR,0x02001000)
+        self.mem[0x02001000]=struct.pack("<hhBB",14,10,3,67)
+        self.put(a.MAIN+4,a.FIELD_CALLBACK)
+        self.put(a.SCRIPT_LOCK,0,1)
+        self.put(a.IN_BATTLE,0,1)
+        self.put(a.FLAGS,4)
+        self.put(a.OUTCOME,0,1)
+        self.put(a.BATTLE_MAIN,a.ACTION_MAIN)
+        self.put(a.CONTROLLER,a.ACTION_CONTROLLER)
+        self.put(a.BUFFER,0x12,1)
+        self.put(a.CURSOR,0,1)
+    def put(self,addr,value,n=4):self.mem[addr]=value.to_bytes(n,"little")
+    def read(self,addr,n):return self.mem.get(addr,bytes(n))[:n]
+    def state(self,*,battle=True,verified=True,shiny=False,perfect=False):
+        self.put(a.IN_BATTLE,2 if battle else 0,1)
+        return {"in_battle":battle,"ordinary_wild":verified,
+                "active_opponents":[SimpleNamespace(possible_shiny=shiny,perfect_ivs=perfect)] if verified else []}
+
+class AutoTests(unittest.TestCase):
+    def setUp(self):
+        self.f=Fake()
+        self.h=a.AutoHunt()
+        self.h.start(self.f.read,"Left")
+    def test_bounded_movement_and_wrong_map(self):
+        self.assertEqual(self.h.step(self.f.read,self.f.state(battle=False)),"Left")
+        self.f.mem[0x02001000]=struct.pack("<hhBB",13,10,3,68)
+        self.assertIsNone(self.h.step(self.f.read,self.f.state(battle=False)))
+        self.assertFalse(self.h.active)
+    def test_transition_stale_flags_wait(self):
+        self.f.put(a.FLAGS,0)
+        self.f.put(a.OUTCOME,4,1)
+        self.assertIsNone(self.h.step(self.f.read,self.f.state(verified=False)))
+        self.assertTrue(self.h.active)
+    def test_confirmed_cursor_only_and_escape(self):
+        s=self.f.state()
+        self.assertEqual(self.h.step(self.f.read,s),"Right")
+        self.h.wait=0
+        self.f.put(a.CURSOR,1,1)
+        self.assertEqual(self.h.step(self.f.read,s),"Down")
+        self.h.wait=0
+        self.f.put(a.CURSOR,3,1)
+        self.assertEqual(self.h.step(self.f.read,s),"A")
+        self.h.wait=0
+        self.f.put(a.OUTCOME,4,1)
+        self.f.put(a.BATTLE_MAIN,a.ESCAPE_MAIN)
+        self.f.put(a.CONTROLLER,a.TEXT_CONTROLLER)
+        self.f.put(a.BUFFER,0x10,1)
+        self.assertEqual(self.h.step(self.f.read,s),"A")
+        self.assertIsNone(self.h.step(self.f.read,self.f.state(battle=False)))
+        self.assertEqual(self.h.escapes,1)
+        self.assertTrue(self.h.active)
+    def test_never_flee_target(self):
+        for shiny,perfect in ((True,False),(False,True)):
+            self.h.stop("reset")
+            self.f.put(a.IN_BATTLE,0,1)
+            self.h.start(self.f.read,"Left")
+            self.f.put(a.CURSOR,3,1)
+            self.assertIsNone(self.h.step(self.f.read,self.f.state(shiny=shiny,perfect=perfect)))
+            self.assertFalse(self.h.active)
+            self.assertIn("Target found",self.h.status)
+    def test_wrong_menu_no_a(self):
+        self.f.put(a.CURSOR,3,1)
+        self.f.put(a.CONTROLLER,0x08032B95)
+        self.assertIsNone(self.h.step(self.f.read,self.f.state()))
+        self.assertTrue(self.h.active)
+    def test_failed_escape_stops(self):
+        self.f.put(a.CURSOR,3,1)
+        self.assertEqual(self.h.step(self.f.read,self.f.state()),"A")
+        self.h.wait=0
+        self.f.put(a.BATTLE_MAIN,a.FAILED_RUN_MAIN)
+        self.f.put(a.CONTROLLER,a.TEXT_CONTROLLER)
+        self.f.put(a.BUFFER,0x10,1)
+        self.assertIsNone(self.h.step(self.f.read,self.f.state()))
+        self.assertFalse(self.h.active)
+        self.assertIn("Could not escape",self.h.status)
+    def test_trainer_not_automated(self):
+        self.f.put(a.FLAGS,12)
+        s=self.f.state()
+        s["ordinary_wild"]=False
+        self.assertIsNone(self.h.step(self.f.read,s))
+        self.assertFalse(self.h.active)
+    def test_script_lock_blocks_start(self):
+        self.f.put(a.SCRIPT_LOCK,1,1)
+        with self.assertRaises(ValueError):self.h.start(self.f.read,"Left")
