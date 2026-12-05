@@ -58,6 +58,9 @@ def load_profile(path: Path) -> Profile:
         raise RuntimeError("Path is not a valid profile directory.")
     metadata = load_config_file(path / ProfileMetadata.filename, ProfileMetadata, strict=True)
     current_state = path / "current_state.ss1"
+    if metadata.rom.game_code == "UBN":
+        from modules.unbound_resume import FILE_NAME
+        current_state = path / FILE_NAME
     if current_state.exists():
         last_played = datetime.fromtimestamp(current_state.stat().st_mtime)
     else:

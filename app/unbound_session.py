@@ -8,18 +8,19 @@ import shutil
 import uuid
 import time
 
-from modules.unbound_identity import verify_unbound
+from modules.unbound_identity import verify_unbound, UNBOUND_SHA256
 from modules.unbound_monitor import SpeciesNames,snapshot
 from modules.unbound_hunt import EncounterTracker
 from modules.unbound_auto import AutoHunt
 from modules.unbound_pacing import FramePacer
 from modules.unbound_targets import Targets,GiftWatch
+from modules.unbound_resume import FILE_NAME,battery_fingerprint,read_checkpoint,write_checkpoint
 
 def run_unbound(gui,profile,*,audio=True):
     import tkinter as tk
     from tkinter import ttk,messagebox
     from PIL import Image,ImageTk
-    from modules.libmgba import LibmgbaEmulator,input_map
+    from modules.libmgba import LibmgbaEmulator,input_map,libmgba_version_string
     from turbo_common import ProfileLock
 
     verify_unbound(profile.rom.file)
@@ -118,7 +119,9 @@ def run_unbound(gui,profile,*,audio=True):
     controls=ttk.Frame(frame)
     controls.grid(row=2,column=0,columnspan=2,sticky="ew")
     ttk.Label(controls,text="Arrows • Z=A • X=B • Enter=Start • Backspace=Select • A=L • S=R").pack(anchor="w")
-    ttk.Label(controls,text="Save using the game's own Save menu. Local battery saves only; no cloud/Celio or vanilla bot modes.").pack(anchor="w")
+    ttk.Label(controls,text="Resume checkpoint: every 60 seconds and on normal close. In-game Save remains separate.").pack(anchor="w")
+    save_status=tk.StringVar(value="Resume: starting…")
+    ttk.Label(controls,textvariable=save_status,wraplength=750).pack(anchor="w")
     keymap={"up":"Up","down":"Down","left":"Left","right":"Right","z":"A","x":"B","return":"Start","backspace":"Select","a":"L","s":"R"}
     held=set()
     paused=False
@@ -137,6 +140,13 @@ def run_unbound(gui,profile,*,audio=True):
     lock=ProfileLock(profile.path)
     try:
         save=profile.path/"current_save.sav"
+        resume_path=profile.path/FILE_NAME
+        runtime=libmgba_version_string()
+        resume_enabled=True
+        checkpoint_due=time.monotonic()+60
+        last_saved_frame=-1
+        closing=False
+        initial_battery=battery_fingerprint(save)
         if save.is_file():
             backup=profile.path/"unbound_backups"/uuid.uuid4().hex
             backup.mkdir(parents=True)
@@ -212,8 +222,53 @@ def run_unbound(gui,profile,*,audio=True):
                 pause_button.configure(text="Resume")
                 telemetry.set("Monitor paused: "+str(exc))
         emulator=LibmgbaEmulator(profile,render,resume_state=False,local_only=True)
-        atexit.unregister(emulator.shutdown)  # do not snapshot on interpreter errors
+        atexit.unregister(emulator.shutdown)  # never write vanilla or crash snapshots
         emulator.set_audio_enabled(audio)
+        if resume_path.is_file():
+            try:
+                raw,was_paused=read_checkpoint(resume_path,rom=UNBOUND_SHA256,runtime=runtime,battery=initial_battery)
+                if not emulator.load_save_state(raw):
+                    emulator.reset()
+                    raise ValueError("mGBA rejected the checkpoint")
+                last=snapshot(emulator.read_bytes,names)
+                paused=was_paused or last["in_battle"]
+                tracker.reset(in_battle=last["in_battle"])
+                last_saved_frame=frame_number
+                save_status.set("Resume: restored previous session (automation off)")
+            except (OSError,ValueError,RuntimeError,IndexError) as exc:
+                # Keep rejected state available for diagnosis. Never copy it
+                # into the battery file, and never resume an uncertain core.
+                emulator.reset()
+                last=None
+                paused=False
+                try:
+                    resume_path.replace(resume_path.with_name("unbound_resume.rejected-"+uuid.uuid4().hex+".state"))
+                except OSError:
+                    resume_enabled=False
+                save_status.set("Resume rejected; loaded game normally")
+                messagebox.showwarning("Unbound resume",f"Previous checkpoint could not be restored: {exc}\nStarting from the in-game save. Rejected checkpoint retained.",parent=root)
+        else:
+            save_status.set("Resume: no previous checkpoint; in-game save loaded")
+
+        def save_resume():
+            nonlocal checkpoint_due,last_saved_frame
+            checkpoint_due=time.monotonic()+60
+            if not resume_enabled:
+                raise OSError("Resume disabled to preserve a rejected checkpoint.")
+            raw=emulator.get_save_state()
+            write_checkpoint(resume_path,raw,rom=UNBOUND_SHA256,runtime=runtime,
+                             battery=battery_fingerprint(save),paused=paused or bool(last and last["in_battle"]))
+            last_saved_frame=frame_number
+            save_status.set("Resume checkpoint saved "+time.strftime("%H:%M:%S"))
+
+        def save_now():
+            try:
+                save_resume()
+            except (OSError,ValueError,RuntimeError) as exc:
+                save_status.set("Resume save failed: "+str(exc))
+                messagebox.showerror("Resume checkpoint",str(exc),parent=root)
+            root.focus_set()
+
         def press(event):
             key=event.keysym.lower()
             if key=="escape" and auto.active:
@@ -265,7 +320,7 @@ def run_unbound(gui,profile,*,audio=True):
             pacer.reset(time.monotonic())
             clear()
             pause_button.configure(text="Resume" if paused else "Pause")
-        pause_button=ttk.Button(controls,text="Pause",command=toggle)
+        pause_button=ttk.Button(controls,text="Resume" if paused else "Pause",command=toggle)
         pause_button.pack(side="left",pady=6)
         speed=tk.StringVar(value="1x")
         def change_speed(event=None):
@@ -340,6 +395,7 @@ def run_unbound(gui,profile,*,audio=True):
             tracker.reset(in_battle=bool(last and last["in_battle"]))
             hunt_status.set("Wild encounters: 0")
         ttk.Button(controls,text="Reset counter",command=reset_count).pack(side="left",padx=5)
+        ttk.Button(controls,text="Save progress",command=save_now).pack(side="left",padx=5)
         def report():
             if last is None:
                 messagebox.showinfo("Unbound monitor","Wait until the monitor has a reading.",parent=root)
@@ -351,16 +407,21 @@ def run_unbound(gui,profile,*,audio=True):
             messagebox.showinfo("Local diagnostic",f"Report saved to {dest}. No ROM or save bytes are included.",parent=root)
         ttk.Button(controls,text="Save monitor report",command=report).pack(side="left",padx=8)
         def close():
-            nonlocal closed
-            if closed:
+            nonlocal closed,closing
+            if closed or closing:
                 return
+            closing=True
             if auto.active:
                 stop_auto("Stopped for close")
-            if last and (any(auto.targets.matches(mon) for mon in last["active_opponents"]) or gift_status.get().startswith("TARGET FOUND")):
-                if not messagebox.askyesno("Target in battle","A target is still in battle. Closing will discard unsaved progress. Close anyway?",parent=root):
+            clear()
+            try:
+                save_resume()
+            except (OSError,ValueError,RuntimeError) as exc:
+                save_status.set("Resume save failed: "+str(exc))
+                if not messagebox.askyesno("Resume save failed",f"{exc}\nClose without a new resume checkpoint? Your in-game save remains separate.",parent=root):
+                    closing=False
                     return
             auto.stop("Session closed")
-            clear()
             closed=True
             root.destroy()
         root.protocol("WM_DELETE_WINDOW",close)
@@ -371,7 +432,7 @@ def run_unbound(gui,profile,*,audio=True):
             try:
                 now=time.monotonic()
                 fast=speed.get()=="Fast"
-                count=0 if paused else (8 if fast else pacer.due(now))
+                count=0 if paused or closing else (8 if fast else pacer.due(now))
                 executed=0
                 for _ in range(count):
                     if paused:
@@ -406,6 +467,14 @@ def run_unbound(gui,profile,*,audio=True):
                     pacer.advance(executed,now)
                 if executed or paused:
                     draw_screen()
+                # Save after completed frames, not inside the emulation callback.
+                # A newly paused battle/target is checkpointed immediately.
+                if resume_enabled and not closing and frame_number!=last_saved_frame and (now>=checkpoint_due or paused):
+                    try:
+                        save_resume()
+                    except (OSError,ValueError,RuntimeError) as exc:
+                        save_status.set("Resume autosave failed: "+str(exc))
+                        last_saved_frame=frame_number
                 if now-fps_started>=1:
                     fps_text.set(f"FPS: {fps_frames/(now-fps_started):.1f}" if not paused else "Paused")
                     fps_started=now
@@ -414,15 +483,16 @@ def run_unbound(gui,profile,*,audio=True):
             except Exception as exc:
                 clear()
                 messagebox.showerror("Unbound preview",str(exc),parent=root)
-                close()
+                # No automatic checkpoint after an unexpected emulation error.
+                root.destroy()
         display.bind("<Button-1>",lambda _:root.focus_set())
         root.focus_set()
         pacer.reset(time.monotonic())
         root.after(1,tick)
         root.mainloop()
     finally:
-        # The core manages battery saves and ordinary in-game Save callbacks.
-        # Do not create or load vanilla save-state snapshots for this preview.
+        # The core manages battery saves independently. Only the explicit,
+        # validated Unbound checkpoint path is used for resume.
         if emulator is not None:
             emulator.reset_held_buttons()
             stream=emulator._audio_stream

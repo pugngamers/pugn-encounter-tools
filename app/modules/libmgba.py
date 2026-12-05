@@ -394,7 +394,7 @@ class LibmgbaEmulator:
         """
         return self._core.save_state()
 
-    def load_save_state(self, state: bytes) -> None:
+    def load_save_state(self, state: bytes) -> bool:
         """
         Loads a serialised emulator state (i.e. a save state in mGBA parlance)
         :param state: The raw save state data
@@ -402,7 +402,7 @@ class LibmgbaEmulator:
         vfile = mgba.vfs.VFile.fromEmpty()
         vfile.write(state, len(state))
         vfile.seek(0, whence=0)
-        self._core.load_state(vfile)
+        return bool(self._core.load_state(vfile))
 
     def load_save_game(self, save_game: bytes) -> None:
         """
