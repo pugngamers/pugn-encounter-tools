@@ -198,7 +198,11 @@ class EmulatorControls:
         self.bot_mode_button.config(text="Choose hunt / mode ▾" if context.bot_mode=="Manual" else f"{context.bot_mode} ▾")
         self._set_button_colour(self.bot_mode_button, active_condition=context.bot_mode == "Manual")
 
-        if context.emulation_speed > 1:
+        if context.emulation_speed == 0 and not context.video:
+            speed_text = "Max ▾"
+        elif context.emulation_speed == 0 and context.emulator.get_render_frameskip():
+            speed_text = "Turbo ▾"
+        elif context.emulation_speed > 1:
             speed_text = f"{context.emulation_speed}× ▾"
         else:
             speed_text = "… ▾"
@@ -321,6 +325,15 @@ class EmulatorControls:
             context.emulation_speed = speed
             self.update()
 
+        def select_performance(mode):
+            # Explicitly chosen by the player; the old unthrottled shortcut
+            # still works independently of the video toggle.
+            context.emulation_speed=0
+            context.video=(mode!="maximum")
+            if mode=="turbo" and not context.emulator.set_render_frameskip(7):
+                context.message="Native Turbo unavailable; using full-render Fast mode."
+            self.update()
+
         def open_speed_menu():
             bold_font = tkinter.font.Font(self.window, weight="bold", size=10)
             self.speed_menu = tkinter.Menu(self.window, tearoff=0)
@@ -342,6 +355,11 @@ class EmulatorControls:
                     )
                 else:
                     self.speed_menu.add_command(label=label, command=lambda s=speed: set_emulation_speed(s))
+
+            self.speed_menu.add_separator()
+            self.speed_menu.add_command(label="Fast — full rendering",command=lambda:select_performance("fast"))
+            self.speed_menu.add_command(label="Turbo — render 1 in 8 frames",command=lambda:select_performance("turbo"))
+            self.speed_menu.add_command(label="Maximum performance — video off",command=lambda:select_performance("maximum"))
 
             self.speed_menu.tk_popup(
                 self.speed_menu_button.winfo_rootx(),

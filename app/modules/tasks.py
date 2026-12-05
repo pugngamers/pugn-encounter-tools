@@ -164,8 +164,13 @@ def get_tasks() -> TaskList:
     if context.state_cache.tasks.age_in_frames == 0 and context.state_cache.tasks.value is not None:
         return context.state_cache.tasks.value
 
-    task_list = TaskList(read_symbol("gTasks"))
-    context.state_cache.tasks = task_list
+    raw=read_symbol("gTasks")
+    cached=context.state_cache.tasks.value
+    if cached is not None and cached._data==raw:
+        context.state_cache.tasks.checked()
+        return cached
+    task_list=TaskList(raw)
+    context.state_cache.tasks=task_list
     return task_list
 
 

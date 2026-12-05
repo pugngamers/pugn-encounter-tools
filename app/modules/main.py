@@ -109,7 +109,7 @@ def main_loop() -> None:
             if context.bot_mode == "Manual":
                 if not isinstance(context.bot_mode_instance, ManualBotMode):
                     context.emulator.reset_held_buttons()
-                context.bot_mode_instance = ManualBotMode()
+                    context.bot_mode_instance = ManualBotMode()
             elif len(context.controller_stack) == 0:
                 context.bot_mode_instance = get_bot_mode_by_name(context.bot_mode)()
                 context.controller_stack.append(context.bot_mode_instance.run())

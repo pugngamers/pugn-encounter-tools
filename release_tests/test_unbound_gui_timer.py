@@ -47,7 +47,7 @@ def harness(clock, root, emulator, pacer, calls, fail_save, paused_start, speed_
     def fast_frame():
         calls.append("fast frame")
         clock[0]+=.004
-    emulator=SimpleNamespace(run_single_frame=lambda **kw:calls.append("frame"),run_unbound_fast_frame=fast_frame)
+    emulator=SimpleNamespace(run_single_frame=lambda **kw:calls.append("frame"),run_fast_frame=fast_frame)
     pacer=SimpleNamespace(due=lambda _:1,advance=lambda *a:None,delay_ms=lambda _:1)
     tick,saved=ns["harness"](clock,root,emulator,pacer,calls,fail_save,paused_start,speed_value)
     return tick,saved,clock,calls

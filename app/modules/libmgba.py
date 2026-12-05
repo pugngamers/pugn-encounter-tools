@@ -347,6 +347,10 @@ class LibmgbaEmulator:
         self._core._native.video.renderer.disableWIN[1] = not video_enabled
         self._core._native.video.renderer.disableOBJWIN = not video_enabled
 
+        # Background/maximum-performance sessions need no rendered frames.
+        # Restore full rendering on video enable or a return to paced play.
+        self.set_render_frameskip(7 if not video_enabled and not self._throttled else 0)
+
     def get_audio_enabled(self) -> bool:
         return self._audio_enabled
 
@@ -365,6 +369,10 @@ class LibmgbaEmulator:
         """
         was_throttled = self._throttled
         self._throttled = is_throttled
+        if is_throttled:
+            self.set_render_frameskip(0)
+        elif not self._video_enabled:
+            self.set_render_frameskip(7)
 
         try:
             if is_throttled and not was_throttled:
@@ -542,26 +550,27 @@ class LibmgbaEmulator:
         return self._screen.to_pil()
 
     def get_screenshot(self) -> PIL.Image.Image:
-        current_state = None
-        if not self._video_enabled:
-            # If video has been disabled, it's not possible to receive the current screen content
-            # because mGBA never rendered it at all.
-            # So as a workaround, we enable video and then emulate a single frame (this is necessary
-            # for mGBA to update the screen.) In order to not mess up emulation and frame timing,
-            # we take a save state before and then restore it afterwards.
-            # So the screenshot will be 1 frame late, but the emulation will resume from the same
-            # state.
+        was_video=self._video_enabled
+        was_skip=self.get_render_frameskip()
+        if was_video and was_skip==0:
+            return self.get_current_screen_image().convert("RGB")
+
+        # Preserve the existing screenshot peek/restore behavior for hidden
+        # video, and extend it to native frameskip. Never take an unrendered
+        # buffer as the rare-encounter screenshot. The peek is rolled back.
+        current_state=self.get_save_state()
+        try:
             self.set_video_enabled(True)
-            current_state = self.get_save_state()
+            self.set_render_frameskip(0)
             self._core.run_frame()
-
-        screenshot = self.get_current_screen_image().convert("RGB")
-
-        if current_state is not None:
-            self.load_save_state(current_state)
-            self.set_video_enabled(False)
-
-        return screenshot
+            return self.get_current_screen_image().convert("RGB").copy()
+        finally:
+            try:
+                if not self.load_save_state(current_state):
+                    raise RuntimeError("Could not restore state after screenshot")
+            finally:
+                self.set_video_enabled(was_video)
+                self.set_render_frameskip(was_skip)
 
     def take_screenshot(self, suffix: str = "") -> None:
         """
@@ -616,13 +625,13 @@ class LibmgbaEmulator:
         self._pressed_inputs = 0
         self._gba_audio.clear()
 
-    def set_unbound_frameskip(self, skip: int) -> bool:
+    def set_render_frameskip(self, skip: int) -> bool:
         """Native GBA render skipping, not skipped emulation frames.
         Optional; leave the standard renderer intact on incompatible builds."""
         if skip not in (0,7):
-            raise ValueError("Unsupported Unbound render skip")
-        video=self._core._native.video
+            raise ValueError("Unsupported GBA render skip")
         try:
+            video=self._core._native.video
             if video.frameskip!=skip:
                 video.frameskip=skip
                 video.frameskipCounter=0
@@ -630,21 +639,38 @@ class LibmgbaEmulator:
         except (AttributeError,TypeError,ValueError):
             return False
 
-    def run_unbound_fast_frame(self) -> None:
-        """Unthrottled local frame path. The caller owns timing and FPS stats.
-        Preserve per-frame inputs, native save callbacks and encounter callback;
-        do not allocate audio buffers, update legacy performance history or sleep."""
+    def get_render_frameskip(self) -> int:
+        try:
+            return int(self._core._native.video.frameskip)
+        except (AttributeError,TypeError,ValueError):
+            return 0
+
+    def run_fast_frame(self, *, track_performance: bool = False) -> None:
+        """Shared unthrottled GBA path. Inputs, native save callbacks and
+        post-frame observation still run once per frame. No audio allocations
+        or pacing sleeps. Original-game callers retain their FPS statistics."""
         self.set_inputs(self._pressed_inputs | self._held_inputs)
+        if track_performance:
+            begin=time.time_ns()
         self._core.run_frame()
+        if track_performance:
+            self._performance_tracker.time_spent_emulating += time.time_ns()-begin
+            begin=time.time_ns()
         self._prev_pressed_inputs=self._pressed_inputs
         self._pressed_inputs=0
         self._gba_audio.clear()
         self._on_frame_callback()
+        if track_performance:
+            self._performance_tracker.time_spent_total -= time.time_ns()-begin
+            self._performance_tracker.track_frame()
 
     def run_single_frame(self, *, external_pacing: bool = False) -> None:
         """
         Runs the emulation for a single frame, and then waits if necessary to hit the target FPS rate.
         """
+        if not self._throttled:
+            self.run_fast_frame(track_performance=True)
+            return
         self.set_inputs(self._pressed_inputs | self._held_inputs)
 
         begin = time.time_ns()

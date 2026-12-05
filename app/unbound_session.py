@@ -355,7 +355,7 @@ def run_unbound(gui,profile,*,audio=True):
             fast=chosen!="1x"
             emulator.set_throttle(not fast)
             emulator.set_audio_enabled(audio and sound_enabled.get() and not fast)
-            if not emulator.set_unbound_frameskip(7 if chosen=="Turbo" else 0):
+            if not emulator.set_render_frameskip(7 if chosen=="Turbo" else 0):
                 if chosen=="Turbo":
                     speed.set("Fast")
                     messagebox.showinfo("Turbo unavailable","This emulator build does not expose native render skipping. Fast mode remains enabled.",parent=root)
@@ -495,7 +495,7 @@ def run_unbound(gui,profile,*,audio=True):
                         if action:
                             emulator.press_button(action)
                     if fast:
-                        emulator.run_unbound_fast_frame()
+                        emulator.run_fast_frame()
                     else:
                         emulator.run_single_frame(external_pacing=True)
                     executed+=1

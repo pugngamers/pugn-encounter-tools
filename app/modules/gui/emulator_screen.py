@@ -60,6 +60,9 @@ class EmulatorScreen:
         for mode in GamepadPoller.MODES:
             self.window.bind(f"<<Controller-{mode}>>", lambda event, m=mode: self._set_controller_mode(m))
         self._next_grid_winner_check = 0.0
+        self._next_input_poll = 0.0
+        self._next_gui_pump = 0.0
+        self._next_video_draw = 0.0
         self._fullscreen = False
         self._windowed_layout = None
         self._fullscreen_placeholder_size = None
@@ -137,18 +140,26 @@ class EmulatorScreen:
         context.message = "Controller input: " + mode
 
     def update(self) -> None:
-        focused = self.window.focus_get()
-        active = (focused is not None and focused.winfo_toplevel() == self.window
-                  and self.window.grab_current() is None)
-        self._ally_gamepad.update(
-            context.emulator, context.bot_mode == "Manual" and active, self._gamepad_toggle_fullscreen
-        )
-        self._restore_winner_scale_if_needed()
-        if context.emulator._performance_tracker.time_since_last_render() >= (1 / 60) * 1_000_000_000:
-            if not self._use_opengl and context.emulator.get_video_enabled():
+        now=time.monotonic()
+        # Do not query Tk focus or poll controllers hundreds of times/second.
+        if now>=self._next_input_poll:
+            self._next_input_poll=now+1/90
+            focused = self.window.focus_get()
+            active = (focused is not None and focused.winfo_toplevel() == self.window
+                      and self.window.grab_current() is None)
+            self._ally_gamepad.update(
+                context.emulator, context.bot_mode == "Manual" and active, self._gamepad_toggle_fullscreen
+            )
+        # Event pumping is independent of image refresh. Keep input and UI
+        # responsive even with video disabled or a minimized emulator.
+        if now>=self._next_gui_pump:
+            self._next_gui_pump=now+1/60
+            self._restore_winner_scale_if_needed()
+            if now>=self._next_video_draw and not self._use_opengl and context.emulator.get_video_enabled() and self.window.state()!="iconic" and self.canvas.winfo_viewable():
+                interval=1/60 if context.emulation_speed!=0 else (1/12 if context.emulator.get_render_frameskip() else 1/30)
+                self._next_video_draw=now+interval
                 self._update_image(context.emulator.get_current_screen_image())
-            else:
-                self._update_window()
+            self._update_window()
             context.emulator._performance_tracker.track_render()
 
         previous_step = self._current_step
@@ -401,16 +412,18 @@ class EmulatorScreen:
         self._current_canvas_image_id = self.canvas.create_image(self.center_of_canvas, image=self.current_canvas_image, state="normal")
 
     def _update_image(self, image: PIL.Image):
-        self.current_canvas_image = PIL.ImageTk.PhotoImage(
-            image=image.resize(self._display_size(), resample=PIL.Image.Resampling.NEAREST)
-        )
+        size=self._display_size()
+        resized=image.resize(size, resample=PIL.Image.Resampling.NEAREST)
+        photo=self.current_canvas_image
+        if photo is not None and (photo.width(),photo.height())==size:
+            photo.paste(resized)
+        else:
+            self.current_canvas_image=PIL.ImageTk.PhotoImage(image=resized)
         if self._current_canvas_image_id:
             self.canvas.itemconfigure(self._current_canvas_image_id,image=self.current_canvas_image)
             self.canvas.coords(self._current_canvas_image_id,*self.center_of_canvas)
         else:
             self._current_canvas_image_id=self.canvas.create_image(self.center_of_canvas,image=self.current_canvas_image,state='normal')
-        self._update_window()
-
     def _update_window(self):
         if not context.video and self._display_size() != self._fullscreen_placeholder_size:
             self._generate_placeholder_image()
