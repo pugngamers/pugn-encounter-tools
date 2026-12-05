@@ -1,9 +1,7 @@
-name: 2.5.9 clean-install candidate
+name: 2.5.91 version-only update test
 on:
-  pull_request:
-    branches: [main]
   push:
-    branches: [fix/2.5.9-first-run]
+    branches: [release/2.5.91-update-test]
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,19 +32,19 @@ jobs:
       - name: Verify fresh local data import (no reference files uploaded)
         run: python release_tests/check_reference_import.py reference-source/modules/data
       - name: Build candidate
-        run: python build_release.py --repo pugngamers/pugn-encounter-tools --version 2.5.9 --external-metadata --out dist
+        run: python build_release.py --repo pugngamers/pugn-encounter-tools --version 2.5.91 --external-metadata --out dist
       - name: Verify candidate has no bundled support data or update feed
-        run: python release_tests/verify_external_payload.py dist/PokeBot_Turbo_2.5.9_Setup.exe
+        run: python release_tests/verify_external_payload.py dist/PokeBot_Turbo_2.5.91_Setup.exe
       - name: Verify Windows installer and migration
         working-directory: build
         run: |
-          $env:PBT_SETUP_TEST = (Resolve-Path ../dist/PokeBot_Turbo_2.5.9_Setup.exe).Path
+          $env:PBT_SETUP_TEST = (Resolve-Path ../dist/PokeBot_Turbo_2.5.91_Setup.exe).Path
           go test -count=1 ./installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PBT_WINDOWS_PROVISION = '1'
           go test -timeout 30m -count=1 -run '^TestWindows(Provision|UninstallRegistry)OnDisposableRunner$' -v ./installer
       - uses: actions/upload-artifact@v4
         with:
-          name: UNSIGNED-2.5.9-first-install-candidate
+          name: UNSIGNED-2.5.91-update-test
           path: dist/*
           retention-days: 7
