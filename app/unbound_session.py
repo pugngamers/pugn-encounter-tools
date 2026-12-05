@@ -219,6 +219,10 @@ def run_unbound(gui,profile,*,audio=True):
             if key=="escape" and auto.active:
                 stop_auto("Stopped by user")
                 return "break"
+            # Typing target names or navigating comboboxes must never send
+            # GBA controller keys to the game.
+            if event.widget.winfo_class() in ("TEntry","Entry","TCombobox","Text"):
+                return
             if key in keymap and auto.active:
                 if auto.mode!="Manual trigger" or not last or last["in_battle"]:
                     stop_auto("Manual input — auto hunt stopped")
@@ -232,7 +236,8 @@ def run_unbound(gui,profile,*,audio=True):
             if key in keymap:
                 held.discard(key)
                 emulator.release_button(keymap[key])
-                return "break"
+                if event.widget.winfo_class() not in ("TEntry","Entry","TCombobox","Text"):
+                    return "break"
         def clear(*_):
             held.clear()
             emulator.reset_held_buttons()

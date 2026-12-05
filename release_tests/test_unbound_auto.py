@@ -116,3 +116,22 @@ class AutoTests(unittest.TestCase):
         self.assertIsNone(self.h.step(self.f.read,self.f.state(shiny=True)))
         self.assertFalse(self.h.active)
         self.assertIn("Target found",self.h.status)
+
+    def test_manual_trigger_waits_and_preserves_target(self):
+        self.h.stop("reset")
+        self.f.put(a.IN_BATTLE,0,1)
+        self.h.start(self.f.read,mode="Manual trigger")
+        for _ in range(300):
+            self.assertIsNone(self.h.step(self.f.read,self.f.state(battle=False)))
+        self.assertTrue(self.h.active)
+        self.assertIsNone(self.h.step(self.f.read,self.f.state(shiny=True)))
+        self.assertFalse(self.h.active)
+        self.assertIn("Target found",self.h.status)
+
+    def test_manual_trigger_stops_on_map_change(self):
+        self.h.stop("reset")
+        self.f.put(a.IN_BATTLE,0,1)
+        self.h.start(self.f.read,mode="Manual trigger")
+        self.f.mem[0x02001000]=struct.pack("<hhBB",14,10,3,68)
+        self.assertIsNone(self.h.step(self.f.read,self.f.state(battle=False)))
+        self.assertFalse(self.h.active)
