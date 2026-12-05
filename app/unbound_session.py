@@ -12,6 +12,7 @@ from modules.unbound_identity import verify_unbound
 from modules.unbound_monitor import SpeciesNames,snapshot
 from modules.unbound_hunt import EncounterTracker
 from modules.unbound_auto import AutoHunt
+from modules.unbound_pacing import FramePacer
 
 def run_unbound(gui,profile,*,audio=True):
     import tkinter as tk
@@ -50,11 +51,17 @@ def run_unbound(gui,profile,*,audio=True):
     monitor.configure(yscrollcommand=scrollbar.set)
     scrollbar.pack(side="right",fill="y")
     monitor.pack(side="left",fill="both",expand=True)
+    shown_text=None
     def refresh_monitor(*_):
+        nonlocal shown_text
+        value=telemetry.get()
+        if value==shown_text:
+            return
+        shown_text=value
         position=monitor.yview()[0]
         monitor.configure(state="normal")
         monitor.delete("1.0","end")
-        monitor.insert("1.0",telemetry.get())
+        monitor.insert("1.0",value)
         monitor.configure(state="disabled")
         monitor.yview_moveto(position)
     telemetry.trace_add("write",refresh_monitor)
@@ -87,6 +94,12 @@ def run_unbound(gui,profile,*,audio=True):
     last=None
     frame_number=0
     last_render=0.0
+    last_monitor=0.0
+    pacer=FramePacer()
+    fps_started=time.monotonic()
+    fps_frames=0
+    fps_text=tk.StringVar(value="FPS: —")
+    ttk.Label(controls,textvariable=fps_text).pack(side="right",padx=5)
     hunt_started=None
     emulator=None
     lock=ProfileLock(profile.path)
@@ -96,18 +109,31 @@ def run_unbound(gui,profile,*,audio=True):
             backup=profile.path/"unbound_backups"/uuid.uuid4().hex
             backup.mkdir(parents=True)
             shutil.copy2(save,backup/save.name)
-        def render():
-            nonlocal frame_number,last,paused,last_render
-            frame_number+=1
+        def draw_screen():
+            nonlocal last_render
             now=time.monotonic()
-            if now-last_render>=1/30:
-                last_render=now
-                w=max(240,display.winfo_width())
-                h=max(160,display.winfo_height())
-                scale=max(1,min(4,w//240,h//160))
-                image=emulator.get_current_screen_image().convert("RGB").resize((240*scale,160*scale),Image.Resampling.NEAREST)
+            if now-last_render < (1/30 if speed.get()=="Fast" else 1/60) and not paused:
+                return
+            last_render=now
+            w=max(240,display.winfo_width())
+            h=max(160,display.winfo_height())
+            scale=max(1,min(4,w//240,h//160))
+            size=(240*scale,160*scale)
+            image=emulator.get_current_screen_image().convert("RGB").resize(size,Image.Resampling.NEAREST)
+            photo=getattr(display,"image",None)
+            if photo is None or (photo.width(),photo.height())!=size:
                 display.image=ImageTk.PhotoImage(image)
                 display.configure(image=display.image)
+            else:
+                photo.paste(image)
+
+        def render():
+            # Frame-critical observation only: all target checks still run after
+            # every emulated frame. Tk image work happens once per GUI batch.
+            nonlocal frame_number,last,paused,last_monitor,fps_frames
+            frame_number+=1
+            fps_frames+=1
+            now=time.monotonic()
             try:
                 last=snapshot(emulator.read_bytes,names)
                 event=tracker.observe(last,shiny=auto.active or watch_shiny.get(),perfect=auto.active or watch_perfect.get())
@@ -120,7 +146,8 @@ def run_unbound(gui,profile,*,audio=True):
                         pause_button.configure(text="Resume")
                         hunt_status.set(f"TARGET FOUND — paused: {', '.join(event.matches)}")
                         root.bell()
-                if frame_number%15==0 or event:
+                if now-last_monitor>=0.25 or event:
+                    last_monitor=now
                     lines=["Party:"]
                     for mon in last["party"]:
                         if mon:
@@ -182,6 +209,7 @@ def run_unbound(gui,profile,*,audio=True):
             if auto.active:
                 stop_auto("Paused by user")
             paused=not paused
+            pacer.reset(time.monotonic())
             clear()
             pause_button.configure(text="Resume" if paused else "Pause")
         pause_button=ttk.Button(controls,text="Pause",command=toggle)
@@ -190,12 +218,15 @@ def run_unbound(gui,profile,*,audio=True):
         def change_speed(event=None):
             fast=speed.get()=="Fast"
             emulator.set_throttle(not fast)
-            emulator.set_audio_enabled(audio and not fast)
+            emulator.set_audio_enabled(audio and sound_enabled.get() and not fast)
+            pacer.reset(time.monotonic())
             root.focus_set()
         ttk.Label(controls,text="Speed:").pack(side="left",padx=(8,2))
         speed_box=ttk.Combobox(controls,textvariable=speed,values=("1x","Fast"),state="readonly",width=5)
         speed_box.pack(side="left")
         speed_box.bind("<<ComboboxSelected>>",change_speed)
+        sound_enabled=tk.BooleanVar(value=audio)
+        ttk.Checkbutton(controls,text="Sound",variable=sound_enabled,command=change_speed).pack(side="left",padx=4)
         def toggle_auto():
             nonlocal paused,last,hunt_started
             if auto.active:
@@ -208,6 +239,7 @@ def run_unbound(gui,profile,*,audio=True):
                 auto.start(emulator.read_bytes,direction.get())
                 clear()
                 paused=False
+                pacer.reset(time.monotonic())
                 pause_button.configure(text="Pause")
                 auto_button.configure(text="Stop auto hunt")
                 shiny_toggle.configure(state="disabled")
@@ -249,16 +281,21 @@ def run_unbound(gui,profile,*,audio=True):
             root.destroy()
         root.protocol("WM_DELETE_WINDOW",close)
         def tick():
-            nonlocal paused
+            nonlocal paused,fps_started,fps_frames,last
             if closed:
                 return
             try:
-                # Keep the GUI responsive even when running unthrottled.
-                for _ in range(8 if speed.get()=="Fast" else 1):
+                now=time.monotonic()
+                fast=speed.get()=="Fast"
+                count=0 if paused else (8 if fast else pacer.due(now))
+                executed=0
+                for _ in range(count):
                     if paused:
                         break
                     if auto.active:
-                        current=snapshot(emulator.read_bytes,names)
+                        # No emulation occurs between the preceding frame callback
+                        # and this decision, so its snapshot is current.
+                        current=last if last is not None else snapshot(emulator.read_bytes,names)
                         lead=current["party"][0] if current["party"] else None
                         if not lead or lead.hp==0:
                             auto.stop("Lead unavailable or fainted")
@@ -276,14 +313,25 @@ def run_unbound(gui,profile,*,audio=True):
                             auto_status.set(f"Hunting • Escapes: {auto.escapes} • {auto.escapes*3600/elapsed:.0f} escapes/hr")
                         if action:
                             emulator.press_button(action)
-                    emulator.run_single_frame()
-                root.after(15 if paused else 1,tick)
+                    emulator.run_single_frame(external_pacing=True)
+                    executed+=1
+                now=time.monotonic()
+                if not fast:
+                    pacer.advance(executed,now)
+                if executed or paused:
+                    draw_screen()
+                if now-fps_started>=1:
+                    fps_text.set(f"FPS: {fps_frames/(now-fps_started):.1f}" if not paused else "Paused")
+                    fps_started=now
+                    fps_frames=0
+                root.after(30 if paused else 1 if fast else pacer.delay_ms(time.monotonic()),tick)
             except Exception as exc:
                 clear()
                 messagebox.showerror("Unbound preview",str(exc),parent=root)
                 close()
         display.bind("<Button-1>",lambda _:root.focus_set())
         root.focus_set()
+        pacer.reset(time.monotonic())
         root.after(1,tick)
         root.mainloop()
     finally:

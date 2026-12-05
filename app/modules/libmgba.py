@@ -616,7 +616,7 @@ class LibmgbaEmulator:
         self._pressed_inputs = 0
         self._gba_audio.clear()
 
-    def run_single_frame(self) -> None:
+    def run_single_frame(self, *, external_pacing: bool = False) -> None:
         """
         Runs the emulation for a single frame, and then waits if necessary to hit the target FPS rate.
         """
@@ -642,7 +642,7 @@ class LibmgbaEmulator:
 
         # When running unthrottled, the audio data is just silence and there would be far more of it
         # than could be played back in real time. So it is only made available when throttled.
-        if self._throttled:
+        if self._throttled and not external_pacing:
             try:
                 self._last_audio_data.put_nowait(audio_data)
             except queue.Full:
@@ -666,7 +666,17 @@ class LibmgbaEmulator:
         # reason, not be initialised, we fall back to a sleep-based throttling mechanism. This is less
         # reliable, though, as the OS does not guarantee `sleep()` to return after the specified amount
         # of time. It just will sleep for _at least_ that time.
-        if self._throttled:
+        if self._throttled and external_pacing:
+            # The GUI owns the clock. Never block its event loop waiting for audio.
+            # Drop a chunk if the device has no room; this is preferable to slowing
+            # the emulated game. Vanilla sessions keep their existing timing.
+            if self._audio_stream and self._audio_enabled and audio_data:
+                try:
+                    if self._audio_stream.write_available >= len(audio_data)//4:
+                        self._audio_stream.write(audio_data)
+                except sounddevice.PortAudioError:
+                    self._audio_enabled = False
+        elif self._throttled:
             if self._audio_stream:
                 try:
                     self._audio_stream.write(audio_data)
