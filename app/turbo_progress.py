@@ -46,7 +46,9 @@ class Progress:
         for i,(label,var) in enumerate((('Elapsed time',self.time),('Encounters',self.total))):
             ttk.Label(metrics,text=label).grid(row=0,column=i,sticky='w',padx=3)
             ttk.Label(metrics,textvariable=var,font=('Segoe UI',22,'bold')).grid(row=1,column=i,sticky='w',padx=3)
-        ttk.Label(frame,textvariable=self.unique).pack(anchor='w',pady=(3,8))
+        ttk.Label(frame,textvariable=self.unique).pack(anchor='w',pady=(3,4))
+        self.efficiency=tk.StringVar(value="Measuring encounter efficiency…")
+        ttk.Label(frame,textvariable=self.efficiency,justify='left',wraplength=350).pack(anchor='w',fill='x',pady=(0,8))
         self.button=ttk.Button(frame,text='Stop hunt safely',style='Touch.TButton',command=self.stop); self.button.pack(side='bottom',fill='x')
         frame.bind('<Configure>',lambda e:[w.configure(wraplength=max(80,e.width-30)) for w in (self.target,self.state_label,self.detail_label)])
         self.root.update_idletasks(); place_window(self.root,(max(410,self.root.winfo_reqwidth()),max(340,self.root.winfo_reqheight()+20)))
@@ -55,8 +57,11 @@ class Progress:
         if not self.stopped and not self.finishing:
             (self.folder/'stop').touch(); self.stopped=True
             self.button.state(['disabled']); self.state.set('Stopping safely…'); self.detail.set(phase_detail(self.state.get()))
-    def update(self,seconds,total,unique,status):
+    def update(self,seconds,total,unique,status,*,rate=None,eligible=None,duplicates=None,workers=None):
         self.time.set(elapsed(seconds)); self.total.set(f'{total:,}'); self.unique.set(f'{unique:,} unique PIDs')
+        if rate is not None:
+            ratio=100*duplicates/max(1,total)
+            self.efficiency.set(f"{rate:,} eligible PIDs/min • {eligible:,} eligible total\n{ratio:.1f}% duplicate attempts • {workers} workers")
         if status.startswith(('Rare','Verifying','Reopening')):
             self.finishing=True; self.button.state(['disabled'])
         if self.stopped and not self.finishing: status='Stopping safely…'

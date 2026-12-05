@@ -47,7 +47,7 @@ def choose_options(mode, starter=None):
     sheet.label('Performance',section=True)
     auto=tk.BooleanVar(box,value=True); retune=tk.BooleanVar(box,value=False); count=tk.StringVar(box,value='2')
     ttk.Checkbutton(pane,text='Auto-optimize worker count',variable=auto,style='Touch.TCheckbutton').pack(fill='x')
-    sheet.label('Recommended: measure unique encounters and choose up to 35 workers.')
+    sheet.label('Recommended: measure eligible unique encounters and choose a worker count based on real throughput.')
     refresh=ttk.Checkbutton(pane,text='Re-test this computer',variable=retune,style='Touch.TCheckbutton'); refresh.pack(fill='x')
     sheet.label('Manual worker count (1–35)')
     manual=ttk.Spinbox(pane,from_=1,to=35,textvariable=count,width=8,state='disabled',font=('Segoe UI',12)); manual.pack(anchor='w',ipady=6)

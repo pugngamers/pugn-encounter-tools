@@ -28,7 +28,7 @@ class Diversity:
         return 4
 
 def eligible_metric(total,eligible,targets):
-    return eligible if targets is not None else total
+    return eligible if targets else total  # perfect-only hunts also evaluate every PID
 
 def method1_forecast(seed,tid,sid,*,calls=100000,limit=8):
     """Consecutive Method 1 RNG draws only; offsets are calls, NOT frames.

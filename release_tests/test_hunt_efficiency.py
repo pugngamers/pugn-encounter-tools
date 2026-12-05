@@ -23,6 +23,7 @@ class EfficiencyTests(unittest.TestCase):
     def test_eligible_metric(self):
         self.assertEqual(eligible_metric(100,10,["Pikachu"]),10)
         self.assertEqual(eligible_metric(100,10,None),100)
+        self.assertEqual(eligible_metric(100,0,[]),100)
     def test_method1_reference_vector(self):
         # Starting seed 0 produces consecutive upper words 0, E97E, 5271, 31B0.
         pid=0xe97e0000

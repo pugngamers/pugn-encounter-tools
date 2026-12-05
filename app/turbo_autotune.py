@@ -33,7 +33,7 @@ def candidates(hw, cap):
     # Test actual throughput, including oversubscription. No assumption that
     # more processes or more CPU utilization mean more unique encounters.
     counts = [max(1,min(physical, math.ceil(logical/2))), physical, logical,
-              math.ceil(logical*1.5), max(logical*2, cap)]
+              math.ceil(logical*1.5), min(logical*2,cap)]
     return sorted(set(max(1,min(cap,n)) for n in counts))
 
 
@@ -65,6 +65,13 @@ class Tuner:
         stamp=cached.get('time',0)
         if not config.get('retune') and type(cached.get('count')) is int and 1<=cached['count']<=self.cap and isinstance(stamp,(int,float)) and 0<=time.time()-stamp<CACHE_TTL:
             self.target=cached['count']; self.done=True; self.cached=True
+            # A cached worker count also needs a baseline for later retuning.
+            samples=cached.get('samples',[])
+            if isinstance(samples,list):
+                self.samples=[x for x in samples if isinstance(x,dict)
+                    and type(x.get('count')) is int and 1<=x['count']<=MAX_WORKERS
+                    and type(x.get('unique_per_min')) in (int,float)
+                    and math.isfinite(x['unique_per_min']) and x['unique_per_min']>=0]
 
     def reset_window(self):
         self.ready_at=None; self.baseline=None; self.sample_at=None
@@ -109,7 +116,11 @@ class Tuner:
             if now-self.ready_at>=self.warmup:
                 self.baseline=unique; self.sample_at=now
             return self.target
-        if now-self.sample_at<self.duration: return self.target
+        if now-self.sample_at<self.duration:return self.target
+        # Sparse target selections need a longer sample, but never stall tuning
+        # indefinitely if the chosen species is absent.
+        if unique-self.baseline<5 and now-self.sample_at<3*self.duration:
+            return self.target
         rate=(unique-self.baseline)*60/(now-self.sample_at)
         self.samples.append({'count':self.target,'unique_per_min':round(rate,2)})
         self.index+=1; self.reset_window()

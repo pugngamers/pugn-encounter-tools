@@ -33,7 +33,7 @@ def wait_parent(c, view=None):
 
 class Counters:
     def __init__(self):
-        self.offsets={}; self.pids=set(); self.species_pids=set(); self.target_pids=set(); self.total=0; self.selected=0; self.shiny=0; self.perfect=0
+        self.offsets={}; self.pids=set(); self.target_pids=set(); self.total=0; self.selected=0; self.shiny=0; self.perfect=0
         self.by_worker=collections.Counter(); self.history=collections.deque()
         self.duplicate_windows={}
     def ingest(self,path):
@@ -48,14 +48,15 @@ class Counters:
             self.total+=1; self.by_worker[path.stem]+=1
             window=self.duplicate_windows.setdefault(path.stem,collections.deque(maxlen=64))
             window.append(int(pid in self.pids))
-            self.pids.add(pid); self.species_pids.add((species,pid))
+            self.pids.add(pid)
             if flags&8: self.target_pids.add(pid)
             self.shiny+=bool(flags&1); self.perfect+=bool(flags&2); self.selected+=bool(flags&4)
-    def rate(self):
-        t=time.monotonic(); self.history.append((t,len(self.pids)))
-        while len(self.history)>1 and self.history[1][0]<=t-60: self.history.popleft()
+    def rate(self,targets=None):
+        t=time.monotonic(); unique=eligible_metric(len(self.pids),len(self.target_pids),targets)
+        self.history.append((t,unique))
+        while len(self.history)>1 and self.history[1][0]<=t-60:self.history.popleft()
         dt=t-self.history[0][0]
-        return round((len(self.pids)-self.history[0][1])*60/dt) if dt>=2 else 0
+        return round((unique-self.history[0][1])*60/dt) if dt>=2 else 0
 
 
 def main(folder, view=None):
@@ -162,10 +163,15 @@ def main(folder, view=None):
                             print(f'Worker count {previous} -> {desired}; samples: {tuner.samples}',flush=True)
                     label=('Rare found — catching and saving…' if rare_pending else 'Stopping safely…' if stopping else
                            'Optimizing for your hardware…' if tuner and not tuner.done else 'Worker errors — hunting continues' if failed else 'Hunting in background')
-                    if view: view.update(hunt_seconds(c),counters.total,len(counters.pids),label)
+                    rate=counters.rate(c.get('targets'))
+                    duplicates=max(0,counters.total-len(counters.pids))
+                    if view:
+                        view.update(hunt_seconds(c),counters.total,len(counters.pids),label,
+                                    rate=rate,eligible=eligible_metric(len(counters.pids),len(counters.target_pids),c.get('targets')),
+                                    duplicates=duplicates,workers=len(running))
                     # Keep a compact recoverable summary instead of a scrolling console.
                     atomic_json(folder/'progress.json',{'elapsed':max(0,int(hunt_seconds(c))),'total':counters.total,
-                                'unique_pids':len(counters.pids),'unique_target_pids':len(counters.target_pids),'duplicate_attempts':counters.total-len(counters.pids),'running':len(running),'target_workers':desired,
+                                'unique_pids':len(counters.pids),'unique_target_pids':len(counters.target_pids),'duplicate_attempts':duplicates,'eligible_per_min':rate,'running':len(running),'target_workers':desired,
                                 'status':label},durable=False)
                 if not running: break
                 time.sleep(.2)
