@@ -426,7 +426,7 @@ def run_unbound(gui,profile,*,audio=True):
             root.destroy()
         root.protocol("WM_DELETE_WINDOW",close)
         def tick():
-            nonlocal paused,fps_started,fps_frames,last
+            nonlocal paused,fps_started,fps_frames,last,last_saved_frame
             if closed:
                 return
             try:

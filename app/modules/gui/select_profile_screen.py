@@ -1,9 +1,10 @@
 from datetime import date, datetime
-from tkinter import Tk, ttk, StringVar
+from tkinter import Tk, ttk, StringVar, Menu, messagebox
 from typing import Union, Callable
 
 from modules.gui.scaling import scaled
-from modules.profiles import Profile, list_available_profiles
+from modules.profiles import Profile, list_available_profiles, PROFILES_DIRECTORY
+from modules.profile_archive import archive_profile
 
 
 class SelectProfileScreen:
@@ -51,7 +52,7 @@ class SelectProfileScreen:
         header.grid(row=row, sticky="NEW")
         header.columnconfigure(0, weight=1)
 
-        label = ttk.Label(header, text="Choose your game profile")
+        label = ttk.Label(header, text="Choose your game profile (right-click to delete)")
         label.grid(column=0, row=0, sticky="W")
 
         new_profile_button = ttk.Button(
@@ -202,4 +203,53 @@ class SelectProfileScreen:
                     detached_entries[profile.path.name] = entry_map[profile.path.name]
                     treeview.detach(entry_map[profile.path.name])
 
+        def delete_profile(item):
+            if not treeview.exists(item):
+                return
+            name=treeview.item(item,"text")
+            profile=next((p for p in available_profiles if p.path.name==name),None)
+            if profile is None:
+                return
+            if not messagebox.askyesno("Delete profile",
+                f'Delete "{name}" from the profile list?\n\nIts local saves, settings and statistics will be moved to profiles/_deleted for recovery. ROM files and cloud copies will not be deleted.',
+                parent=self.window,icon="warning",default="no"):
+                return
+            try:
+                destination=archive_profile(PROFILES_DIRECTORY,profile.path)
+            except (OSError,RuntimeError,ValueError) as exc:
+                messagebox.showerror("Profile not deleted",str(exc),parent=self.window)
+                return
+            available_profiles.remove(profile)
+            entry_map.pop(name,None)
+            detached_entries.pop(name,None)
+            treeview.delete(item)
+            messagebox.showinfo("Profile deleted",f'Profile archived at:\n{destination}',parent=self.window)
+            if not available_profiles:
+                self.enable_profile_creation_screen()
+                return
+            visible=treeview.get_children()
+            if visible:
+                treeview.selection_set(visible[0])
+                treeview.focus(visible[0])
+            selection_changed()
+
+        def show_profile_menu(event):
+            if treeview.identify_region(event.x,event.y)!="cell":
+                return
+            item=treeview.identify_row(event.y)
+            if not item:
+                return
+            treeview.selection_set(item)
+            treeview.focus(item)
+            menu=Menu(treeview,tearoff=False)
+            menu.add_command(label="Open profile",command=open_profile)
+            menu.add_separator()
+            menu.add_command(label="Delete profile…",command=lambda:delete_profile(item))
+            try:
+                menu.tk_popup(event.x_root,event.y_root)
+            finally:
+                menu.grab_release()
+            return "break"
+
+        treeview.bind("<Button-3>",show_profile_menu)
         treeview.bind("<Double-1>", on_double_click)
