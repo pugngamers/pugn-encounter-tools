@@ -1,6 +1,7 @@
 """Verified compatibility metadata preparation from authorized local or online inputs.
 
-Online retrieval is explicitly initiated by the user; no downloaded code is
+Online retrieval occurs automatically when the verified local cache is missing;
+setup discloses the network requirement before installation. No downloaded code is
 executed and no ROM or save data is uploaded. Exact installed bytes are verified.
 The pinned upstream endpoint is a test candidate, not a rights clearance.
 """
@@ -221,7 +222,7 @@ def install_archive(source, manifest=MANIFEST):
 
 
 def download_reference_archive(manifest=MANIFEST, report=None):
-    """Fetch the pinned test reference only after explicit authorization in UI.
+    """Fetch the pinned test reference as part of first-launch preparation.
 
     Refuse redirects and bound the response size and duration. The existing ZIP
     importer verifies each normalized file before committing anything to cache.
@@ -308,91 +309,52 @@ def selected_data_folder(folder, manifest=MANIFEST):
 def require_for_launch(parent):
     if not MANIFEST.is_file():
         return True  # Existing private, bundled-data builds.
-    from tkinter import filedialog, messagebox
     dest=local_root()
     if dest.exists():
         try:
             verify(dest)
             return True
         except (OSError, ValueError):
-            messagebox.showwarning('Game support files need repair',
-                'The previously imported game support files are incomplete or changed. Choose a matching local copy to repair them. Your saves and old files will be kept.',parent=parent)
+            pass  # Only replace an invalid cache after a verified repair.
 
-    previous=find_previous_data()
-    if previous is not None:
-        choice=messagebox.askyesnocancel(
-            "Import game support files",
-            "We found the matching game support files in your existing or previous PokéBot Turbo installation.\n\n"
-            "These files help the app recognize Pokémon, items, moves and game locations. They are not your ROM or saved game.\n\n"
-            "If you have permission to use these files, choose Yes to copy them locally. "
-            "Nothing will be downloaded, uploaded, or removed from your backup.\n\n"
-            "Yes: use the detected files\nNo: choose another folder\nCancel: exit setup\n\n"
-            f"Found in:\n{previous}",
-            parent=parent)
-        if choice is None:
-            return False
-        if choice:
-            try:
-                install_local(previous)
-                messagebox.showinfo("Game support files ready",
-                    "The required files were verified and imported. Your game saves were not changed.",parent=parent)
-                return True
-            except (OSError, ValueError) as exc:
-                messagebox.showerror("Could not import game support files",str(exc),parent=parent)
-
-    # The application is installed; first-time setup is a separate visible
-    # interaction, not a failed install or a finished gameplay launch.
     import queue
     import threading
     import tkinter as tk
-    import webbrowser
     from tkinter import ttk
     from update_ready import signal_ready
 
-    reference_url=REFERENCE_URL
     _,required_files=required()
     count=len(required_files)
     window=tk.Toplevel(parent)
-    window.title("PugN Encounter Tools - First-time setup")
+    window.title("PugN Encounter Tools - Preparing application")
     window.resizable(True,True)
     frame=ttk.Frame(window,padding=16)
     frame.pack(fill="both",expand=True)
-    ttk.Label(frame,text="Installation complete",font=("Segoe UI",16,"bold")).pack(anchor="w")
-    ttk.Label(frame,text="Prepare game support files",font=("Segoe UI",11,"bold")).pack(anchor="w",pady=(8,4))
+    heading=ttk.Label(frame,text="Preparing your game tools",font=("Segoe UI",16,"bold"))
+    heading.pack(anchor="w")
     description=ttk.Label(frame,wraplength=440,justify="left",text=(
-        f"Prepare {count} verified support files in one step using the online compatibility source. "
-        "Only continue if you are authorized to use these files. No ROM or save files are uploaded. "
-        "You can also import an authorized local copy when offline."
+        f"Setup is automatically preparing {count} verified support files from the pinned "
+        "GitHub compatibility source. No ROM or save files are uploaded. "
+        "The application will open automatically when preparation finishes."
     ))
-    description.pack(fill="x",pady=(0,8))
-    status=tk.StringVar(value="Download and prepare to continue, or choose an offline import.")
+    description.pack(fill="x",pady=(8,12))
+    status=tk.StringVar(value="Connecting to the support source...")
     status_label=ttk.Label(frame,textvariable=status,wraplength=440,justify="left")
     status_label.pack(fill="x",pady=(0,4))
     progress=ttk.Progressbar(frame,mode="indeterminate")
     progress.pack(fill="x",pady=(0,8))
+    recovery=ttk.Frame(frame)
+    error_detail=ttk.Label(frame,wraplength=440,justify="left")
     result=False
     busy=False
     events=queue.Queue()
-    buttons=[]
-
-    def set_busy(value):
-        nonlocal busy
-        busy=value
-        for button in buttons:
-            button.configure(state="disabled" if value else "normal")
-        if value:
-            progress.configure(mode="indeterminate")
-            progress.start(12)
-        else:
-            progress.stop()
-            progress.configure(mode="determinate",maximum=1,value=0)
 
     def close():
         if not busy:
             window.destroy()
 
     def poll_import():
-        nonlocal result
+        nonlocal result,busy
         try:
             ok,detail=events.get_nowait()
         except queue.Empty:
@@ -402,32 +364,36 @@ def require_for_launch(parent):
             status.set(detail)
             window.after(100,poll_import)
             return
+        progress.stop()
+        progress.configure(mode="determinate",maximum=1,value=1 if ok else 0)
+        busy=False
         if ok:
-            progress.stop()
-            progress.configure(mode="determinate",maximum=1,value=1)
-            status.set(f"All {count} support files verified successfully.")
-            window.update_idletasks()
-            messagebox.showinfo("Game support files ready",
-                f"All {count} required files were verified and prepared locally. "
-                "Your existing saves were not changed. Continue to profile selection.",parent=window)
+            status.set(f"All {count} support files verified. Opening application...")
             result=True
-            window.destroy()
+            window.after(350,window.destroy)
         else:
-            set_busy(False)
-            status.set("Preparation did not complete. Retry the download or use an authorized local copy.")
-            messagebox.showerror("Support files not compatible",detail,parent=window)
+            heading.configure(text="Could not finish preparation")
+            status.set("Check your internet connection, then select Retry. Your saves are unchanged.")
+            error_detail.configure(text=detail[:500])
+            error_detail.pack(fill="x",pady=(4,8))
+            recovery.pack(fill="x",pady=(4,0))
+            window.update_idletasks()
+            screen_height=max(100,window.winfo_screenheight()-100)
+            width=max(window.winfo_width(),min(540,window.winfo_screenwidth()-40))
+            height=min(screen_height,max(window.winfo_height(),window.winfo_reqheight()+20))
+            window.geometry(f"{width}x{height}")
 
-    def download_source():
-        if busy:
+    def start_preparation():
+        nonlocal busy
+        if busy or result:
             return
-        if not messagebox.askyesno("Download game support files",
-            "Download the pinned compatible source archive directly from 40Cakes/pokebot-gen3 on GitHub? "
-            "Continue only if you have permission to use these files. "
-            "Setup will verify all required files, discard the temporary archive and keep your ROM and saves local. "
-            "The reference is not a grant of rights.",parent=window):
-            return
+        busy=True
+        recovery.pack_forget()
+        error_detail.pack_forget()
+        heading.configure(text="Preparing your game tools")
         status.set("Connecting to the support source...")
-        set_busy(True)
+        progress.configure(mode="indeterminate")
+        progress.start(12)
 
         def worker():
             try:
@@ -439,60 +405,13 @@ def require_for_launch(parent):
         threading.Thread(target=worker,daemon=True).start()
         window.after(100,poll_import)
 
-    def import_source(archive=False):
-        if busy:
-            return
-        if archive:
-            source=filedialog.askopenfilename(parent=window,title="Choose authorized support archive",
-                filetypes=[("ZIP archive","*.zip")])
-        else:
-            source=filedialog.askdirectory(parent=window,title="Choose game support folder or previous installation",
-                initialdir=str(ROOT.parent))
-        if not source:
-            return
-        status.set(f"Preparing and verifying {count} support files...")
-        set_busy(True)
-
-        def worker():
-            try:
-                if archive:
-                    install_archive(source)
-                else:
-                    install_local(selected_data_folder(source))
-                events.put((True,""))
-            except Exception as exc:
-                events.put((False,str(exc)))
-
-        threading.Thread(target=worker,daemon=True).start()
-        window.after(100,poll_import)
-
-    def source_info():
-        if messagebox.askyesno("Compatibility source",
-            "The reference is a pinned revision of 40Cakes/pokebot-gen3. "
-            "Only use support files you have permission to use. The reference identifies "
-            "compatibility, not a grant of rights. Open the reference page in your browser? "
-            "Downloads occur only when you explicitly select and confirm the download option.",parent=window):
-            try:
-                if not webbrowser.open(reference_url):
-                    raise RuntimeError("No browser was available.")
-            except Exception:
-                messagebox.showinfo("Reference page",reference_url,parent=window)
-
-    for label,command in (
-        ("Download and prepare support files (recommended)",download_source),
-        ("View compatibility source",source_info),
-        ("Import offline support folder",import_source),
-        ("Import offline support ZIP",lambda:import_source(True)),
-        ("Close setup for now",close),
-    ):
-        button=ttk.Button(frame,text=label,command=command)
-        button.pack(fill="x",pady=3)
-        buttons.append(button)
+    ttk.Button(recovery,text="Retry",command=start_preparation).pack(side="left",fill="x",expand=True,padx=(0,4))
+    ttk.Button(recovery,text="Close",command=close).pack(side="left",fill="x",expand=True,padx=(4,0))
 
     def fit_text(event):
         width=max(180,event.width-32)
-        description.configure(wraplength=width)
-        status_label.configure(wraplength=width)
+        for label in (description,status_label,error_detail):
+            label.configure(wraplength=width)
 
     frame.bind("<Configure>",fit_text)
     window.protocol("WM_DELETE_WINDOW",close)
@@ -502,6 +421,7 @@ def require_for_launch(parent):
     window.deiconify()
     window.lift()
     window.after_idle(signal_ready)
+    window.after_idle(start_preparation)
     parent.wait_window(window)
     return result
 

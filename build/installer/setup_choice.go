@@ -31,6 +31,7 @@ func installationPrompt(version, dest, installedVersion, backup string) setupPro
 			p.Options = append(p.Options, setupOption{"backup", "Import previous backup", "Copy profiles, ROMs and supported user data from the latest recognized backup. The backup stays unchanged."})
 		}
 	}
+	p.Detail += "\n\nFirst launch automatically downloads and verifies missing compatibility support files from GitHub. Internet access is required. ROMs and saves remain local."
 	return p
 }
 func (p setupPrompt) allows(id string) bool {

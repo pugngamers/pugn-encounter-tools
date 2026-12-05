@@ -257,3 +257,50 @@ class CompatibilityTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 c.download_reference_archive(self.manifest)
         self.assertEqual((dest/self.name).read_bytes(),b"broken")
+
+
+    def test_launch_with_valid_cache_needs_no_ui_or_network(self):
+        dest=c.install_local(self.source,self.manifest)
+        with patch.object(c,"MANIFEST",self.manifest), patch.object(c,"local_root",return_value=dest), patch.object(c,"verify",side_effect=lambda path:c.checked_file(path,self.name,self.record)) as verify, patch.object(c,"download_reference_archive") as download:
+            self.assertTrue(c.require_for_launch(None))
+            verify.assert_called_once_with(dest)
+            download.assert_not_called()
+
+    def test_launch_automatically_prepares_and_continues(self):
+        import types
+        from collections import deque
+        from unittest.mock import Mock
+        callbacks=deque()
+        window=Mock()
+        window.winfo_screenwidth.return_value=1920
+        window.winfo_screenheight.return_value=1080
+        window.winfo_reqheight.return_value=230
+        window.after_idle.side_effect=lambda callback:callbacks.append(callback)
+        window.after.side_effect=lambda delay,callback:callbacks.append(callback)
+        parent=Mock()
+        def run_callbacks(_):
+            for _ in range(20):
+                if not callbacks:
+                    break
+                callbacks.popleft()()
+            self.assertFalse(callbacks)
+        parent.wait_window.side_effect=run_callbacks
+        ttk=types.SimpleNamespace(Frame=Mock(),Label=Mock(),Progressbar=Mock(),Button=Mock())
+        tk=types.ModuleType("tkinter")
+        tk.Toplevel=Mock(return_value=window)
+        tk.StringVar=Mock()
+        tk.ttk=ttk
+        class InlineThread:
+            def __init__(self,target,daemon):
+                self.target=target
+            def start(self):
+                self.target()
+        def prepare(report):
+            report("Downloading")
+            report("Verifying")
+        with patch.dict(sys.modules,{"tkinter":tk,"tkinter.ttk":ttk}), patch("threading.Thread",InlineThread), patch.object(c,"MANIFEST",self.manifest), patch.object(c,"local_root",return_value=c.local_root(self.manifest)), patch.object(c,"required",return_value=("test",{self.name:self.record})), patch.object(c,"download_reference_archive",side_effect=prepare) as download:
+            self.assertTrue(c.require_for_launch(parent))
+            download.assert_called_once()
+            window.destroy.assert_called_once()
+            self.assertEqual([call.kwargs["text"] for call in ttk.Button.call_args_list],["Retry","Close"])
+            self.assertFalse(ttk.Frame.return_value.pack_forget.call_count==0)
