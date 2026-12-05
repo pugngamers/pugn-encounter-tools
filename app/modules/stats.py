@@ -641,6 +641,10 @@ class StatsDatabase:
         encounter_buffer_size = 1000 if os.getenv("POKEBOT_ENCOUNTER_BENCHMARK", "") != "" else 100
         self._encounter_timestamps: deque[float] = deque(maxlen=encounter_buffer_size)
         self._encounter_frames: deque[int] = deque(maxlen=encounter_buffer_size)
+        # Initialize only after schema/migrations commit normally. Disposable
+        # background workers use a compact independent encounter stream.
+        self._batch_stats=bool(os.environ.get("POKEBOT_TURBO_BATCH")) and os.environ.get("POKEBOT_TURBO_HANDOFF")!="1"
+        self._last_stats_commit=time.monotonic()
 
     def set_data(self, key: str, value: str | None):
         self._execute_write("REPLACE INTO base_data (data_key, value) VALUES (?, ?)", (key, value))
@@ -690,7 +694,7 @@ class StatsDatabase:
             self._encounter_summaries[species_index].update(encounter)
 
         self._insert_or_update_encounter_summary(self._encounter_summaries[species_index])
-        self._commit()
+        self._commit(force=encounter_info.is_of_interest or encounter_info.is_shiny)
         self._next_encounter_id += 1
 
         if encounter_info.battle_outcome is not None:
@@ -788,7 +792,7 @@ class StatsDatabase:
             encounter_summary.phase_highest_sv = None
             encounter_summary.phase_lowest_sv = None
 
-        self._commit()
+        self._commit(force=True)
 
     def log_end_of_battle(self, battle_outcome: "BattleOutcome", encounter_info: "EncounterInfo"):
         if self.last_encounter is not None:
@@ -1247,9 +1251,12 @@ class StatsDatabase:
                 self._handle_sqlite_error(exception)
                 raise
 
-    def _commit(self) -> None:
+    def _commit(self, *, force: bool = False) -> None:
+        if getattr(self,"_batch_stats",False) and not force and time.monotonic()-self._last_stats_commit<1.0:
+            return
         try:
             self._connection.commit()
+            self._last_stats_commit=time.monotonic()
         except sqlite3.OperationalError as exception:
             self._handle_sqlite_error(exception)
             raise

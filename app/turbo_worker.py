@@ -58,11 +58,13 @@ def decision(pokemon):
 def record(encounter):
     global _count, _rare_recorded
     if not ACTIVE or HANDOFF or _stream is None: return
+    if getattr(encounter,"_background_counted",False):return
     p=encounter.pokemon
     s,perfect,wanted=decision(p)
     if wanted and _rare_recorded and _rare and p.data[:8].hex()==_rare["identity"]: return
     eligible = TARGETS is None or p.species.name in TARGETS
     _stream.write(EVENT.pack(p.personality_value, p.species.index, int(s)|int(perfect)*2|int(wanted)*4|int(eligible)*8))
+    encounter._background_counted=True
     _count+=1
     from wild_rng_diversity import observe_pid
     observe_pid(p.personality_value)
@@ -192,6 +194,8 @@ def tick(frame):
     if now>=_next_flush:
         _next_flush=now+1.0
         if _stream: _stream.flush()
+        if not HANDOFF and context.stats and context.stats._connection.in_transaction:
+            context.stats._commit(force=True)
     if HANDOFF:
         if can_finish and _saved_contains():
             # Verify saved data, not just the in-memory party. Wait for save

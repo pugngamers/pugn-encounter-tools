@@ -173,10 +173,14 @@ def log_encounter(encounter_info: EncounterInfo) -> None:
     # Avoid double-logging an encounter.
     if encounter_info.value is EncounterValue.RepeatEncounter:
         return
+    if TURBO and not TURBO_HANDOFF and getattr(encounter_info,"_background_logged",False):
+        return
 
     context.stats.is_first_encounter = False
 
     log_entry = context.stats.log_encounter(encounter_info)
+    if TURBO and not TURBO_HANDOFF:
+        encounter_info._background_logged=True
     if context.config.logging.log_encounters_to_console:
         print_stats(context.stats.get_global_stats(), encounter_info)
     if TURBO:

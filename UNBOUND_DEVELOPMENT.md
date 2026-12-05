@@ -78,3 +78,7 @@ Optimize eligible unique PID rate when species filters are selected, distinguish
 ### Follow-up efficiency review
 
 Removed unused species/PID set; live dashboard now displays eligible PID rate, eligible total, duplicate percentage and workers. Perfect-IV-only hunts tune on all unique PIDs rather than an empty target set. Cap trial sizes near available logical cores (up to 2x and memory cap), extend sparse sampling up to 3x normal window, restore validated cached sample baseline for the single automatic retune. Add deterministic tuner tests. Existing exact PID sets still grow; a compressed exact bitmap or on-disk partitioned index is a future memory improvement. No automatic early resets of stationary battles or Hoenn starters enabled absent live target tests.
+
+### Additional I/O and counting review
+
+Background-only compact event logging now counts the same EncounterInfo object once, while separately generated encounters with repeated PIDs still count as attempts. This prevents a stationary encounter being counted twice by start and visible callbacks. Disposable worker statistics commits coalesce for at most one second; periodic worker flush and exit flush remain, rare encounter and shiny phase commit immediately. Main profiles and manual winner handoff retain ordinary commits. A crash can lose up to approximately one second of ordinary worker statistics; save-state and in-game battery-save behavior unchanged. Synthetic tests exercise actual commit and compact record functions. No measured live speedup asserted.
