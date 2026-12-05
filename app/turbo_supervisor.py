@@ -7,6 +7,7 @@ from turbo_common import ROOT, ENV, EVENT, FILES, atomic_json, read_json, safe_p
 from starter_batch_coordinator import BATCH_ENV, read_winner, claim_winner
 from turbo_autotune import Tuner, memory_cap, MIB
 from hunt_efficiency import eligible_metric
+from hunt_performance import ExactPIDSet,ThermalGuard,cpu_temperature
 from turbo_progress import Progress
 from verified_pk3 import publish_verified_export
 
@@ -33,7 +34,7 @@ def wait_parent(c, view=None):
 
 class Counters:
     def __init__(self):
-        self.offsets={}; self.pids=set(); self.target_pids=set(); self.total=0; self.selected=0; self.shiny=0; self.perfect=0
+        self.offsets={}; self.pids=ExactPIDSet(); self.target_pids=ExactPIDSet(); self.total=0; self.selected=0; self.shiny=0; self.perfect=0
         self.by_worker=collections.Counter(); self.history=collections.deque()
         self.duplicate_windows={}
     def ingest(self,path):
@@ -47,8 +48,7 @@ class Counters:
         for pid,species,flags in EVENT.iter_unpack(data[:length]):
             self.total+=1; self.by_worker[path.stem]+=1
             window=self.duplicate_windows.setdefault(path.stem,collections.deque(maxlen=64))
-            window.append(int(pid in self.pids))
-            self.pids.add(pid)
+            window.append(int(not self.pids.add(pid)))
             if flags&8: self.target_pids.add(pid)
             self.shiny+=bool(flags&1); self.perfect+=bool(flags&2); self.selected+=bool(flags&4)
     def rate(self,targets=None):
@@ -78,6 +78,8 @@ def main(folder, view=None):
         desired=tuner.target if tuner else count
         retired=set(); next_id=0; last_change=time.monotonic(); last=0; stopped=False
         counters=Counters(); failed=set(); tuning_aborted=False
+        thermal=ThermalGuard(); temperature=None; thermal_cap=None
+        next_diagnostics=0; diagnostics={}
         def pump():
             if view: view.pump()
         def grow(target):
@@ -138,6 +140,18 @@ def main(folder, view=None):
                         print('Worker failures: '+', '.join(sorted(new_failed-failed)),flush=True); failed|=new_failed
                     stopping=(folder/'stop').exists()
                     rare_pending=winner is not None or any(folder.glob('*.rare.json'))
+                    if now>=next_diagnostics:
+                        next_diagnostics=now+10
+                        temperature=cpu_temperature(psutil)
+                        if tuner and not stopping and not rare_pending:
+                            requested=thermal.observe(temperature,len(running),now)
+                            if requested is not None:
+                                thermal_cap=requested if thermal_cap is None else min(thermal_cap,requested)
+                        diagnostics={'temperature_c':temperature,'thermal_cap':thermal_cap,'workers':{}}
+                        for n in running:
+                            st=statuses[n]
+                            diagnostics['workers'][n]={k:st.get(k) for k in ('fps','encounters_per_min','cpu_percent','count','time')}
+                        atomic_json(folder/'performance.json',diagnostics,durable=False)
                     if tuner and not stopping and not rare_pending and running:
                         healthy=sum(statuses[n].get('state')=='hunting' and time.time()-statuses[n].get('time',0)<15 for n in running)
                         # Check memory headroom before increasing the worker count.
@@ -150,6 +164,7 @@ def main(folder, view=None):
                         cap=memory_cap(free,estimate,len(running))
                         if free<512*MIB and len(running)>1:
                             cap=min(cap,max(1,len(running)-max(1,(1024*MIB-free+estimate-1)//estimate)))
+                        if thermal_cap is not None:cap=min(cap,thermal_cap)
                         previous=desired
                         tuner.constrain(cap)
                         if failed or (not tuner.done and now-last_change>100 and healthy!=len(running)):
@@ -168,11 +183,11 @@ def main(folder, view=None):
                     if view:
                         view.update(hunt_seconds(c),counters.total,len(counters.pids),label,
                                     rate=rate,eligible=eligible_metric(len(counters.pids),len(counters.target_pids),c.get('targets')),
-                                    duplicates=duplicates,workers=len(running))
+                                    duplicates=duplicates,workers=len(running),diagnostics=diagnostics)
                     # Keep a compact recoverable summary instead of a scrolling console.
                     atomic_json(folder/'progress.json',{'elapsed':max(0,int(hunt_seconds(c))),'total':counters.total,
                                 'unique_pids':len(counters.pids),'unique_target_pids':len(counters.target_pids),'duplicate_attempts':duplicates,'eligible_per_min':rate,'running':len(running),'target_workers':desired,
-                                'status':label},durable=False)
+                                'status':label,'temperature_c':temperature,'thermal_cap':thermal_cap},durable=False)
                 if not running: break
                 time.sleep(.2)
             except KeyboardInterrupt:

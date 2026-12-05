@@ -205,6 +205,19 @@ class EmulatorControls:
                "Use the in-game Repel trick where the desired species' level distribution permits it."]
         if lead:
             lines.insert(0,f"Current lead: {lead.species.name} — {lead.ability.name}, held item: {lead.held_item.name if lead.held_item else 'none'}")
+        from tkinter import simpledialog
+        species=simpledialog.askstring("Target species","Optional: enter a target species to compare base encounter-table shares on this map.",parent=self.window)
+        if species and species.strip():
+            from modules.map import get_wild_encounters_for_map
+            from modules.player import get_player_avatar
+            from hunt_performance import method_share
+            table=get_wild_encounters_for_map(*get_player_avatar().map_group_and_number)
+            if table:
+                methods=[("Land / Spin / Sweet Scent",table.land_encounters),("Surf",table.surf_encounters),
+                         ("Old Rod",table.old_rod_encounters),("Good Rod",table.good_rod_encounters),
+                         ("Super Rod",table.super_rod_encounters),("Rock Smash",table.rock_smash_encounters)]
+                shares=sorted(((method_share(slots,species.strip()),name) for name,slots in methods if slots),reverse=True)
+                lines.append("Base table shares (not measured speed; ignores Repel/ability modifiers and access):\n"+"\n".join(f"{name}: {share:.1%}" for share,name in shares))
         messagebox.showinfo("Hunting efficiency","\n\n".join(lines),parent=self.window)
 
     def _controller_sheet(self):

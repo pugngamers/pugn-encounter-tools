@@ -7,7 +7,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Literal
 
-import numpy
+from hunt_performance import decode_record
 
 from modules.context import context
 from modules.game import decode_string
@@ -909,17 +909,7 @@ class Pokemon:
 
         :return: The decrypted and re-ordered data for this Pokémon.
         """
-        order = POKEMON_DATA_SUBSTRUCTS_ORDER[self.personality_value % 24]
-        u32le = numpy.dtype("<u4")
-
-        personality_value = numpy.frombuffer(self.data, count=1, dtype=u32le)
-        original_trainer_id = numpy.frombuffer(self.data, count=1, offset=4, dtype=u32le)
-        key = numpy.repeat(personality_value ^ original_trainer_id, 3)
-
-        decrypted = numpy.concatenate(
-            [numpy.frombuffer(self.data, count=3, offset=32 + (order[i] * 12), dtype=u32le) ^ key for i in range(4)]
-        )
-        return self.data[:32] + decrypted.tobytes() + self.data[80:100]
+        return decode_record(self.data, POKEMON_DATA_SUBSTRUCTS_ORDER)
 
     def to_pk3(self) -> bytes:
         """

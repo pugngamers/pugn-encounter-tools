@@ -20,6 +20,9 @@ _next_flush = 0.0
 _started = time.monotonic()
 _count = 0
 _rare_recorded = False
+_perf_wall=None
+_perf_cpu=None
+_perf_count=0
 
 
 def configure():
@@ -101,8 +104,16 @@ def battle_ended(outcome):
 def status(state, durable=True):
     if not ACTIVE: return
     from modules.context import context
+    global _perf_wall,_perf_cpu,_perf_count
+    now=time.monotonic(); cpu=time.process_time()
+    dt=now-_perf_wall if _perf_wall is not None else 0
+    rate=(_count-_perf_count)*60/dt if dt>0 else 0
+    usage=(cpu-_perf_cpu)*100/dt if dt>0 and _perf_cpu is not None else 0
+    _perf_wall,_perf_cpu,_perf_count=now,cpu,_count
     atomic_json(FOLDER/(context.profile.path.name+'.status.json'),
-                {'state':state,'pid':os.getpid(),'time':time.time(),'count':_count,'message':str(context.message)[:200]},durable=durable)
+                {'state':state,'pid':os.getpid(),'time':time.time(),'count':_count,'message':str(context.message)[:200],
+                 'fps':context.emulator.get_current_fps() if context.emulator else 0,
+                 'encounters_per_min':round(rate,1),'cpu_percent':round(usage,1)},durable=durable)
 
 
 def _saved_match():

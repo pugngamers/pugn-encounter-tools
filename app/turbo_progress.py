@@ -57,11 +57,18 @@ class Progress:
         if not self.stopped and not self.finishing:
             (self.folder/'stop').touch(); self.stopped=True
             self.button.state(['disabled']); self.state.set('Stopping safely…'); self.detail.set(phase_detail(self.state.get()))
-    def update(self,seconds,total,unique,status,*,rate=None,eligible=None,duplicates=None,workers=None):
+    def update(self,seconds,total,unique,status,*,rate=None,eligible=None,duplicates=None,workers=None,diagnostics=None):
         self.time.set(elapsed(seconds)); self.total.set(f'{total:,}'); self.unique.set(f'{unique:,} unique PIDs')
         if rate is not None:
             ratio=100*duplicates/max(1,total)
-            self.efficiency.set(f"{rate:,} eligible PIDs/min • {eligible:,} eligible total\n{ratio:.1f}% duplicate attempts • {workers} workers")
+            detail=f"{rate:,} eligible PIDs/min • {eligible:,} eligible total\n{ratio:.1f}% duplicate attempts • {workers} workers"
+            if diagnostics:
+                values=[v["fps"] for v in diagnostics.get("workers",{}).values() if isinstance(v.get("fps"),(int,float))]
+                if values:detail+=f"\n{sum(values):,.0f} aggregate FPS • {min(values):,.0f} slowest"
+                temp=diagnostics.get("temperature_c")
+                if temp is not None:detail+=f" • CPU {temp:.0f}°C"
+                if diagnostics.get("thermal_cap") is not None:detail+=" • thermal cap active"
+            self.efficiency.set(detail)
         if status.startswith(('Rare','Verifying','Reopening')):
             self.finishing=True; self.button.state(['disabled'])
         if self.stopped and not self.finishing: status='Stopping safely…'
