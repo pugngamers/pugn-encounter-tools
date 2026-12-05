@@ -64,6 +64,8 @@ def record(encounter):
     eligible = TARGETS is None or p.species.name in TARGETS
     _stream.write(EVENT.pack(p.personality_value, p.species.index, int(s)|int(perfect)*2|int(wanted)*4|int(eligible)*8))
     _count+=1
+    from wild_rng_diversity import observe_pid
+    observe_pid(p.personality_value)
     if wanted: _rare_recorded=True; _stream.flush()
 
 
@@ -202,4 +204,8 @@ def tick(frame):
         if read_winner(BATCH) is not None or (FOLDER/'stop').exists() or (FOLDER/(context.profile.path.name+'.retire')).exists(): _finish('stopped')
     if now>=_next_status:
         _next_status=now+3
+        if not HANDOFF and _rare is None:
+            from wild_rng_diversity import update_batch_feedback
+            feedback=read_json(FOLDER/(context.profile.path.name+'.diversity.json')) or {}
+            update_batch_feedback(feedback.get('ratio',0.0))
         status('manual recovery' if HANDOFF else ('catching' if _rare else 'hunting'),durable=False)

@@ -63,6 +63,8 @@ class EmulatorControls:
         self.emulator_menu.add_command(label="Toggle Fullscreen", accelerator="F11",
                                        command=lambda: self.window.event_generate("<<ToggleFullscreen>>"))
         self.emulator_menu.add_command(label="Edit Poké Balls…",command=self._edit_balls)
+        self.emulator_menu.add_command(label="Method 1 RNG forecast (experimental)…",command=self._rng_forecast)
+        self.emulator_menu.add_command(label="Hunting efficiency advice…",command=self._hunt_advice)
         self.emulator_menu.add_separator()
         controller_menu = Menu(self.emulator_menu, tearoff=0)
         for label, mode in (("Auto (XInput first)", "auto"), ("Xbox / XInput", "xinput"),
@@ -168,6 +170,42 @@ class EmulatorControls:
         from poke_ball_manager import ask_before_hunt
         if ask_before_hunt(standalone=True):
             context.message='Bag updated. Save normally in-game before starting a reset hunt.'
+
+    def _rng_forecast(self):
+        from tkinter import messagebox
+        from modules.memory import read_symbol,unpack_uint32
+        from modules.player import get_player
+        from hunt_efficiency import method1_forecast
+        if context.bot_mode!="Manual" or get_game_state()!=GameState.OVERWORLD:
+            messagebox.showinfo("RNG forecast","Use Manual mode in the overworld.",parent=self.window)
+            return
+        try:
+            player=get_player()
+            seed=unpack_uint32(read_symbol("gRngValue"))
+            rows=method1_forecast(seed,player.trainer_id,player.secret_id)
+            lines=["Method 1 candidates from the current RNG state.",
+                   "Offsets are RNG calls, NOT emulator frames. Actual encounters may use another method or extra calls.",
+                   "Read-only forecast; no automatic timing or memory edits.",""]
+            lines.extend(f"Call +{offset}: PID {pid:08X}, IVs {'/'.join(map(str,ivs))}" for offset,pid,ivs in rows)
+            if not rows:lines.append("No candidate in the next 100,000 calls.")
+            messagebox.showinfo("Experimental RNG forecast","\n".join(lines),parent=self.window)
+        except (ValueError,RuntimeError,KeyError,IndexError) as exc:
+            messagebox.showerror("RNG forecast",str(exc),parent=self.window)
+
+    def _hunt_advice(self):
+        from tkinter import messagebox
+        from modules.pokemon_party import get_party
+        if context.bot_mode!="Manual" or get_game_state()!=GameState.OVERWORLD:
+            messagebox.showinfo("Hunting efficiency","Use Manual mode in the overworld.",parent=self.window)
+            return
+        lead=get_party().first_non_fainted
+        lines=["Compare unique eligible encounters per minute, not FPS alone.",
+               "Use the fastest suitable lead, Run Away or a Smoke Ball to reduce failed escapes.",
+               "Try Sweet Scent or Spin on a safe encounter tile; compare actual eligible encounter rates.",
+               "Use the in-game Repel trick where the desired species' level distribution permits it."]
+        if lead:
+            lines.insert(0,f"Current lead: {lead.species.name} — {lead.ability.name}, held item: {lead.held_item.name if lead.held_item else 'none'}")
+        messagebox.showinfo("Hunting efficiency","\n\n".join(lines),parent=self.window)
 
     def _controller_sheet(self):
         from responsive_ui import Sheet

@@ -31,6 +31,7 @@ from .util import (
 )
 from ..battle_state import EncounterType
 from ..memory import get_event_var
+from .util.early_gift import reject_early
 
 
 def _get_targeted_encounter() -> tuple[MapFRLG | MapRSE, tuple[int, int], str] | None:
@@ -174,6 +175,7 @@ class StaticGiftResetsMode(BotMode):
             "This mode requires at least one empty party slot, but your party is full.", check_in_saved_game=True
         )
 
+        saved_party_count=len(save_data.get_party())
         while context.bot_mode != "Manual":
             yield from soft_reset()
             yield from _coordinated_rng_wait()
@@ -262,6 +264,8 @@ class StaticGiftResetsMode(BotMode):
                     self._egg_has_hatched = False
                     yield from hatch_egg()
             else:
+                if (yield from reject_early(saved_party_count,saved_party_count+1)):
+                    continue
                 # Navigate to the summary screen to check for shininess
                 yield from StartMenuNavigator("POKEMON").step()
                 yield from PokemonPartyMenuNavigator(get_party_size() - 1, "summary").step()

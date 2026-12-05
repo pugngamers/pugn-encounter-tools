@@ -127,9 +127,8 @@ def judge_encounter(pokemon: "Pokemon") -> EncounterValue:
     :return: The perceived 'value' of the encounter.
     """
 
-    if is_repeat_encounter(pokemon):
-        return EncounterValue.RepeatEncounter
-
+    # Background hunts must evaluate a target before repeat suppression:
+    # a repeated desirable PID must never be discarded.
     if TURBO and not TURBO_HANDOFF:
         shiny, perfect, wanted = turbo_decision(pokemon)
         if shiny and wanted:
@@ -137,6 +136,9 @@ def judge_encounter(pokemon: "Pokemon") -> EncounterValue:
         if perfect:
             return EncounterValue.CustomFilterMatch
         return EncounterValue.Trash
+
+    if is_repeat_encounter(pokemon):
+        return EncounterValue.RepeatEncounter
 
     if pokemon.is_shiny:
         context.config.reload_file("catch_block")

@@ -116,6 +116,7 @@ def launch(mode, starter=None):
         shutil.copy2(source/FILES[1],folder/'baseline.ss1')
         import psutil
         config = dict(opts,mode=mode,starter=starter,source=source.name,batch=batch,
+                      rom=f'{context.rom.game_code}-{context.rom.language.value}-{context.rom.revision}',
                       parent=os.getpid(),parent_created=psutil.Process().create_time(),
                       expected={n:digest(source/n) for n in FILES}, started=time.time(), started_monotonic=time.monotonic())
         atomic_json(folder/'config.json',config)

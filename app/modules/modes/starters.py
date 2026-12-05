@@ -23,6 +23,7 @@ from .util import (
 )
 from ..battle_state import get_main_battle_callback, EncounterType
 from shared_rng_guard import wait_for_batch_unique_rng_value
+from .util.early_gift import reject_early
 
 
 def choose_starter(choices, window_title="Select a starter..."):
@@ -74,6 +75,11 @@ def run_frlg() -> Generator:
         while get_party_size() == 0:
             context.emulator.press_button("A")
             yield
+
+        # Disposable background workers can reject a verified non-target
+        # before nickname/rival/summary presentation. Targets use the full path.
+        if (yield from reject_early(0,1,starter)):
+            continue
 
         # Wait for and say no to the second question (the 'Do you want to give ... a nickname')
         yield from wait_for_task_to_start_and_finish("Task_YesNoMenu_HandleInput", button_to_press="B")

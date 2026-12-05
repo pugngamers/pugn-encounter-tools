@@ -6,6 +6,7 @@ import psutil
 from turbo_common import ROOT, ENV, EVENT, FILES, atomic_json, read_json, safe_profile, ProfileLock, digest, backup_and_promote, verify_collection, validate_state, hunt_seconds
 from starter_batch_coordinator import BATCH_ENV, read_winner, claim_winner
 from turbo_autotune import Tuner, memory_cap, MIB
+from hunt_efficiency import eligible_metric
 from turbo_progress import Progress
 from verified_pk3 import publish_verified_export
 
@@ -34,6 +35,7 @@ class Counters:
     def __init__(self):
         self.offsets={}; self.pids=set(); self.species_pids=set(); self.target_pids=set(); self.total=0; self.selected=0; self.shiny=0; self.perfect=0
         self.by_worker=collections.Counter(); self.history=collections.deque()
+        self.duplicate_windows={}
     def ingest(self,path):
         try:
             with path.open('rb') as f:
@@ -44,6 +46,8 @@ class Counters:
         self.offsets[path]=self.offsets.get(path,0)+length
         for pid,species,flags in EVENT.iter_unpack(data[:length]):
             self.total+=1; self.by_worker[path.stem]+=1
+            window=self.duplicate_windows.setdefault(path.stem,collections.deque(maxlen=64))
+            window.append(int(pid in self.pids))
             self.pids.add(pid); self.species_pids.add((species,pid))
             if flags&8: self.target_pids.add(pid)
             self.shiny+=bool(flags&1); self.perfect+=bool(flags&2); self.selected+=bool(flags&4)
@@ -119,6 +123,13 @@ def main(folder, view=None):
                 if now-last>=1 or not running:
                     for n in names: counters.ingest(folder/(n+'.bin'))
                     last=now
+                    # Per-worker cross-instance duplicate feedback. Bound the
+                    # update rate; no worker RNG writes or shared DB per wild encounter.
+                    if int(now)//10!=int(now-1)//10:
+                        for n in running:
+                            window=counters.duplicate_windows.get(n,())
+                            ratio=sum(window)/len(window) if len(window)>=8 else 0.0
+                            atomic_json(folder/(n+'.diversity.json'),{'ratio':ratio},durable=False)
                     statuses={n:read_json(folder/(n+'.status.json')) or {} for n in procs}
                     # No endless retries if a worker errors or exits unexpectedly.
                     new_failed={n for n,p in procs.items() if p.poll() is not None and n not in retired and statuses[n].get('state') not in ('stopped','caught and saved','manual recovery required','battle ended without capture')}
@@ -142,7 +153,7 @@ def main(folder, view=None):
                         tuner.constrain(cap)
                         if failed or (not tuner.done and now-last_change>100 and healthy!=len(running)):
                             tuning_aborted=True; tuner.done=True; tuner.target=min(tuner.target,len(running))
-                        desired=tuner.observe(len(running),healthy,len(counters.pids))
+                        desired=tuner.observe(len(running),healthy,eligible_metric(len(counters.pids),len(counters.target_pids),c.get('targets')))
                         if desired<previous or len(running)>desired and not any(n in retired for n in running):
                             shrink(desired)
                         elif desired>previous and not any(n in retired for n in running):
@@ -154,7 +165,7 @@ def main(folder, view=None):
                     if view: view.update(hunt_seconds(c),counters.total,len(counters.pids),label)
                     # Keep a compact recoverable summary instead of a scrolling console.
                     atomic_json(folder/'progress.json',{'elapsed':max(0,int(hunt_seconds(c))),'total':counters.total,
-                                'unique_pids':len(counters.pids),'unique_target_pids':len(counters.target_pids),'running':len(running),'target_workers':desired,
+                                'unique_pids':len(counters.pids),'unique_target_pids':len(counters.target_pids),'duplicate_attempts':counters.total-len(counters.pids),'running':len(running),'target_workers':desired,
                                 'status':label},durable=False)
                 if not running: break
                 time.sleep(.2)

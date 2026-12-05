@@ -32,14 +32,14 @@ def candidates(hw, cap):
     logical = hw['logical']; physical=hw['physical']
     # Test actual throughput, including oversubscription. No assumption that
     # more processes or more CPU utilization mean more unique encounters.
-    counts = [max(1,min(physical, math.ceil(logical/2))), logical,
+    counts = [max(1,min(physical, math.ceil(logical/2))), physical, logical,
               math.ceil(logical*1.5), max(logical*2, cap)]
     return sorted(set(max(1,min(cap,n)) for n in counts))
 
 
 def cache_key(hw, config):
     key={k:hw[k] for k in ('logical','physical','ram','machine','cpu')}
-    key.update(mode=config['mode'],targets=config.get('targets'),version=1)
+    key.update(mode=config['mode'],targets=config.get('targets'),rom=config.get('rom'),version=2)
     return hashlib.sha256(json.dumps(key,sort_keys=True).encode()).hexdigest()
 
 
@@ -58,6 +58,7 @@ class Tuner:
         self.warmup=12 if config['mode'] in ('Spin','Sweet Scent','Fishing') else 20
         self.duration=25 if config['mode'] in ('Spin','Sweet Scent','Fishing') else 45
         self.ready_at=None; self.baseline=None; self.sample_at=None
+        self.recalibrated=False; self.monitor_at=None; self.monitor_baseline=None; self.low_windows=0
         self.target=self.trials[0]; self.done=False; self.cached=False; self.constrained=False
         cached=read_json(self.cache_path) or {}
         if not isinstance(cached,dict): cached={}
@@ -80,8 +81,26 @@ class Tuner:
 
     def observe(self, running, healthy, unique):
         """Call after ingest. Only benchmark settled, healthy worker sets."""
-        if self.done: return self.target
         now=self.clock()
+        if self.done:
+            # One bounded retune if sustained throughput falls far below the
+            # measured peak. Never chase noisy or zero-target samples.
+            if self.recalibrated or self.constrained or not self.samples or running!=self.target or healthy!=self.target:
+                self.monitor_at=None; self.low_windows=0
+                return self.target
+            if self.monitor_at is None:
+                self.monitor_at=now; self.monitor_baseline=unique
+                return self.target
+            if now-self.monitor_at<60:return self.target
+            rate=(unique-self.monitor_baseline)*60/(now-self.monitor_at)
+            self.monitor_at=now;self.monitor_baseline=unique
+            peak=max(s['unique_per_min'] for s in self.samples)
+            self.low_windows=self.low_windows+1 if peak>=10 and rate<peak*.65 else 0
+            if self.low_windows>=2:
+                self.recalibrated=True;self.done=False;self.samples=[]
+                self.trials=sorted(set(max(1,min(self.cap,n)) for n in (self.target-2,self.target,self.target+2)))
+                self.index=0;self.target=self.trials[0];self.reset_window()
+            return self.target
         if running!=self.target or healthy!=self.target:
             self.reset_window(); return self.target
         if self.ready_at is None:
@@ -99,7 +118,7 @@ class Tuner:
         self.done=True
         peak=max(s['unique_per_min'] for s in self.samples)
         # Select the smallest count within 5% of the measured peak.
-        self.target=min(s['count'] for s in self.samples if s['unique_per_min']>=peak*.95)
+        self.target=min(s['count'] for s in self.samples if s['unique_per_min']>=peak*.95) if peak>0 else min(self.cap,self.hw['physical'])
         self.target=min(self.target,self.cap)
         if peak>0:
             self.cache_dir.mkdir(parents=True,exist_ok=True)
