@@ -284,27 +284,81 @@ def require_for_launch(parent):
 
     # The application is installed; first-time setup is a separate visible
     # interaction, not a failed install or a finished gameplay launch.
+    import queue
+    import threading
     import tkinter as tk
+    import webbrowser
     from tkinter import ttk
     from update_ready import signal_ready
+
+    reference_url=("https://github.com/40Cakes/pokebot-gen3/tree/"
+                   "d8c6a71378c2592e6e0dbf97790a99f913cc546d")
+    _,required_files=required()
+    count=len(required_files)
     window=tk.Toplevel(parent)
     window.title("PugN Encounter Tools - First-time setup")
-    window.resizable(False,False)
-    frame=ttk.Frame(window,padding=20)
+    window.resizable(True,True)
+    frame=ttk.Frame(window,padding=16)
     frame.pack(fill="both",expand=True)
     ttk.Label(frame,text="Installation complete",font=("Segoe UI",16,"bold")).pack(anchor="w")
-    ttk.Label(frame,text="Prepare game support files (step 2 of 3)",font=("Segoe UI",11,"bold")).pack(anchor="w",pady=(8,4))
-    ttk.Label(frame,wraplength=480,justify="left",text=(
-        "The emulator and application are installed. Automation requires 48 verified game-support files. "
-        "A ROM alone cannot yet generate these files. Original compatible source archives can be verified and adapted locally. You do not need an older installation if you already "
-        "have a matching authorized support folder or ZIP archive. No files are downloaded or uploaded."
-    )).pack(anchor="w",pady=(0,12))
-    status=tk.StringVar(value="Choose a source, or close setup and reopen it later from the shortcut.")
-    ttk.Label(frame,textvariable=status,wraplength=480,justify="left").pack(anchor="w",pady=(0,8))
+    ttk.Label(frame,text="Prepare game support files",font=("Segoe UI",11,"bold")).pack(anchor="w",pady=(8,4))
+    description=ttk.Label(frame,wraplength=440,justify="left",text=(
+        f"Before playing, prepare {count} verified support files. Select an authorized compatible "
+        "source ZIP or folder; a previous installation is not required. A ROM alone is not enough. "
+        "The importer works locally and does not download or upload files."
+    ))
+    description.pack(fill="x",pady=(0,8))
+    status=tk.StringVar(value="Choose your support files to continue.")
+    status_label=ttk.Label(frame,textvariable=status,wraplength=440,justify="left")
+    status_label.pack(fill="x",pady=(0,4))
+    progress=ttk.Progressbar(frame,mode="indeterminate")
+    progress.pack(fill="x",pady=(0,8))
     result=False
+    busy=False
+    events=queue.Queue()
+    buttons=[]
+
+    def set_busy(value):
+        nonlocal busy
+        busy=value
+        for button in buttons:
+            button.configure(state="disabled" if value else "normal")
+        if value:
+            progress.configure(mode="indeterminate")
+            progress.start(12)
+        else:
+            progress.stop()
+            progress.configure(mode="determinate",maximum=1,value=0)
+
+    def close():
+        if not busy:
+            window.destroy()
+
+    def poll_import():
+        nonlocal result
+        try:
+            ok,detail=events.get_nowait()
+        except queue.Empty:
+            window.after(100,poll_import)
+            return
+        if ok:
+            progress.stop()
+            progress.configure(mode="determinate",maximum=1,value=1)
+            status.set(f"All {count} support files verified successfully.")
+            window.update_idletasks()
+            messagebox.showinfo("Game support files ready",
+                f"All {count} required files were verified and prepared locally. "
+                "Your existing saves were not changed. Continue to profile selection.",parent=window)
+            result=True
+            window.destroy()
+        else:
+            set_busy(False)
+            status.set("Import did not complete. Choose a matching authorized source and try again.")
+            messagebox.showerror("Support files not compatible",detail,parent=window)
 
     def import_source(archive=False):
-        nonlocal result
+        if busy:
+            return
         if archive:
             source=filedialog.askopenfilename(parent=window,title="Choose authorized support archive",
                 filetypes=[("ZIP archive","*.zip")])
@@ -313,32 +367,54 @@ def require_for_launch(parent):
                 initialdir=str(ROOT.parent))
         if not source:
             return
-        try:
-            status.set("Verifying support files...")
-            window.update_idletasks()
-            if archive:
-                install_archive(source)
-            else:
-                install_local(selected_data_folder(source))
-            result=True
-            window.destroy()
-        except (OSError,ValueError,RuntimeError,zipfile.BadZipFile,NotImplementedError) as exc:
-            status.set("Files were not imported. Your saves and existing files are unchanged.")
-            messagebox.showerror("Support files not compatible",str(exc),parent=window)
+        status.set(f"Preparing and verifying {count} support files...")
+        set_busy(True)
+
+        def worker():
+            try:
+                if archive:
+                    install_archive(source)
+                else:
+                    install_local(selected_data_folder(source))
+                events.put((True,""))
+            except Exception as exc:
+                events.put((False,str(exc)))
+
+        threading.Thread(target=worker,daemon=True).start()
+        window.after(100,poll_import)
 
     def source_info():
-        messagebox.showinfo("Compatible support source",
-            "The reference revision is 40Cakes/pokebot-gen3, commit d8c6a71378c2592e6e0dbf97790a99f913cc546d. "
-            "If you have permission to use its support files, select a local ZIP or its modules/data folder. "
-            "Setup checks all 48 files and removes localized descriptions from three tables when necessary. "
-            "The reference identifies compatibility, not a grant of rights. Nothing is fetched automatically.",
-            parent=window)
-    ttk.Button(frame,text="Compatibility source information",command=source_info).pack(fill="x",pady=3)
-    ttk.Button(frame,text="Import support folder",command=import_source).pack(fill="x",pady=3)
-    ttk.Button(frame,text="Import support ZIP",command=lambda:import_source(True)).pack(fill="x",pady=3)
-    ttk.Button(frame,text="Close setup for now",command=window.destroy).pack(fill="x",pady=(12,0))
-    window.protocol("WM_DELETE_WINDOW",window.destroy)
+        if messagebox.askyesno("Compatibility source",
+            "The reference is a pinned revision of 40Cakes/pokebot-gen3. "
+            "Only use support files you have permission to use. The reference identifies "
+            "compatibility, not a grant of rights. Open the reference page in your browser? "
+            "No files are downloaded by this application.",parent=window):
+            try:
+                if not webbrowser.open(reference_url):
+                    raise RuntimeError("No browser was available.")
+            except Exception:
+                messagebox.showinfo("Reference page",reference_url,parent=window)
+
+    for label,command in (
+        ("View compatibility source",source_info),
+        ("Import support folder",import_source),
+        ("Import support ZIP",lambda:import_source(True)),
+        ("Close setup for now",close),
+    ):
+        button=ttk.Button(frame,text=label,command=command)
+        button.pack(fill="x",pady=3)
+        buttons.append(button)
+
+    def fit_text(event):
+        width=max(180,event.width-32)
+        description.configure(wraplength=width)
+        status_label.configure(wraplength=width)
+
+    frame.bind("<Configure>",fit_text)
+    window.protocol("WM_DELETE_WINDOW",close)
     window.update_idletasks()
+    window.minsize(min(440,window.winfo_screenwidth()-40),min(window.winfo_reqheight(),window.winfo_screenheight()-100))
+    window.geometry(f"{min(540,window.winfo_screenwidth()-40)}x{min(window.winfo_reqheight()+28,window.winfo_screenheight()-100)}")
     window.deiconify()
     window.lift()
     window.after_idle(signal_ready)
