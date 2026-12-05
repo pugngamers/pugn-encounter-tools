@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from modules.runtime import get_base_path
+from modules.unbound_identity import match_unbound
 
 ROMS_DIRECTORY = get_base_path() / "roms"
 
@@ -227,8 +228,13 @@ def _load_gba_rom(file: Path, handle: BinaryIO) -> ROM:
                     CUSTOM_GBA_ROM_HASHES.add(line.strip().lower())
 
     handle.seek(0x0)
-    sha1 = hashlib.sha1()
-    sha1.update(handle.read())
+    raw = handle.read()
+    sha1 = hashlib.sha1(raw)
+    if match_unbound(raw):
+        raise InvalidROMError(
+            "Pokémon Unbound 2.1.1.1 identified. Its separate compatibility adapter is in development; "
+            "vanilla FireRed automation is blocked to protect saves."
+        )
     is_unsupported = False
     if sha1.hexdigest() not in GBA_ROMS:
         if CUSTOM_GBA_ROM_HASHES is not None and (
