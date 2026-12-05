@@ -74,6 +74,55 @@ def verify(folder, manifest=MANIFEST):
     return Path(folder)
 
 
+
+# Only these tables had localized descriptions removed in the published build.
+# Transformations are accepted solely when the final bytes match the publisher's
+# exact manifest; the installed cache continues to use strict byte verification.
+NORMALIZABLE_TABLES={"abilities.json":78,"items.json":377,"moves.json":355}
+
+def _matches(raw,entry):
+    return len(raw)==entry["size"] and hashlib.sha256(raw).hexdigest()==entry["sha256"]
+
+def normalize_import(name,raw,entry):
+    if len(raw)>MAX_FILE:
+        raise ValueError("Support file exceeds size limit: "+name)
+    if _matches(raw,entry):
+        return raw
+    lf=raw.replace(b"\r\n",b"\n")
+    candidates=[lf,lf.replace(b"\n",b"\r\n")]
+    if name in NORMALIZABLE_TABLES:
+        try:
+            rows=json.loads(raw)
+            if (not isinstance(rows,list) or len(rows)!=NORMALIZABLE_TABLES[name]
+                or any(not isinstance(row,dict) or not isinstance(row.get("localised_descriptions"),dict)
+                    or set(row["localised_descriptions"])!=set("DEFIJS")
+                    or any(not isinstance(value,str) for value in row["localised_descriptions"].values()) for row in rows)):
+                raise ValueError("Incompatible table schema: "+name)
+            for row in rows:
+                row["localised_descriptions"]={k:"" for k in row["localised_descriptions"]}
+            clean=(json.dumps(rows,indent=4,ensure_ascii=True,allow_nan=False)+"\n").encode("ascii")
+            candidates.extend((clean,clean.replace(b"\n",b"\r\n")))
+        except (ValueError,TypeError,UnicodeError,RecursionError) as exc:
+            raise ValueError("Incompatible support table: "+name) from exc
+    for candidate in candidates:
+        if _matches(candidate,entry):
+            return candidate
+    raise ValueError("Incompatible support file checksum: "+name)
+
+def imported_file(folder,name,entry):
+    folder=Path(folder).resolve()
+    path=folder.joinpath(*PurePosixPath(name).parts)
+    if path.resolve()!=path or not path.is_file() or path.stat().st_size>MAX_FILE:
+        raise ValueError("Missing, oversized or unsafe support path: "+name)
+    with path.open("rb") as f:
+        return normalize_import(name,f.read(MAX_FILE+1),entry)
+
+def verify_import_source(folder,manifest=MANIFEST):
+    _,files=required(manifest)
+    for name,entry in files.items():
+        imported_file(folder,name,entry)
+    return Path(folder)
+
 def install_local(source, manifest=MANIFEST):
     destination=local_root(manifest)
     if destination.exists():
@@ -87,7 +136,7 @@ def install_local(source, manifest=MANIFEST):
     stage=Path(tempfile.mkdtemp(prefix=".compat-",dir=destination.parent))
     try:
         for name,entry in files.items():
-            raw=checked_file(source,name,entry)
+            raw=imported_file(source,name,entry)
             out=stage.joinpath(*PurePosixPath(name).parts)
             out.parent.mkdir(parents=True,exist_ok=True)
             with out.open("xb") as f:
@@ -148,18 +197,18 @@ def install_archive(source, manifest=MANIFEST):
         if len(candidates)!=1:
             raise ValueError("Archive must contain exactly one complete matching support folder.")
         prefix=candidates[0]
+        if sum(index[(prefix+n).casefold()].file_size for n in files)>MAX_TOTAL:
+            raise ValueError("Support archive data exceeds total size limit.")
         with tempfile.TemporaryDirectory(prefix="pugn-support-") as stage:
             stage=Path(stage)
             for name,entry in files.items():
                 info=index[(prefix+name).casefold()]
-                if info.filename!=prefix+name or info.file_size!=entry["size"] or info.flag_bits&1:
+                if info.filename!=prefix+name or info.file_size>MAX_FILE or info.flag_bits&1:
                     raise ValueError("Incompatible archive file: "+name)
                 if (info.external_attr>>16)&0o170000 == 0o120000:
                     raise ValueError("Archive symlinks are not accepted.")
                 with z.open(info) as inp:
-                    data=inp.read(entry["size"]+1)
-                if len(data)!=entry["size"] or hashlib.sha256(data).hexdigest()!=entry["sha256"]:
-                    raise ValueError("Incompatible archive checksum: "+name)
+                    data=normalize_import(name,inp.read(MAX_FILE+1),entry)
                 out=stage.joinpath(*PurePosixPath(name).parts)
                 out.parent.mkdir(parents=True,exist_ok=True)
                 out.write_bytes(data)
@@ -192,10 +241,10 @@ def selected_data_folder(folder, manifest=MANIFEST):
     folder=Path(folder).resolve()
     for candidate in (folder,folder/"modules"/"data",folder/"data"):
         try:
-            return verify(candidate,manifest)
+            return verify_import_source(candidate,manifest)
         except (OSError, ValueError):
             continue
-    raise ValueError("No matching game support files were found in that folder. Choose the previous PokéBot Turbo installation or its modules/data folder.")
+    raise ValueError("No matching game support files were found in that folder. Choose a compatible authorized data folder or source checkout.")
 
 
 def require_for_launch(parent):
@@ -247,7 +296,7 @@ def require_for_launch(parent):
     ttk.Label(frame,text="Prepare game support files (step 2 of 3)",font=("Segoe UI",11,"bold")).pack(anchor="w",pady=(8,4))
     ttk.Label(frame,wraplength=480,justify="left",text=(
         "The emulator and application are installed. Automation requires 48 verified game-support files. "
-        "A ROM alone cannot yet generate these files. You do not need an older installation if you already "
+        "A ROM alone cannot yet generate these files. Original compatible source archives can be verified and adapted locally. You do not need an older installation if you already "
         "have a matching authorized support folder or ZIP archive. No files are downloaded or uploaded."
     )).pack(anchor="w",pady=(0,12))
     status=tk.StringVar(value="Choose a source, or close setup and reopen it later from the shortcut.")
@@ -277,6 +326,14 @@ def require_for_launch(parent):
             status.set("Files were not imported. Your saves and existing files are unchanged.")
             messagebox.showerror("Support files not compatible",str(exc),parent=window)
 
+    def source_info():
+        messagebox.showinfo("Compatible support source",
+            "The reference revision is 40Cakes/pokebot-gen3, commit d8c6a71378c2592e6e0dbf97790a99f913cc546d. "
+            "If you have permission to use its support files, select a local ZIP or its modules/data folder. "
+            "Setup checks all 48 files and removes localized descriptions from three tables when necessary. "
+            "The reference identifies compatibility, not a grant of rights. Nothing is fetched automatically.",
+            parent=window)
+    ttk.Button(frame,text="Compatibility source information",command=source_info).pack(fill="x",pady=3)
     ttk.Button(frame,text="Import support folder",command=import_source).pack(fill="x",pady=3)
     ttk.Button(frame,text="Import support ZIP",command=lambda:import_source(True)).pack(fill="x",pady=3)
     ttk.Button(frame,text="Close setup for now",command=window.destroy).pack(fill="x",pady=(12,0))

@@ -8,3 +8,5 @@
 - Publish only a tested signed build once remaining rights and dependencies are addressed.
 
 This patch improves authorized input and setup UI only. It deliberately does not claim ROM-only onboarding is solved.
+
+Reference-source import candidate: the 48 original Git blobs match the original baseline at upstream revision d8c6a71378c2592e6e0dbf97790a99f913cc546d. Forty-five remained unchanged, and three had their localized descriptions cleared. Exact-byte normalization and local ZIP/folder import are now being tested. Still verify actual clean-PC import against the publisher manifest and resolve authorization; no ROM-only generation claim.

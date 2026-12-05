@@ -147,3 +147,39 @@ class CompatibilityTests(unittest.TestCase):
         archive=self.make_zip([("a/"+self.name,self.raw),("b/"+self.name,self.raw)])
         with self.assertRaises(ValueError):
             c.install_archive(archive,self.manifest)
+
+    def test_import_converts_line_endings_only_to_exact_bytes(self):
+        expected=b"one\r\ntwo\r\n"
+        entry={"size":len(expected),"sha256":hashlib.sha256(expected).hexdigest()}
+        self.assertEqual(c.normalize_import("example.sym",b"one\ntwo\n",entry),expected)
+        with self.assertRaises(ValueError):
+            c.normalize_import("example.sym",b"wrong\ntwo\n",entry)
+
+    def test_original_description_table_normalized_to_exact_bytes(self):
+        name="abilities.json"
+        rows=[{"name":"Synthetic fixture "+str(i),"localised_descriptions":{k:"test" for k in "DEFIJS"}} for i in range(78)]
+        original=(json.dumps(rows,indent=4)+"\n").encode()
+        for row in rows:
+            row["localised_descriptions"]={k:"" for k in "DEFIJS"}
+        expected=(json.dumps(rows,indent=4)+"\n").replace("\n","\r\n").encode()
+        entry={"size":len(expected),"sha256":hashlib.sha256(expected).hexdigest()}
+        self.write({name:entry})
+        source=self.source/name
+        source.write_bytes(original)
+        self.assertEqual(c.selected_data_folder(self.source,self.manifest),self.source.resolve())
+        dest=c.install_local(self.source,self.manifest)
+        self.assertEqual((dest/name).read_bytes(),expected)
+        self.assertEqual(source.read_bytes(),original)
+        archive=self.make_zip([("source/modules/data/"+name,original)])
+        self.assertEqual(c.install_archive(archive,self.manifest),dest)
+        with self.assertRaises(ValueError):
+            c.normalize_import(name,original.replace(b"Synthetic",b"Changed"),entry)
+
+    def test_installed_cache_does_not_accept_normalized_mismatch(self):
+        expected=b"one\r\ntwo\r\n"
+        self.write({self.name:{"size":len(expected),"sha256":hashlib.sha256(expected).hexdigest()}})
+        self.data.write_bytes(b"one\ntwo\n")
+        dest=c.install_local(self.source,self.manifest)
+        (dest/self.name).write_bytes(b"one\ntwo\n")
+        with self.assertRaises(ValueError):
+            c.verify(dest,self.manifest)

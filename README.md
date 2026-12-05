@@ -8,4 +8,8 @@ The candidate build only produces a private metadata-free installer, with no rel
 
 ## First-time installation limitation
 
-Version 2.5.8 requires separately authorized matching support files, even on a clean PC. A ROM alone cannot produce them yet. The 2.5.9 development branch adds verified local ZIP/folder import and clearer setup status, but does not yet provide a lawful ROM-only data generator. Do not use unofficial downloads or bypass the integrity checks. Full clean-PC automation onboarding remains a release gate.
+Version 2.5.8 requires separately authorized matching support files, even on a clean PC. A ROM alone cannot produce them yet. The 2.5.9 development branch adds verified local ZIP/folder import, original-source table normalization and clearer setup status, but does not yet provide a ROM-only data generator. Do not use unofficial downloads or bypass the integrity checks. Full clean-PC automation onboarding remains a release gate.
+
+### Compatibility source for the 2.5.9 candidate
+
+The 48 original support files match the original private baseline at upstream revision [40Cakes/pokebot-gen3 `d8c6a71378c2592e6e0dbf97790a99f913cc546d`](https://github.com/40Cakes/pokebot-gen3/tree/d8c6a71378c2592e6e0dbf97790a99f913cc546d/modules/data). If you are authorized to use those files, select a local source ZIP or the `modules/data` folder. The importer can normalize LF/CRLF and remove descriptions from the three affected tables; all final bytes must match the existing manifest. It does not download or distribute those files. This reference establishes technical provenance only, not permission for use or redistribution. Do not import files you are not authorized to use.
