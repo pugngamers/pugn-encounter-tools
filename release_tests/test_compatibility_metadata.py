@@ -198,3 +198,62 @@ class CompatibilityTests(unittest.TestCase):
             c.normalize_import(name,original.replace(b"null",b"123"),entry)
         with self.assertRaises(ValueError):
             c.normalize_import(name,original.replace(b"Synthetic",b"Changed"),entry)
+
+
+    def mock_download(self, archive, *, url=None, declared_size=None):
+        import io
+        raw=archive.read_bytes()
+        response=io.BytesIO(raw)
+        response.geturl=lambda: url or c.REFERENCE_ARCHIVE_URL
+        response.status=200
+        response.headers={"Content-Length":str(len(raw) if declared_size is None else declared_size)}
+        opener=unittest.mock.Mock()
+        opener.open.return_value=response
+        return opener
+
+    def test_download_pinned_archive_and_reuse_verified_cache(self):
+        archive=self.make_zip([("source/modules/data/"+self.name,self.raw),
+                              ("source/untrusted.py",b"raise Exception()")])
+        opener=self.mock_download(archive)
+        updates=[]
+        with patch("urllib.request.build_opener",return_value=opener) as build:
+            dest=c.download_reference_archive(self.manifest,updates.append)
+            self.assertEqual(c.verify(dest,self.manifest),dest)
+            self.assertFalse((dest/"untrusted.py").exists())
+            self.assertEqual(opener.open.call_args.args[0].full_url,c.REFERENCE_ARCHIVE_URL)
+            self.assertEqual(opener.open.call_args.kwargs["timeout"],20)
+            self.assertEqual(len(updates),2)
+            self.assertEqual(c.download_reference_archive(self.manifest),dest)
+            self.assertEqual(build.call_count,1)
+
+    def test_download_rejects_unexpected_endpoint(self):
+        archive=self.make_zip([(self.name,self.raw)])
+        with patch("urllib.request.build_opener",return_value=self.mock_download(archive,url="https://example.com/zip")):
+            with self.assertRaises(ValueError):
+                c.download_reference_archive(self.manifest)
+        self.assertFalse(c.local_root(self.manifest).exists())
+
+    def test_download_rejects_incomplete_or_oversized_archive(self):
+        archive=self.make_zip([(self.name,self.raw)])
+        for size in (archive.stat().st_size+1,c.MAX_ARCHIVE+1):
+            with patch("urllib.request.build_opener",return_value=self.mock_download(archive,declared_size=size)):
+                with self.assertRaises(ValueError):
+                    c.download_reference_archive(self.manifest)
+        self.assertFalse(c.local_root(self.manifest).exists())
+
+    def test_download_rejects_wrong_support_bytes(self):
+        archive=self.make_zip([(self.name,b"X"*len(self.raw))])
+        with patch("urllib.request.build_opener",return_value=self.mock_download(archive)):
+            with self.assertRaises(ValueError):
+                c.download_reference_archive(self.manifest)
+        self.assertFalse(c.local_root(self.manifest).exists())
+
+    def test_download_network_error_does_not_change_cache(self):
+        dest=c.install_local(self.source,self.manifest)
+        (dest/self.name).write_bytes(b"broken")
+        opener=unittest.mock.Mock()
+        opener.open.side_effect=OSError("offline")
+        with patch("urllib.request.build_opener",return_value=opener):
+            with self.assertRaises(OSError):
+                c.download_reference_archive(self.manifest)
+        self.assertEqual((dest/self.name).read_bytes(),b"broken")

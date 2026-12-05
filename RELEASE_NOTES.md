@@ -6,3 +6,5 @@
 - Preserve existing save and profile data. No changes to gameplay automation.
 - No bundled support data. A ROM alone remains insufficient. Compatibility reference is not a grant of rights.
 - Unsigned test candidate until final Windows verification, distribution review and offline signing.
+
+- Test candidate adds built-in, user-confirmed online support preparation; no manual ZIP handling in the normal online flow. Exact file verification, temporary-download cleanup and offline import remain. Source authorization and clean-PC online testing remain release gates.
