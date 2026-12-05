@@ -7,15 +7,16 @@ import unittest
 
 SOURCE=Path(__file__).resolve().parents[1]/"app"/"unbound_session.py"
 
-def make_timer(*, fail_save=False, paused_start=False):
+def make_timer(*, fail_save=False, paused_start=False, speed_value='1x'):
     tree=ast.parse(SOURCE.read_text(encoding="utf-8"))
     node=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="tick")
     # Preserve the real callback body and its nonlocal declarations.
     setup="""
-def harness(clock, root, emulator, pacer, calls, fail_save, paused_start):
+def harness(clock, root, emulator, pacer, calls, fail_save, paused_start, speed_value):
     paused=paused_start
     fps_started=0
     fps_frames=0
+    last_hunt_update=0
     last=None
     last_saved_frame=-1
     closed=False
@@ -23,7 +24,7 @@ def harness(clock, root, emulator, pacer, calls, fail_save, paused_start):
     frame_number=1
     checkpoint_due=60
     resume_enabled=True
-    speed=SimpleNamespace(get=lambda:"1x")
+    speed=SimpleNamespace(get=lambda:speed_value)
     auto=SimpleNamespace(active=False)
     fps_text=SimpleNamespace(set=lambda x:None)
     save_status=SimpleNamespace(set=lambda x:calls.append(x))
@@ -42,10 +43,13 @@ def harness(clock, root, emulator, pacer, calls, fail_save, paused_start):
     ns={"SimpleNamespace":SimpleNamespace}
     exec(compile(code,"actual_tick_harness","exec"),ns)
     clock=[1.0];calls=[]
-    root=SimpleNamespace(after=lambda *a:calls.append("scheduled"),destroy=lambda:calls.append("destroyed"))
-    emulator=SimpleNamespace(run_single_frame=lambda **kw:calls.append("frame"))
+    root=SimpleNamespace(after=lambda *a:calls.append("scheduled"),after_idle=lambda callback:callback(),destroy=lambda:calls.append("destroyed"))
+    def fast_frame():
+        calls.append("fast frame")
+        clock[0]+=.004
+    emulator=SimpleNamespace(run_single_frame=lambda **kw:calls.append("frame"),run_unbound_fast_frame=fast_frame)
     pacer=SimpleNamespace(due=lambda _:1,advance=lambda *a:None,delay_ms=lambda _:1)
-    tick,saved=ns["harness"](clock,root,emulator,pacer,calls,fail_save,paused_start)
+    tick,saved=ns["harness"](clock,root,emulator,pacer,calls,fail_save,paused_start,speed_value)
     return tick,saved,clock,calls
 
 class GuiTimerTests(unittest.TestCase):
@@ -74,3 +78,17 @@ class GuiTimerTests(unittest.TestCase):
         tick()
         self.assertEqual(calls,["save","scheduled"])
         self.assertEqual(saved(),1)
+
+    def test_fast_batch_is_time_bounded_and_yields(self):
+        for speed in ("Fast","Turbo"):
+            tick,saved,clock,calls=make_timer(speed_value=speed)
+            tick()
+            self.assertGreaterEqual(calls.count("fast frame"),4)
+            self.assertLessEqual(calls.count("fast frame"),6)
+            self.assertEqual(calls[-1],"scheduled")
+            self.assertNotIn("destroyed",calls)
+
+    def test_paused_turbo_does_not_advance(self):
+        tick,saved,clock,calls=make_timer(speed_value="Turbo",paused_start=True)
+        tick()
+        self.assertEqual(calls,["save","scheduled"])

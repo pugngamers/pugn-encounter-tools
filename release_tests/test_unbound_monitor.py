@@ -107,3 +107,42 @@ class ActiveTests(unittest.TestCase):
             raw=fixture()
             struct.pack_into("<II",raw,0,value,0)
             self.assertEqual(u.parse_mon(raw,Names()).possible_shiny,expected)
+
+class SnapshotCacheTests(unittest.TestCase):
+    def test_cache_reads_fresh_party_and_detects_hp_change(self):
+        raw=fixture()
+        calls=[]
+        def read(addr,size):
+            calls.append((addr,size))
+            if addr==u.PLAYER_COUNT:return b"\x01"
+            if addr==u.PLAYER_PARTY:return raw
+            if addr==u.MAIN_BATTLE_BYTE:return b"\x00"
+            raise AssertionError(addr)
+        reader=u.SnapshotReader(read,Names())
+        first=reader.snapshot()["party"][0]
+        self.assertIs(first,reader.snapshot()["party"][0])
+        struct.pack_into("<H",raw,86,7)
+        self.assertEqual(reader.snapshot()["party"][0].hp,7)
+        self.assertEqual(calls.count((u.PLAYER_PARTY,100)),3)
+        self.assertEqual(reader._parse.cache_info().hits,1)
+
+    def test_cache_does_not_reuse_stale_battle_verification(self):
+        raw=fixture()
+        battle=battle_fixture()
+        def read(addr,size):
+            if addr==u.PLAYER_COUNT:return b"\x01"
+            if addr==u.PLAYER_PARTY:return raw
+            if addr==u.MAIN_BATTLE_BYTE:return b"\x02"
+            if addr==u.BATTLER_COUNT:return b"\x02"
+            if addr==u.BATTLE_FLAGS:return (4).to_bytes(4,"little")
+            if addr==u.ENEMY_PARTY:return bytes(raw)+bytes(500)
+            if addr==u.BATTLER_INDEXES:return bytes(8)
+            if addr==u.BATTLER_POSITIONS:return bytes([0,1,255,255])
+            if addr==u.BATTLE_MONS+88:return battle
+            return bytes(size)
+        reader=u.SnapshotReader(read,Names())
+        self.assertEqual(len(reader.snapshot()["active_opponents"]),1)
+        battle[72]^=1
+        self.assertEqual(reader.snapshot()["active_opponents"],[])
+        raw[0]^=1
+        self.assertEqual(len(reader.snapshot()["active_opponents"]),1)

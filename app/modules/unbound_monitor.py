@@ -7,6 +7,7 @@ bit were checked against a real starter and tutorial double battle. IV/EV and
 shiny semantics remain provisional. Never writes memory.
 """
 from dataclasses import dataclass
+from functools import lru_cache
 import struct
 from pathlib import Path
 from modules.unbound_identity import verify_unbound
@@ -142,12 +143,25 @@ def active_opponents(read, candidates, battlers):
         active.append(mon)
     return active
 
-def snapshot(read,names):
+class SnapshotReader:
+    """Per-session immutable record cache. All RAM reads and active battle
+    cross-checks still occur on every call; only decoding identical bytes is
+    skipped. A changed HP, PID, IV, or other byte is a new cache key."""
+    def __init__(self,read,names):
+        self.read=read
+        self.names=names
+        self._parse=lru_cache(maxsize=64)(lambda raw:parse_mon(raw,names))
+    def snapshot(self):
+        return snapshot(self.read,self.names,parse=self._parse)
+
+def snapshot(read,names,*,parse=None):
+    if parse is None:
+        parse=lambda raw:parse_mon(raw,names)
     count=read(PLAYER_COUNT,1)[0]
     players=[]
     if 0<=count<=6:
         block=read(PLAYER_PARTY,count*MON_SIZE) if count else b""
-        players=[parse_mon(block[i*MON_SIZE:(i+1)*MON_SIZE],names) for i in range(count)]
+        players=[parse(bytes(block[i*MON_SIZE:(i+1)*MON_SIZE])) for i in range(count)]
     # Flags, count and enemy RAM persist after the end of a real battle.
     # gMain.inBattle was observed set (0x02) in the tutorial double battle
     # and clear (0x00) once the game returned to the overworld.
@@ -159,7 +173,7 @@ def snapshot(read,names):
     candidates=[]
     if ready:
         foes=read(ENEMY_PARTY,6*MON_SIZE)
-        candidates=[parse_mon(foes[i*MON_SIZE:(i+1)*MON_SIZE],names) for i in range(6)]
+        candidates=[parse(bytes(foes[i*MON_SIZE:(i+1)*MON_SIZE])) for i in range(6)]
     active=active_opponents(read,candidates,battlers) if ready else []
     return {"party":players,"enemy_buffer":candidates,"active_opponents":active,"in_battle":in_battle,
             "battle_ready":ready,"battle_flags":flags,"battler_count":battlers,"battle_outcome":outcome,

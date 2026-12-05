@@ -616,6 +616,31 @@ class LibmgbaEmulator:
         self._pressed_inputs = 0
         self._gba_audio.clear()
 
+    def set_unbound_frameskip(self, skip: int) -> bool:
+        """Native GBA render skipping, not skipped emulation frames.
+        Optional; leave the standard renderer intact on incompatible builds."""
+        if skip not in (0,7):
+            raise ValueError("Unsupported Unbound render skip")
+        video=self._core._native.video
+        try:
+            if video.frameskip!=skip:
+                video.frameskip=skip
+                video.frameskipCounter=0
+            return True
+        except (AttributeError,TypeError,ValueError):
+            return False
+
+    def run_unbound_fast_frame(self) -> None:
+        """Unthrottled local frame path. The caller owns timing and FPS stats.
+        Preserve per-frame inputs, native save callbacks and encounter callback;
+        do not allocate audio buffers, update legacy performance history or sleep."""
+        self.set_inputs(self._pressed_inputs | self._held_inputs)
+        self._core.run_frame()
+        self._prev_pressed_inputs=self._pressed_inputs
+        self._pressed_inputs=0
+        self._gba_audio.clear()
+        self._on_frame_callback()
+
     def run_single_frame(self, *, external_pacing: bool = False) -> None:
         """
         Runs the emulation for a single frame, and then waits if necessary to hit the target FPS rate.
