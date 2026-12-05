@@ -23,7 +23,9 @@ class ProfileArchiveTests(unittest.TestCase):
     def test_archives_all_data_and_frees_profile_name(self):
         target=archive_profile(self.root,self.profile)
         self.assertFalse(self.profile.exists())
-        self.assertEqual(target.parent,self.root/"_deleted")
+        # Windows may spell a temp path with an 8.3 alias (RUNNER~1).
+        # Compare the actual directory identity rather than its spelling.
+        self.assertTrue(target.parent.samefile(self.root/"_deleted"))
         self.assertEqual((target/"current_save.sav").read_bytes(),b"save")
         self.assertEqual((target/"unbound_resume.state").read_bytes(),b"checkpoint")
         self.assertEqual((target/"stats"/"counter").read_text(),"12")
