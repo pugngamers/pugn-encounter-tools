@@ -10,6 +10,7 @@ import os
 from pathlib import Path, PurePosixPath
 import shutil
 import tempfile
+import zipfile
 
 ROOT=Path(__file__).resolve().parent
 MANIFEST=ROOT/"compatibility_requirements.json"
@@ -111,6 +112,60 @@ def install_local(source, manifest=MANIFEST):
             shutil.rmtree(stage)
 
 
+
+def install_archive(source, manifest=MANIFEST):
+    """Read only the manifest's expected files from an authorized local ZIP.
+    No extraction of arbitrary archive paths, executable code or ROMs.
+    """
+    source=Path(source)
+    if source.stat().st_size>256*1024*1024:
+        raise ValueError("Support archive exceeds size limit.")
+    _,files=required(manifest)
+    with zipfile.ZipFile(source) as z:
+        entries=z.infolist()
+        if len(entries)>20000:
+            raise ValueError("Support archive contains too many entries.")
+        index={}
+        for info in entries:
+            if info.is_dir():
+                continue
+            name=info.filename
+            p=PurePosixPath(name)
+            if p.is_absolute() or p.as_posix()!=name or any(x in (".","..") for x in p.parts) or "\\" in name or ":" in name:
+                raise ValueError("Unsafe archive path.")
+            folded=name.casefold()
+            if folded in index:
+                raise ValueError("Duplicate archive path.")
+            index[folded]=info
+        first=next(iter(files))
+        candidates=[]
+        for info in index.values():
+            name=info.filename
+            if name==first or name.endswith("/"+first):
+                prefix=name[:-len(first)]
+                if all((prefix+n).casefold() in index for n in files):
+                    candidates.append(prefix)
+        if len(candidates)!=1:
+            raise ValueError("Archive must contain exactly one complete matching support folder.")
+        prefix=candidates[0]
+        with tempfile.TemporaryDirectory(prefix="pugn-support-") as stage:
+            stage=Path(stage)
+            for name,entry in files.items():
+                info=index[(prefix+name).casefold()]
+                if info.filename!=prefix+name or info.file_size!=entry["size"] or info.flag_bits&1:
+                    raise ValueError("Incompatible archive file: "+name)
+                if (info.external_attr>>16)&0o170000 == 0o120000:
+                    raise ValueError("Archive symlinks are not accepted.")
+                with z.open(info) as inp:
+                    data=inp.read(entry["size"]+1)
+                if len(data)!=entry["size"] or hashlib.sha256(data).hexdigest()!=entry["sha256"]:
+                    raise ValueError("Incompatible archive checksum: "+name)
+                out=stage.joinpath(*PurePosixPath(name).parts)
+                out.parent.mkdir(parents=True,exist_ok=True)
+                out.write_bytes(data)
+            return install_local(stage,manifest)
+
+
 def find_previous_data(root=ROOT, manifest=MANIFEST):
     """Search only this installation and its Setup-created sibling backups."""
     # Windows may provide an 8.3 short name (e.g. RUNNER~1). Canonicalize
@@ -178,27 +233,60 @@ def require_for_launch(parent):
             except (OSError, ValueError) as exc:
                 messagebox.showerror("Could not import game support files",str(exc),parent=parent)
 
-    if not messagebox.askokcancel("Game support files required",
-        "Before playing, the app needs game support files that identify Pokémon, items, moves and game locations.\n\n"
-        "If you have an older PokéBot Turbo installation, choose that folder or its modules/data folder. "
-        "A ROM or saved game by itself is not enough.\n\n"
-        "Only select compatible files you have permission to use. Nothing is downloaded or uploaded. "
-        "If you do not have these files, cancel setup.",
-        parent=parent):
-        return False
-    while True:
-        folder=filedialog.askdirectory(parent=parent,title="Choose previous installation or game support files",
-            initialdir=str(ROOT.parent))
-        if not folder:
-            return False
+    # The application is installed; first-time setup is a separate visible
+    # interaction, not a failed install or a finished gameplay launch.
+    import tkinter as tk
+    from tkinter import ttk
+    from update_ready import signal_ready
+    window=tk.Toplevel(parent)
+    window.title("PugN Encounter Tools - First-time setup")
+    window.resizable(False,False)
+    frame=ttk.Frame(window,padding=20)
+    frame.pack(fill="both",expand=True)
+    ttk.Label(frame,text="Installation complete",font=("Segoe UI",16,"bold")).pack(anchor="w")
+    ttk.Label(frame,text="Prepare game support files (step 2 of 3)",font=("Segoe UI",11,"bold")).pack(anchor="w",pady=(8,4))
+    ttk.Label(frame,wraplength=480,justify="left",text=(
+        "The emulator and application are installed. Automation requires 48 verified game-support files. "
+        "A ROM alone cannot yet generate these files. You do not need an older installation if you already "
+        "have a matching authorized support folder or ZIP archive. No files are downloaded or uploaded."
+    )).pack(anchor="w",pady=(0,12))
+    status=tk.StringVar(value="Choose a source, or close setup and reopen it later from the shortcut.")
+    ttk.Label(frame,textvariable=status,wraplength=480,justify="left").pack(anchor="w",pady=(0,8))
+    result=False
+
+    def import_source(archive=False):
+        nonlocal result
+        if archive:
+            source=filedialog.askopenfilename(parent=window,title="Choose authorized support archive",
+                filetypes=[("ZIP archive","*.zip")])
+        else:
+            source=filedialog.askdirectory(parent=window,title="Choose game support folder or previous installation",
+                initialdir=str(ROOT.parent))
+        if not source:
+            return
         try:
-            install_local(selected_data_folder(folder))
-            messagebox.showinfo("Game support files ready",
-                "The required files were verified and imported. Your game saves were not changed.",parent=parent)
-            return True
-        except (OSError, ValueError) as exc:
-            if not messagebox.askretrycancel("Folder not compatible",str(exc)+"\n\nChoose a different folder?",parent=parent):
-                return False
+            status.set("Verifying support files...")
+            window.update_idletasks()
+            if archive:
+                install_archive(source)
+            else:
+                install_local(selected_data_folder(source))
+            result=True
+            window.destroy()
+        except (OSError,ValueError,RuntimeError,zipfile.BadZipFile,NotImplementedError) as exc:
+            status.set("Files were not imported. Your saves and existing files are unchanged.")
+            messagebox.showerror("Support files not compatible",str(exc),parent=window)
+
+    ttk.Button(frame,text="Import support folder",command=import_source).pack(fill="x",pady=3)
+    ttk.Button(frame,text="Import support ZIP",command=lambda:import_source(True)).pack(fill="x",pady=3)
+    ttk.Button(frame,text="Close setup for now",command=window.destroy).pack(fill="x",pady=(12,0))
+    window.protocol("WM_DELETE_WINDOW",window.destroy)
+    window.update_idletasks()
+    window.deiconify()
+    window.lift()
+    window.after_idle(signal_ready)
+    parent.wait_window(window)
+    return result
 
 
 def data_path():

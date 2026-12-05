@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -114,3 +115,35 @@ class CompatibilityTests(unittest.TestCase):
         backups=list(dest.parent.glob(dest.name+".invalid-*"))
         self.assertEqual(len(backups),1)
         self.assertEqual((backups[0]/self.name).read_bytes(),b"broken")
+
+    def make_zip(self, entries):
+        archive=self.root/"support.zip"
+        with zipfile.ZipFile(archive,"w") as z:
+            for name,data in entries:
+                z.writestr(name,data)
+        return archive
+
+    def test_archive_import_nested_folder_ignores_unrelated_files(self):
+        archive=self.make_zip([("project/modules/data/"+self.name,self.raw),
+            ("project/unrelated.py",b"raise Exception()")])
+        dest=c.install_archive(archive,self.manifest)
+        self.assertEqual((dest/self.name).read_bytes(),self.raw)
+        self.assertFalse((dest/"unrelated.py").exists())
+
+    def test_archive_wrong_hash_does_not_replace_existing_cache(self):
+        dest=c.install_local(self.source,self.manifest)
+        archive=self.make_zip([(self.name,b"X"*len(self.raw))])
+        with self.assertRaises(ValueError):
+            c.install_archive(archive,self.manifest)
+        self.assertEqual((dest/self.name).read_bytes(),self.raw)
+
+    def test_archive_traversal_rejected(self):
+        archive=self.make_zip([(self.name,self.raw),("../bad.txt",b"bad")])
+        with self.assertRaises(ValueError):
+            c.install_archive(archive,self.manifest)
+        self.assertFalse(c.local_root(self.manifest).exists())
+
+    def test_archive_ambiguous_roots_rejected(self):
+        archive=self.make_zip([("a/"+self.name,self.raw),("b/"+self.name,self.raw)])
+        with self.assertRaises(ValueError):
+            c.install_archive(archive,self.manifest)
