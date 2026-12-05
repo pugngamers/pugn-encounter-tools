@@ -1,5 +1,7 @@
 """Bounded two-tile ordinary-wild hunting for the exact Unbound build."""
 import struct
+from modules.unbound_terrain import TerrainPatrol
+from modules.unbound_targets import Targets
 
 MAIN=0x030030F0
 SCRIPT_LOCK=0x03000F9C
@@ -50,17 +52,26 @@ class AutoHunt:
         self.escapes=0
         self._identity=None
         self._stable=0
+        self.mode="Two tiles"
+        self.patrol=None
+        self.origin=None
+        self.targets=Targets()
 
     def stop(self,reason):
         self.active=False
         self.status=reason
         return None
 
-    def start(self,read,direction):
+    def start(self,read,direction='Left',*,mode='Two tiles',targets=None):
         if not field_ready(read):
             raise ValueError('Start on two adjacent walkable grass tiles, outside menus and battles.')
         g,m,x,y=location(read)
         dx,dy={'Right':(1,0),'Left':(-1,0),'Up':(0,-1),'Down':(0,1)}[direction]
+        if mode not in ("Two tiles","Smart grass","Spin","Manual trigger"):raise ValueError("Unknown hunting mode")
+        self.mode=mode
+        self.origin=(g,m,x,y)
+        self.patrol=TerrainPatrol(read,(x,y),mode) if mode in ("Smart grass","Spin") else None
+        self.targets=targets if targets is not None else Targets()
         self.endpoints=((g,m,x,y),(g,m,x+dx,y+dy))
         self.goal=1
         self.wait=self.age=0
@@ -79,8 +90,11 @@ class AutoHunt:
             return self.stop('Read failed: '+str(exc))
 
     def _step(self,read,state):
-        if location(read) not in self.endpoints:
-            return self.stop('Left selected two-tile area')
+        pos=location(read)
+        if self.origin is None or pos[:2]!=self.origin[:2]:
+            return self.stop("Map changed")
+        if self.mode=="Two tiles" and pos not in self.endpoints:
+            return self.stop("Left selected two-tile area")
         self.age+=1
         if state['in_battle']:
             if self.phase=='field':
@@ -105,8 +119,9 @@ class AutoHunt:
                 key=(mon.species,mon.personality,mon.trainer_id,mon.ivs)
                 self._stable=self._stable+1 if key==self._identity else 1
                 self._identity=key
-                if mon.possible_shiny or mon.perfect_ivs:
-                    return self.stop('Target found — battle preserved')
+                matches=self.targets.matches(mon)
+                if matches:
+                    return self.stop("Target found — "+getattr(mon,"name","Pokémon")+": "+", ".join(matches))
             else:
                 self._identity=None;self._stable=0
             if self.wait:
@@ -129,7 +144,7 @@ class AutoHunt:
                 self.wait=20;return 'A'
             if main==ACTION_MAIN and controller==ACTION_CONTROLLER and cmd==0x12:
                 if len(mons)!=1 or self._stable<3:return None
-                if mons[0].possible_shiny or mons[0].perfect_ivs:
+                if self.targets.matches(mons[0]):
                     return self.stop('Target found — battle preserved')
                 cursor=u(read,CURSOR,1)
                 if cursor not in (0,1,2,3):return self.stop('Unknown action cursor')
@@ -142,11 +157,16 @@ class AutoHunt:
             if self.phase!='escape':
                 return self.stop('Unexpected return to field')
             self.phase='field';self.age=0;self.wait=20;self.escapes+=1
+        if self.mode=="Manual trigger":
+            return None
         if not field_ready(read):
             if self.age>180:return self.stop('Field unavailable or script active')
             return None
         if self.wait:
             self.wait-=1;return None
+        if self.patrol is not None:
+            self.age=0
+            return self.patrol.step(read,location(read)[2:])
         pos=location(read)
         if pos==self.endpoints[self.goal]:
             self.goal=1-self.goal;self.age=0;self.wait=16;return None
