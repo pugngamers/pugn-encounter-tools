@@ -48,6 +48,8 @@ class AutoHunt:
         self.phase='field'
         self.battle_verified=False
         self.escapes=0
+        self._identity=None
+        self._stable=0
 
     def stop(self,reason):
         self.active=False
@@ -65,6 +67,8 @@ class AutoHunt:
         self.phase='field'
         self.battle_verified=False
         self.escapes=0
+        self._identity=None
+        self._stable=0
         self.active=True
         self.status='Hunting'
 
@@ -81,6 +85,7 @@ class AutoHunt:
         if state['in_battle']:
             if self.phase=='field':
                 self.phase='battle';self.age=0;self.wait=0;self.battle_verified=False
+                self._identity=None;self._stable=0
             flags=u(read,FLAGS)
             outcome=u(read,OUTCOME,1)
             if self.age>1800:
@@ -95,6 +100,15 @@ class AutoHunt:
                     return None
             if flags!=4 or outcome not in (0,4):
                 return self.stop('Unexpected battle type or outcome')
+            if len(mons)==1 and outcome==0:
+                mon=mons[0]
+                key=(mon.species,mon.personality,mon.trainer_id,mon.ivs)
+                self._stable=self._stable+1 if key==self._identity else 1
+                self._identity=key
+                if mon.possible_shiny or mon.perfect_ivs:
+                    return self.stop('Target found — battle preserved')
+            else:
+                self._identity=None;self._stable=0
             if self.wait:
                 self.wait-=1;return None
             main=u(read,BATTLE_MAIN); controller=u(read,CONTROLLER); cmd=u(read,BUFFER,1)
@@ -114,7 +128,7 @@ class AutoHunt:
             if main==INTRO_MAIN and controller==TEXT_CONTROLLER and cmd==0x10:
                 self.wait=20;return 'A'
             if main==ACTION_MAIN and controller==ACTION_CONTROLLER and cmd==0x12:
-                if len(mons)!=1:return None
+                if len(mons)!=1 or self._stable<3:return None
                 if mons[0].possible_shiny or mons[0].perfect_ivs:
                     return self.stop('Target found — battle preserved')
                 cursor=u(read,CURSOR,1)

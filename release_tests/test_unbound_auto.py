@@ -25,7 +25,7 @@ class Fake:
     def state(self,*,battle=True,verified=True,shiny=False,perfect=False):
         self.put(a.IN_BATTLE,2 if battle else 0,1)
         return {"in_battle":battle,"ordinary_wild":verified,
-                "active_opponents":[SimpleNamespace(possible_shiny=shiny,perfect_ivs=perfect)] if verified else []}
+                "active_opponents":[SimpleNamespace(possible_shiny=shiny,perfect_ivs=perfect,species=1,personality=100,trainer_id=200,ivs=(31,)*6 if perfect else (1,)*6)] if verified else []}
 
 class AutoTests(unittest.TestCase):
     def setUp(self):
@@ -44,6 +44,8 @@ class AutoTests(unittest.TestCase):
         self.assertTrue(self.h.active)
     def test_confirmed_cursor_only_and_escape(self):
         s=self.f.state()
+        for _ in range(2):
+            self.assertIsNone(self.h.step(self.f.read,s))
         self.assertEqual(self.h.step(self.f.read,s),"Right")
         self.h.wait=0
         self.f.put(a.CURSOR,1,1)
@@ -76,6 +78,8 @@ class AutoTests(unittest.TestCase):
         self.assertTrue(self.h.active)
     def test_failed_escape_stops(self):
         self.f.put(a.CURSOR,3,1)
+        for _ in range(2):
+            self.assertIsNone(self.h.step(self.f.read,self.f.state()))
         self.assertEqual(self.h.step(self.f.read,self.f.state()),"A")
         self.h.wait=0
         self.f.put(a.BATTLE_MAIN,a.FAILED_RUN_MAIN)
@@ -93,3 +97,22 @@ class AutoTests(unittest.TestCase):
     def test_script_lock_blocks_start(self):
         self.f.put(a.SCRIPT_LOCK,1,1)
         with self.assertRaises(ValueError):self.h.start(self.f.read,"Left")
+
+    def test_changed_identity_resets_stability(self):
+        s=self.f.state()
+        self.f.put(a.CURSOR,3,1)
+        for _ in range(2):
+            self.assertIsNone(self.h.step(self.f.read,s))
+        s["active_opponents"][0].personality=101
+        self.assertIsNone(self.h.step(self.f.read,s))
+        self.assertIsNone(self.h.step(self.f.read,s))
+        self.assertEqual(self.h.step(self.f.read,s),"A")
+
+    def test_protect_target_during_intro_even_with_wait(self):
+        self.f.put(a.BATTLE_MAIN,a.INTRO_MAIN)
+        self.f.put(a.CONTROLLER,a.TEXT_CONTROLLER)
+        self.f.put(a.BUFFER,0x10,1)
+        self.assertEqual(self.h.step(self.f.read,self.f.state()),"A")
+        self.assertIsNone(self.h.step(self.f.read,self.f.state(shiny=True)))
+        self.assertFalse(self.h.active)
+        self.assertIn("Target found",self.h.status)

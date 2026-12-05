@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import shutil
 import uuid
+import time
 
 from modules.unbound_identity import verify_unbound
 from modules.unbound_monitor import SpeciesNames,snapshot
@@ -26,8 +27,8 @@ def run_unbound(gui,profile,*,audio=True):
     gui._current_screen=None
     root.title("PugN Encounter Tools — Unbound 2.1.1.1 preview")
     root.unbind("<Control-f>")
-    root.geometry("900x540")
-    root.minsize(590,380)
+    root.geometry("1060x700")
+    root.minsize(760,560)
     root.rowconfigure(0,weight=1)
     root.columnconfigure(0,weight=1)
     frame=ttk.Frame(root,padding=10)
@@ -35,27 +36,45 @@ def run_unbound(gui,profile,*,audio=True):
     frame.columnconfigure(0,weight=3)
     frame.columnconfigure(1,weight=2)
     frame.rowconfigure(1,weight=1)
-    ttk.Label(frame,text="Unbound 2.1.1.1 • encounter assist preview",font=("Segoe UI",13,"bold")).grid(row=0,column=0,columnspan=2,sticky="w")
+    ttk.Label(frame,text="Unbound 2.1.1.1 • wild hunting (release candidate)",font=("Segoe UI",13,"bold")).grid(row=0,column=0,columnspan=2,sticky="w")
     display=ttk.Label(frame,anchor="center")
     display.grid(row=1,column=0,sticky="nsew",padx=(0,10))
     pane=ttk.Frame(frame)
     pane.grid(row=1,column=1,sticky="nsew")
     ttk.Label(pane,text="Read-only encounter monitor",font=("Segoe UI",11,"bold")).pack(anchor="w")
     telemetry=tk.StringVar(value="Waiting for game data…")
-    ttk.Label(pane,textvariable=telemetry,justify="left",wraplength=330).pack(anchor="w",fill="x",pady=8)
+    monitor_frame=ttk.Frame(pane)
+    monitor_frame.pack(fill="both",expand=True,pady=5)
+    monitor=tk.Text(monitor_frame,height=10,width=35,wrap="word",state="disabled",font=("Segoe UI",10))
+    scrollbar=ttk.Scrollbar(monitor_frame,orient="vertical",command=monitor.yview)
+    monitor.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right",fill="y")
+    monitor.pack(side="left",fill="both",expand=True)
+    def refresh_monitor(*_):
+        position=monitor.yview()[0]
+        monitor.configure(state="normal")
+        monitor.delete("1.0","end")
+        monitor.insert("1.0",telemetry.get())
+        monitor.configure(state="disabled")
+        monitor.yview_moveto(position)
+    telemetry.trace_add("write",refresh_monitor)
+    refresh_monitor()
     ttk.Label(pane,text="Ordinary single wild battles: two-tile auto hunt. Shiny/perfect targets and failed escapes pause. Automatic catching disabled.",wraplength=320,justify="left").pack(anchor="w",pady=5)
     tracker=EncounterTracker()
     auto=AutoHunt()
     watch_shiny=tk.BooleanVar(value=True)
     watch_perfect=tk.BooleanVar(value=True)
-    ttk.Checkbutton(pane,text="Pause on shiny",variable=watch_shiny).pack(anchor="w")
-    ttk.Checkbutton(pane,text="Pause on six perfect IVs",variable=watch_perfect).pack(anchor="w")
+    shiny_toggle=ttk.Checkbutton(pane,text="Manual play: pause on shiny",variable=watch_shiny)
+    perfect_toggle=ttk.Checkbutton(pane,text="Manual play: pause on six perfect IVs",variable=watch_perfect)
+    shiny_toggle.pack(anchor="w")
+    perfect_toggle.pack(anchor="w")
     hunt_status=tk.StringVar(value="Wild encounters: 0 (experimental)")
     ttk.Label(pane,textvariable=hunt_status,wraplength=320,justify="left").pack(anchor="w",pady=5)
     auto_status=tk.StringVar(value="Auto hunt: stopped")
     ttk.Label(pane,text="Stand on grass; choose an adjacent grass tile. Both tiles must be walkable.",wraplength=320).pack(anchor="w",pady=4)
     direction=tk.StringVar(value="Left")
-    ttk.Combobox(pane,textvariable=direction,values=("Left","Right","Up","Down"),state="readonly",width=12).pack(anchor="w")
+    direction_box=ttk.Combobox(pane,textvariable=direction,values=("Left","Right","Up","Down"),state="readonly",width=12)
+    direction_box.pack(anchor="w")
     ttk.Label(pane,textvariable=auto_status,wraplength=320).pack(anchor="w",pady=4)
     controls=ttk.Frame(frame)
     controls.grid(row=2,column=0,columnspan=2,sticky="ew")
@@ -67,6 +86,8 @@ def run_unbound(gui,profile,*,audio=True):
     closed=False
     last=None
     frame_number=0
+    last_render=0.0
+    hunt_started=None
     emulator=None
     lock=ProfileLock(profile.path)
     try:
@@ -76,9 +97,11 @@ def run_unbound(gui,profile,*,audio=True):
             backup.mkdir(parents=True)
             shutil.copy2(save,backup/save.name)
         def render():
-            nonlocal frame_number,last,paused
+            nonlocal frame_number,last,paused,last_render
             frame_number+=1
-            if frame_number%2==0:
+            now=time.monotonic()
+            if now-last_render>=1/30:
+                last_render=now
                 w=max(240,display.winfo_width())
                 h=max(160,display.winfo_height())
                 scale=max(1,min(4,w//240,h//160))
@@ -87,13 +110,11 @@ def run_unbound(gui,profile,*,audio=True):
                 display.configure(image=display.image)
             try:
                 last=snapshot(emulator.read_bytes,names)
-                event=tracker.observe(last,shiny=watch_shiny.get(),perfect=watch_perfect.get())
+                event=tracker.observe(last,shiny=auto.active or watch_shiny.get(),perfect=auto.active or watch_perfect.get())
                 if event:
                     hunt_status.set(f"Wild encounters: {event.number} • {', '.join(event.names)}")
                     if event.matches:
-                        auto.stop("Target found — battle preserved")
-                        auto_status.set(auto.status)
-                        auto_button.configure(text="Start auto hunt")
+                        stop_auto("Target found — battle preserved")
                         paused=True
                         clear()
                         pause_button.configure(text="Resume")
@@ -115,9 +136,7 @@ def run_unbound(gui,profile,*,audio=True):
                     telemetry.set("\n".join(lines))
             except (ValueError,RuntimeError,IndexError) as exc:
                 last=None
-                auto.stop("Monitor error")
-                auto_status.set(auto.status)
-                auto_button.configure(text="Start auto hunt")
+                stop_auto("Monitor error")
                 paused=True
                 clear()
                 pause_button.configure(text="Resume")
@@ -154,6 +173,9 @@ def run_unbound(gui,profile,*,audio=True):
             clear()
             auto_status.set(f"{reason} • Escapes: {auto.escapes}")
             auto_button.configure(text="Start auto hunt")
+            shiny_toggle.configure(state="normal")
+            perfect_toggle.configure(state="normal")
+            direction_box.configure(state="readonly")
 
         def toggle():
             nonlocal paused
@@ -164,8 +186,18 @@ def run_unbound(gui,profile,*,audio=True):
             pause_button.configure(text="Resume" if paused else "Pause")
         pause_button=ttk.Button(controls,text="Pause",command=toggle)
         pause_button.pack(side="left",pady=6)
+        speed=tk.StringVar(value="1x")
+        def change_speed(event=None):
+            fast=speed.get()=="Fast"
+            emulator.set_throttle(not fast)
+            emulator.set_audio_enabled(audio and not fast)
+            root.focus_set()
+        ttk.Label(controls,text="Speed:").pack(side="left",padx=(8,2))
+        speed_box=ttk.Combobox(controls,textvariable=speed,values=("1x","Fast"),state="readonly",width=5)
+        speed_box.pack(side="left")
+        speed_box.bind("<<ComboboxSelected>>",change_speed)
         def toggle_auto():
-            nonlocal paused,last
+            nonlocal paused,last,hunt_started
             if auto.active:
                 stop_auto("Stopped by user")
                 return
@@ -178,7 +210,11 @@ def run_unbound(gui,profile,*,audio=True):
                 paused=False
                 pause_button.configure(text="Pause")
                 auto_button.configure(text="Stop auto hunt")
-                auto_status.set("Hunting • Esc pauses automation")
+                shiny_toggle.configure(state="disabled")
+                perfect_toggle.configure(state="disabled")
+                direction_box.configure(state="disabled")
+                hunt_started=time.monotonic()
+                auto_status.set("Hunting • Both target protections enabled • Esc stops")
                 root.focus_set()
             except (ValueError,RuntimeError,KeyError) as exc:
                 messagebox.showinfo("Auto hunt",str(exc),parent=root)
@@ -202,35 +238,51 @@ def run_unbound(gui,profile,*,audio=True):
             nonlocal closed
             if closed:
                 return
+            if auto.active:
+                stop_auto("Stopped for close")
+            if last and any(mon.possible_shiny or mon.perfect_ivs for mon in last["active_opponents"]):
+                if not messagebox.askyesno("Target in battle","A target is still in battle. Closing will discard unsaved progress. Close anyway?",parent=root):
+                    return
             auto.stop("Session closed")
             clear()
             closed=True
             root.destroy()
         root.protocol("WM_DELETE_WINDOW",close)
         def tick():
+            nonlocal paused
             if closed:
                 return
             try:
-                if not paused:
+                # Keep the GUI responsive even when running unthrottled.
+                for _ in range(8 if speed.get()=="Fast" else 1):
+                    if paused:
+                        break
                     if auto.active:
                         current=snapshot(emulator.read_bytes,names)
-                        action=auto.step(emulator.read_bytes,current)
+                        lead=current["party"][0] if current["party"] else None
+                        if not lead or lead.hp==0:
+                            auto.stop("Lead unavailable or fainted")
+                            action=None
+                        else:
+                            action=auto.step(emulator.read_bytes,current)
                         if not auto.active:
                             stop_auto(auto.status)
                             paused=True
                             pause_button.configure(text="Resume")
                             root.bell()
-                        else:
-                            auto_status.set(f"Hunting • Escapes: {auto.escapes}")
-                            if action:
-                                emulator.press_button(action)
-                    if not paused:
-                        emulator.run_single_frame()
+                            break
+                        if frame_number%15==0:
+                            elapsed=max(1,time.monotonic()-hunt_started)
+                            auto_status.set(f"Hunting • Escapes: {auto.escapes} • {auto.escapes*3600/elapsed:.0f} escapes/hr")
+                        if action:
+                            emulator.press_button(action)
+                    emulator.run_single_frame()
                 root.after(15 if paused else 1,tick)
             except Exception as exc:
                 clear()
                 messagebox.showerror("Unbound preview",str(exc),parent=root)
                 close()
+        display.bind("<Button-1>",lambda _:root.focus_set())
         root.focus_set()
         root.after(1,tick)
         root.mainloop()
