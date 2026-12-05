@@ -96,7 +96,7 @@ def normalize_import(name,raw,entry):
             if (not isinstance(rows,list) or len(rows)!=NORMALIZABLE_TABLES[name]
                 or any(not isinstance(row,dict) or not isinstance(row.get("localised_descriptions"),dict)
                     or set(row["localised_descriptions"])!=set("DEFIJS")
-                    or any(not isinstance(value,str) for value in row["localised_descriptions"].values()) for row in rows)):
+                    or any(not isinstance(value,str) and value is not None for value in row["localised_descriptions"].values()) for row in rows)):
                 raise ValueError("Incompatible table schema: "+name)
             for row in rows:
                 row["localised_descriptions"]={k:"" for k in row["localised_descriptions"]}

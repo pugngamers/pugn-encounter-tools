@@ -183,3 +183,18 @@ class CompatibilityTests(unittest.TestCase):
         (dest/self.name).write_bytes(b"one\ntwo\n")
         with self.assertRaises(ValueError):
             c.verify(dest,self.manifest)
+
+    def test_original_move_table_accepts_null_description_only(self):
+        name="moves.json"
+        rows=[{"name":"Synthetic move "+str(i),"localised_descriptions":{k:"test" for k in "DEFIJS"}} for i in range(355)]
+        rows[76]["localised_descriptions"]["J"]=None
+        original=(json.dumps(rows,indent=4)+"\n").encode()
+        for row in rows:
+            row["localised_descriptions"]={k:"" for k in "DEFIJS"}
+        expected=(json.dumps(rows,indent=4)+"\n").replace("\n","\r\n").encode()
+        entry={"size":len(expected),"sha256":hashlib.sha256(expected).hexdigest()}
+        self.assertEqual(c.normalize_import(name,original,entry),expected)
+        with self.assertRaises(ValueError):
+            c.normalize_import(name,original.replace(b"null",b"123"),entry)
+        with self.assertRaises(ValueError):
+            c.normalize_import(name,original.replace(b"Synthetic",b"Changed"),entry)
