@@ -9,6 +9,7 @@ import uuid
 
 from modules.unbound_identity import verify_unbound
 from modules.unbound_monitor import SpeciesNames,snapshot
+from modules.unbound_hunt import EncounterTracker
 
 def run_unbound(gui,profile,*,audio=True):
     import tkinter as tk
@@ -33,7 +34,7 @@ def run_unbound(gui,profile,*,audio=True):
     frame.columnconfigure(0,weight=3)
     frame.columnconfigure(1,weight=2)
     frame.rowconfigure(1,weight=1)
-    ttk.Label(frame,text="Unbound 2.1.1.1 • experimental manual play",font=("Segoe UI",13,"bold")).grid(row=0,column=0,columnspan=2,sticky="w")
+    ttk.Label(frame,text="Unbound 2.1.1.1 • encounter assist preview",font=("Segoe UI",13,"bold")).grid(row=0,column=0,columnspan=2,sticky="w")
     display=ttk.Label(frame,anchor="center")
     display.grid(row=1,column=0,sticky="nsew",padx=(0,10))
     pane=ttk.Frame(frame)
@@ -41,7 +42,14 @@ def run_unbound(gui,profile,*,audio=True):
     ttk.Label(pane,text="Read-only encounter monitor",font=("Segoe UI",11,"bold")).pack(anchor="w")
     telemetry=tk.StringVar(value="Waiting for game data…")
     ttk.Label(pane,textvariable=telemetry,justify="left",wraplength=330).pack(anchor="w",fill="x",pady=8)
-    ttk.Label(pane,text="IV/EV and shiny calculations remain experimental. Opponent party can include reserves. No automatic hunting or catching.",wraplength=320,justify="left").pack(anchor="w",pady=5)
+    ttk.Label(pane,text="Shiny threshold verified from the ROM. IV fields cross-checked in both battle records. Automatic flee/catch disabled.",wraplength=320,justify="left").pack(anchor="w",pady=5)
+    tracker=EncounterTracker()
+    watch_shiny=tk.BooleanVar(value=True)
+    watch_perfect=tk.BooleanVar(value=True)
+    ttk.Checkbutton(pane,text="Pause on shiny",variable=watch_shiny).pack(anchor="w")
+    ttk.Checkbutton(pane,text="Pause on six perfect IVs",variable=watch_perfect).pack(anchor="w")
+    hunt_status=tk.StringVar(value="Wild encounters: 0 (experimental)")
+    ttk.Label(pane,textvariable=hunt_status,wraplength=320,justify="left").pack(anchor="w",pady=5)
     controls=ttk.Frame(frame)
     controls.grid(row=2,column=0,columnspan=2,sticky="ew")
     ttk.Label(controls,text="Arrows • Z=A • X=B • Enter=Start • Backspace=Select • A=L • S=R").pack(anchor="w")
@@ -61,7 +69,7 @@ def run_unbound(gui,profile,*,audio=True):
             backup.mkdir(parents=True)
             shutil.copy2(save,backup/save.name)
         def render():
-            nonlocal frame_number,last
+            nonlocal frame_number,last,paused
             frame_number+=1
             if frame_number%2==0:
                 w=max(240,display.winfo_width())
@@ -70,25 +78,37 @@ def run_unbound(gui,profile,*,audio=True):
                 image=emulator.get_current_screen_image().convert("RGB").resize((240*scale,160*scale),Image.Resampling.NEAREST)
                 display.image=ImageTk.PhotoImage(image)
                 display.configure(image=display.image)
-            if frame_number%15==0:
-                try:
-                    last=snapshot(emulator.read_bytes,names)
+            try:
+                last=snapshot(emulator.read_bytes,names)
+                event=tracker.observe(last,shiny=watch_shiny.get(),perfect=watch_perfect.get())
+                if event:
+                    hunt_status.set(f"Wild encounters: {event.number} • {', '.join(event.names)}")
+                    if event.matches:
+                        paused=True
+                        clear()
+                        pause_button.configure(text="Resume")
+                        hunt_status.set(f"TARGET FOUND — paused: {', '.join(event.matches)}")
+                        root.bell()
+                if frame_number%15==0 or event:
                     lines=["Party:"]
                     for mon in last["party"]:
                         if mon:
                             lines.append(f"{mon.name} Lv{mon.level} HP {mon.hp}/{mon.max_hp} • {mon.nature_name}")
                         else:
                             lines.append("Unrecognized/empty slot")
-                    lines.append("\nOpponent party:" if last["battle_ready"] else "\nNo active battle data")
-                    for mon in last["enemy_buffer"]:
+                    lines.append("\nActive opponents:" if last["active_opponents"] else "\nNo verified active opponents")
+                    for mon in last["active_opponents"]:
                         if mon:
                             lines.append(f"{mon.name} Lv{mon.level} • {mon.nature_name}")
                             lines.append(f"IVs {'/'.join(map(str,mon.ivs))} • EVs {'/'.join(map(str,mon.evs))}")
-                            lines.append(f"Shiny candidate: {'YES' if mon.possible_shiny else 'no'} (XOR {mon.shiny_xor})")
+                            lines.append(f"Shiny: {'YES' if mon.possible_shiny else 'no'} • Perfect IVs: {'YES' if mon.perfect_ivs else 'no'}")
                     telemetry.set("\n".join(lines))
-                except (ValueError,RuntimeError,IndexError) as exc:
-                    last=None
-                    telemetry.set("Monitor unavailable: "+str(exc))
+            except (ValueError,RuntimeError,IndexError) as exc:
+                last=None
+                paused=True
+                clear()
+                pause_button.configure(text="Resume")
+                telemetry.set("Monitor paused: "+str(exc))
         emulator=LibmgbaEmulator(profile,render,resume_state=False,local_only=True)
         atexit.unregister(emulator.shutdown)  # do not snapshot on interpreter errors
         emulator.set_audio_enabled(audio)
@@ -117,6 +137,10 @@ def run_unbound(gui,profile,*,audio=True):
             pause_button.configure(text="Resume" if paused else "Pause")
         pause_button=ttk.Button(controls,text="Pause",command=toggle)
         pause_button.pack(side="left",pady=6)
+        def reset_count():
+            tracker.reset(in_battle=bool(last and last["in_battle"]))
+            hunt_status.set("Wild encounters: 0")
+        ttk.Button(controls,text="Reset counter",command=reset_count).pack(side="left",padx=5)
         def report():
             if last is None:
                 messagebox.showinfo("Unbound monitor","Wait until the monitor has a reading.",parent=root)
