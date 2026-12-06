@@ -1115,3 +1115,69 @@ FN bool irq_subs_return(INOUT ExtendedState REF s,INOUT IrqBank REF b){
     s.low.flags=b.cpsr>>28;s.padding=(b.cpsr&32u)!=0u?0u:1u;
     s.low.reserved=mapped_half_index(pc);s.low.steps+=1u;return true;
 }
+
+// B15: integrate a bounded synthetic BIOS IRQ handler with timed execution.
+// Fixed ROM waits; BIOS fetch waits zero. IRQ entry is a separate work unit.
+// Only ordinary non-PC ARM data processing, immediate STRH to timer IF,
+// and exact SUBS PC,LR,#4 are accepted in the synthetic BIOS handler.
+// No actual BIOS image is bundled or claimed compatible.
+FN bool timed_irq_enter(INOUT ExtendedState REF s,INOUT ExtendedState REF hw,
+    INOUT IrqBank REF bank,uint words){
+    if(s.low.fault!=0u)return false;
+    if(!timer_irq_pending(hw)||(bank.cpsr&128u)!=0u||s.low.reserved>=words){
+        s.low.fault=0xfffffff6u;return false;
+    }
+    ExtendedState next=s,clock=hw;IrqBank b=bank;
+    if(!irq_enter(next,b)){s.low.fault=next.low.fault;return false;}
+    ext_write(clock,1u,2u);clock_advance(clock);
+    if(clock.low.fault!=0u){s.low.fault=clock.low.fault;return false;}
+    s=next;hw=clock;bank=b;return true;
+}
+FN bool timed_irq_handler_step(INOUT ExtendedState REF s,INOUT ExtendedState REF hw,
+    INOUT IrqBank REF bank,uint op,uint words,uint seq16,uint nonseq16,uint seq32,uint nonseq32){
+    if(s.low.fault!=0u)return false;
+    uint pc=mapped_half_address(s.low.reserved);
+    if(!irq_state_valid(s,bank)||(bank.cpsr&31u)!=18u||(bank.cpsr&128u)==0u||
+        s.padding!=1u||!bios_code_region(pc)||(pc&3u)!=0u||
+        seq16>32u||nonseq16>32u||seq32>32u||nonseq32>32u){
+        s.low.fault=0xfffffff6u;return false;
+    }
+    ExtendedState next=s,clock=hw;IrqBank b=bank;uint cost=0u;
+    if(op==0xe25ef004u){
+        if(!irq_subs_return(next,b)){s.low.fault=next.low.fault;return false;}
+        uint target=mapped_half_address(next.low.reserved);
+        if(target<0x08000000u||next.low.reserved>=words||
+            (next.padding==1u&&words-next.low.reserved<2u)){
+            s.low.fault=0xfffffffeu;return false;
+        }
+        cost=register_cycle_cost(256u,0u,next.padding==0u?seq16:seq32,
+            next.padding==0u?nonseq16:nonseq32);
+    }else if((op&0xfff000f0u)==0xe1c000b0u){
+        // STRH Rd,[Rn,#imm], AL, pre-index/add, no writeback.
+        uint rn=(op>>16)&15u,rd=(op>>12)&15u;
+        uint offset=((op>>4)&240u)|(op&15u);
+        if(rn==15u||rd==15u||ext_read(s,rn)+offset!=0x04000202u){
+            s.low.fault=0xfffffffdu;return false;
+        }
+        clock.low.flags&=~((ext_read(s,rd)>>3)&15u);
+        next.low.reserved+=2u;next.low.steps+=1u;cost=2u;
+    }else{
+        uint shape=register_cycle_shape(s,op);
+        if(shape==0xffffffffu||(shape&256u)!=0u||!arm_dp_opcode(op)||
+            arm_transfer_opcode(op)||arm_mul_opcode(op)){
+            s.low.fault=0xfffffffbu;return false;
+        }
+        next.low.reserved>>=1;
+        arm_step(next,op,0xc0000000u|(words>>1));
+        next.low.reserved*=2u;
+        if(next.low.fault!=0u){s.low.fault=next.low.fault;return false;}
+        b.cpsr=(b.cpsr&0x0fffffffu)|(next.low.flags<<28);
+        cost=register_cycle_cost(shape,0u,0u,0u);
+    }
+    ext_write(clock,1u,cost);clock_advance(clock);
+    if(clock.low.fault!=0u){s.low.fault=clock.low.fault;return false;}
+    s=next;hw=clock;bank=b;return true;
+}
+FN void irq_sync_status(ExtendedState s,INOUT IrqBank REF bank){
+    bank.cpsr=(bank.cpsr&0x0fffffdfu)|(s.low.flags<<28)|(s.padding==0u?32u:0u);
+}

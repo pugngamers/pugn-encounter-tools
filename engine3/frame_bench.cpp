@@ -407,7 +407,7 @@ struct TraceCounts {
     uint64_t cycleSamples=0,cycleMatches=0,memoryCycleSamples=0,memoryCycleMatches=0;
     uint64_t prefetchSamples=0,prefetchMatches=0,ioCycleSamples=0,ioCycleMatches=0;
     uint64_t controlWriteSamples=0,controlWriteMatches=0;
-    uint64_t irqReturnSamples=0,irqReturnMatches=0;
+    uint64_t irqReturnSamples=0,irqReturnMatches=0,irqCycleSamples=0,irqCycleMatches=0;
 };
 static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
     unsigned at,unsigned steps,std::map<std::string,std::array<uint64_t,3>>& groups,
@@ -495,7 +495,23 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
             irqBank.userLR=(uint)cpu->bankedRegisters[BANK_NONE][1];
             irqReturn=irq_subs_return(irqPrediction,irqBank);
         }
+        uint irqCycleCost=0;
+        if(irqReturn){
+            auto* gba=static_cast<GBA*>(core->board);
+            uint region=mapped_half_address(irqPrediction.low.reserved)>>24;
+            if(region==0u||region==2u||region==3u||(region>=8u&&region<=12u)){
+                int currentSeq=cpu->memory.activeSeqCycles32;
+                int targetSeq=irqPrediction.padding?gba->memory.waitstatesSeq32[region]:gba->memory.waitstatesSeq16[region];
+                int targetNonseq=irqPrediction.padding?gba->memory.waitstatesNonseq32[region]:gba->memory.waitstatesNonseq16[region];
+                if(currentSeq>=0&&currentSeq<=32&&targetSeq>=0&&targetSeq<=32&&targetNonseq>=0&&targetNonseq<=32)
+                    irqCycleCost=register_cycle_cost(256u,(uint)currentSeq,(uint)targetSeq,(uint)targetNonseq);
+            }
+        }
         core->step(core);
+        if(irqCycleCost){
+            ++out.irqCycleSamples;
+            if((uint)cpu->cycles-beforeCycles==irqCycleCost)++out.irqCycleMatches;
+        }
         if(irqReturn){
             ++out.irqReturnSamples;
             bool same=(uint)cpu->cpsr.packed==irqBank.cpsr&&
@@ -564,7 +580,7 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     TraceCounts total;
     const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
     unsigned steps=self?4096:250000;
-    std::cout<<"B14 real ROM instruction trace: IRQ return shadow\n"
+    std::cout<<"B15 real ROM instruction trace: IRQ return state and cycle shadows\n"
              <<"No GPU dispatch, full cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
     for(unsigned at:windows){
         auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio,blockRegions,cycleGroups);
@@ -574,6 +590,7 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
         total.ioCycleSamples+=r.ioCycleSamples;total.ioCycleMatches+=r.ioCycleMatches;
         total.controlWriteSamples+=r.controlWriteSamples;total.controlWriteMatches+=r.controlWriteMatches;
         total.irqReturnSamples+=r.irqReturnSamples;total.irqReturnMatches+=r.irqReturnMatches;
+        total.irqCycleSamples+=r.irqCycleSamples;total.irqCycleMatches+=r.irqCycleMatches;
         total.sampled+=r.sampled;total.eligible+=r.eligible;total.matched+=r.matched;total.mismatch+=r.mismatch;
         total.events+=r.events;total.arm+=r.arm;total.thumb+=r.thumb;total.undefinedCarry+=r.undefinedCarry;
         for(unsigned k=0;k<2;++k){total.timingSamples[k]+=r.timingSamples[k];total.timingMatches[k]+=r.timingMatches[k];}
@@ -615,6 +632,9 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     std::cout<<"IRQ_RETURN_SHADOW samples="<<total.irqReturnSamples<<" matched="<<total.irqReturnMatches
         <<" mismatches="<<total.irqReturnSamples-total.irqReturnMatches
         <<" (isolated SUBS PC,LR,#4 from IRQ to USER/SYSTEM; excluded from eligibility)\n";
+    std::cout<<"IRQ_RETURN_CYCLE_SHADOW samples="<<total.irqCycleSamples<<" matched="<<total.irqCycleMatches
+        <<" mismatches="<<total.irqCycleSamples-total.irqCycleMatches
+        <<" (native pre-step wait counts; isolated return, not interrupt latency)\n";
     std::cout<<std::fixed<<std::setprecision(2)<<"SUMMARY sampled="<<total.sampled
         <<" ARM="<<total.arm<<" Thumb="<<total.thumb<<" eligible="<<total.eligible
         <<" matched="<<total.matched<<" mismatches="<<total.mismatch

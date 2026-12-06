@@ -528,8 +528,9 @@ public:
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&irqShader),"Create IRQ transition shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false,bool irqMode=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false,bool irqMode=false,bool timedIrq=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!timedIrq||(timedControl&&program.size()>8196u&&((program.size()-8196u)&1u)==0u),"invalid timed IRQ dimensions");
         require(!irqMode||(ext&&ram&&budget&&!fullRam&&!tiled&&!armMode&&!mixedMode&&!biosEnabled&&!clockMode&&!graphicsEnabled&&!timedMode&&!timedControl&&!timedIo&&!timedMemory),"invalid IRQ harness dimensions");
         require(!timedControl||timedIo,"invalid timed control dimensions");
         require(!timedIo||timedMemory,"invalid timed IO dimensions");
@@ -578,12 +579,12 @@ public:
         ComPtr<ID3D11Buffer> ramBuffer;
         ComPtr<ID3D11UnorderedAccessView> ramView;
         if(ram) {
-            require(ram->size()==in.size()*(timedMemory?workramWords+20u:fullRam?workramWords+(graphicsEnabled?512u:0u):ramWords)&&budget>0,"invalid GPU RAM dimensions");
+            require(ram->size()==in.size()*(timedMemory?workramWords+(timedIrq?26u:20u):fullRam?workramWords+(graphicsEnabled?512u:0u):ramWords)&&budget>0,"invalid GPU RAM dimensions");
             ramBuffer=buffer((UINT)(gpuRam->size()*sizeof(uint)),sizeof(uint),D3D11_BIND_UNORDERED_ACCESS,gpuRam->data());
             ud.Buffer.NumElements=(UINT)gpuRam->size();
             check(device->CreateUnorderedAccessView(ramBuffer.Get(),&ud,&ramView),"Create RAM UAV");
         }
-        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),timedControl?8u:timedIo?7u:timedMemory?6u:graphicsEnabled?(biosEnabled?5u:4u):biosEnabled?3u:tiled?2u:budget?1u:0u};
+        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),timedIrq?9u:timedControl?8u:timedIo?7u:timedMemory?6u:graphicsEnabled?(biosEnabled?5u:4u):biosEnabled?3u:tiled?2u:budget?1u:0u};
         D3D11_BUFFER_DESC cd{};cd.ByteWidth=sizeof(params);cd.Usage=D3D11_USAGE_DEFAULT;cd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SUBRESOURCE_DATA pd{};pd.pSysMem=params;
         ComPtr<ID3D11Buffer> constants;check(device->CreateBuffer(&cd,&pd,&constants),"Create parameters");
@@ -1389,6 +1390,46 @@ int main(int argc,char** argv) try {
     auto b14MaskedExpected=b14Input;
     for(size_t i=0;i<b14Input.size();++i){b14Masked[i*64u]|=128u;b14MaskedExpected[i].low.fault=0xfffffff6u;}
     std::cout<<"B14 CPU verification: isolated USER/SYSTEM IRQ entry, banked SP/LR, SPSR restore, ARM/Thumb return and masked IRQ rejection matched known states.\n";
+    // B15: synthetic ROM Thumb ADD, timer overflow, IRQ entry, BIOS STRH IF,
+    // ADDS r6,#1, SUBS PC,LR,#4, then next ROM ADD. Known time 20 cycles.
+    constexpr uint b15Words=4u;
+    constexpr size_t b15Stride=73754u;
+    std::vector<uint> b15Program={2,4,5,7,0x3001u,0x3101u,0xe7feu,0x46c0u};
+    b15Program.resize(4u+b15Words+8192u,0u);
+    size_t b15Vector=4u+b15Words+12u;
+    b15Program[b15Vector]=0x40b0u;b15Program[b15Vector+1]=0xe1c5u;
+    b15Program[b15Vector+2]=0x6001u;b15Program[b15Vector+3]=0xe296u;
+    b15Program[b15Vector+4]=0xf004u;b15Program[b15Vector+5]=0xe25eu;
+    std::vector<ExtendedState> b15Input(5);
+    std::vector<uint> b15Scratch(b15Input.size()*b15Stride,0x13579bdfu);
+    auto b15Expected=b15Input;auto b15Mem=b15Scratch;
+    for(size_t i=0;i<b15Input.size();++i){
+        auto& s=b15Input[i];s.low.r[1]=(uint)i;s.low.r[4]=8u;s.low.r[5]=0x04000202u;
+        s.low.r[6]=10u+(uint)i;s.sp=0x03007000u-4u*(uint)i;s.lr=0x08001000u;
+        ExtendedState hw{};ext_write(hw,2,0xfffeu);ext_write(hw,6,0xc0u);hw.padding=0x10008u;
+        IrqBank bank{};bank.cpsr=0x3fu;bank.irqSP=0x03007fa0u;
+        b10Pack(hw,b15Scratch.data()+i*b15Stride);b14Pack(bank,b15Scratch.data()+i*b15Stride+73748u);
+        auto next=s;auto clock=hw;auto b=bank;
+        require(timed_register_step(next,clock,0x3001u,b15Words,2,4,5,7),"B15 initial ROM ADD");
+        irq_sync_status(next,b);
+        require(timer_irq_pending(clock)&&timed_irq_enter(next,clock,b,b15Words),"B15 timed IRQ entry");
+        require(mapped_half_address(next.low.reserved)==0x18u&&next.lr==0x08000006u&&
+            next.sp==bank.irqSP&&clock.low.reserved==5u,"B15 known entry");
+        const uint handler[]={0xe1c540b0u,0xe2966001u,0xe25ef004u};
+        for(uint op:handler)require(timed_irq_handler_step(next,clock,b,op,b15Words,2,4,5,7),"B15 handler step");
+        require(next.low.reserved==1u&&next.padding==0u&&next.sp==s.sp&&next.lr==s.lr&&
+            clock.low.reserved==17u&&!timer_irq_pending(clock)&&b.cpsr==0x3fu,"B15 known return");
+        require(timed_register_step(next,clock,0x3101u,b15Words,2,4,5,7),"B15 resumed ROM ADD");
+        irq_sync_status(next,b);
+        require(next.low.steps==6u&&next.low.reserved==2u&&next.low.r[0]==1u&&
+            next.low.r[1]==i+1u&&next.low.r[6]==11u+i&&next.low.flags==0u&&
+            clock.low.reserved==20u&&ext_read(clock,2)==18u&&ext_read(clock,10)==1u&&
+            clock.low.flags==0u&&b.spsr==0x3fu&&b.irqLR==0x08000006u&&b.userSP==s.sp,
+            "B15 known integrated IRQ/clock trace");
+        b15Expected[i]=next;b10Pack(clock,b15Mem.data()+i*b15Stride);
+        b14Pack(b,b15Mem.data()+i*b15Stride+73748u);
+    }
+    std::cout<<"B15 CPU verification: timer overflow delivered to synthetic BIOS, IF acknowledged, status/banks restored, ROM resumed in exactly 20 modeled cycles.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -1733,6 +1774,18 @@ int main(int argc,char** argv) try {
         compare(b14MaskedExpected,gpu.run(b14Input,b14Commands,1,&b14MaskedActual,1,false,false,false,false,false,false,false,false,false,false,false,true));
         require(b14MaskedActual==b14Masked,"B14 masked IRQ altered banks");
         std::cout<<"B14 GPU verification: isolated IRQ entry and SUBS PC,LR,#4 return, private banked SP/LR/SPSR and masked IRQ faults matched across resident dispatches.\n";
+        auto b15Actual=b15Scratch;
+        compare(b15Expected,gpu.run(b15Input,b15Program,2,&b15Actual,3,false,false,false,false,false,false,false,true,true,true,true,false,true));
+        require(b15Actual==b15Mem,"B15 GPU integrated IRQ bank/clock/RAM mismatch");
+        // Unsupported synthetic BIOS instruction must not change clock or banks.
+        auto b15BadProgram=b15Program;b15BadProgram[b15Vector]=0x0090u;b15BadProgram[b15Vector+1]=0xe000u;
+        auto b15Partial=b15Scratch;
+        auto b15Stopped=gpu.run(b15Input,b15Program,2,&b15Partial,1,false,false,false,false,false,false,false,true,true,true,true,false,true);
+        for(auto& s:b15Stopped)s.low.fault=0xfffffffbu;
+        auto b15BadActual=b15Scratch;
+        compare(b15Stopped,gpu.run(b15Input,b15BadProgram,3,&b15BadActual,1,false,false,false,false,false,false,false,true,true,true,true,false,true));
+        require(b15Partial==b15BadActual,"B15 rejected handler mutated state");
+        std::cout<<"B15 GPU verification: continuous timed timer IRQ entry, synthetic BIOS instructions, acknowledgement, return and resumed ROM matched across three resident dispatches.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif

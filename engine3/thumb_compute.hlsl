@@ -295,15 +295,41 @@ void timed_main(uint3 id : SV_DispatchThreadID){
     if(id.x>=lanes)return;
     ExtendedState s=extendedInitial[id.x],hw=s;
     bool ramEnabled=branchMode>=6u;
-    bool ioEnabled=branchMode==7u||branchMode==8u;
-    bool controlEnabled=branchMode==8u;
-    uint base=id.x*(ramEnabled?73748u:64u),words=length-4u;
+    bool irqEnabled=branchMode==9u;
+    bool ioEnabled=branchMode>=7u;
+    bool controlEnabled=branchMode>=8u;
+    uint base=id.x*(irqEnabled?73754u:ramEnabled?73748u:64u),words=length-4u-(irqEnabled?8192u:0u);
+    IrqBank bank;
+    bank.cpsr=0u;bank.userSP=0u;bank.userLR=0u;bank.irqSP=0u;bank.irqLR=0u;bank.spsr=0u;
+    if(irqEnabled){
+        uint bi=base+73748u;
+        bank.cpsr=scratchRam[bi];bank.userSP=scratchRam[bi+1u];bank.userLR=scratchRam[bi+2u];
+        bank.irqSP=scratchRam[bi+3u];bank.irqLR=scratchRam[bi+4u];bank.spsr=scratchRam[bi+5u];
+    }
     [unroll] for(uint r=0u;r<15u;++r)ext_write(hw,r,scratchRam[base+r]);
     hw.low.flags=scratchRam[base+15u];hw.low.reserved=scratchRam[base+16u];
     hw.low.steps=scratchRam[base+17u];hw.low.fault=scratchRam[base+18u];hw.padding=scratchRam[base+19u];
     [loop] for(uint i=0u;i<budget;++i){
         if(s.low.fault!=0u)break;
-        if(controlEnabled&&timer_irq_pending(hw)){s.low.fault=0xfffffff6u;break;}
+        if(irqEnabled){
+            if(!irq_state_valid(s,bank)){s.low.fault=0xfffffff6u;break;}
+            if(timer_irq_pending(hw)&&(bank.cpsr&128u)==0u){
+                if(!timed_irq_enter(s,hw,bank,words))break;
+                continue;
+            }
+            uint address=mapped_half_address(s.low.reserved);
+            if((bank.cpsr&31u)==18u){
+                if(!bios_code_region(address)||(address&3u)!=0u||address>0x3ffcu){
+                    s.low.fault=0xfffffffeu;break;
+                }
+                uint ix=4u+words+(address>>1);
+                uint handlerOp=(program[ix]&65535u)|((program[ix+1u]&65535u)<<16);
+                if(!timed_irq_handler_step(s,hw,bank,handlerOp,words,program[0],program[1],program[2],program[3]))break;
+                continue;
+            }
+            uint mode=bank.cpsr&31u;
+            if(mode!=16u&&mode!=31u){s.low.fault=0xfffffff6u;break;}
+        }else if(controlEnabled&&timer_irq_pending(hw)){s.low.fault=0xfffffff6u;break;}
         uint pc=s.low.reserved;
         if(s.padding>1u||pc>=words||(s.padding==1u&&((pc&1u)!=0u||words-pc<2u))){
             s.low.fault=0xfffffffeu;break;
@@ -321,6 +347,12 @@ void timed_main(uint3 id : SV_DispatchThreadID){
             if(!timed_ram_step(s,hw,op,oldWord,newWord,program[1],program[3]))break;
             if(a.load==0u)scratchRam[ix]=newWord;
         }else if(!timed_register_step(s,hw,op,words,program[0],program[1],program[2],program[3]))break;
+        if(irqEnabled)irq_sync_status(s,bank);
+    }
+    if(irqEnabled){
+        uint bi=base+73748u;
+        scratchRam[bi]=bank.cpsr;scratchRam[bi+1u]=bank.userSP;scratchRam[bi+2u]=bank.userLR;
+        scratchRam[bi+3u]=bank.irqSP;scratchRam[bi+4u]=bank.irqLR;scratchRam[bi+5u]=bank.spsr;
     }
     [unroll] for(uint r=0u;r<15u;++r)scratchRam[base+r]=ext_read(hw,r);
     scratchRam[base+15u]=hw.low.flags;scratchRam[base+16u]=hw.low.reserved;
