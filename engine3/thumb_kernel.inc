@@ -733,8 +733,12 @@ FN ArmBlock decode_arm_block_bus(ExtendedState s,uint op,uint dataLimit){
     bool up=(op&0x00800000u)!=0u,pre=(op&0x01000000u)!=0u;
     b.startAddress=up?base+(pre?4u:0u):base-bytes+(pre?0u:4u);
     b.nextBase=up?base+bytes:base-bytes;
+    if((base&3u)!=0u){
+        if(!ram_code_region(b.startAddress))return b;
+        b.startAddress&=~3u;
+    }
     uint last=b.startAddress+bytes-1u;
-    if((base&3u)!=0u||last<b.startAddress||(last>>24)!=(b.startAddress>>24))return b;
+    if(last<b.startAddress||(last>>24)!=(b.startAddress>>24))return b;
     uint kind=arm_block_bus_kind(b.startAddress,dataLimit);
     if(kind==0u||(b.load==0u&&kind!=1u))return b;
     for(uint i=0u;i<b.count;++i)
@@ -763,4 +767,58 @@ FN uint timer_counter_at(uint counter,uint reload,uint last,uint now,uint presca
     uint value=(counter&65535u)+ticks;
     if(value>=65536u)value=(reload&65535u)+(value-65536u)%(65536u-(reload&65535u));
     return value;
+}
+
+// B8 independent fixed-configuration hardware-clock kernel. This uses the
+// ExtendedState storage ABI only; it is NOT an architectural register file.
+// r0=video phase in 1232*228-cycle frame, r1=elapsed cycles per advance,
+// r2..5=packed reload:counter, r6..9=packed divider phase:control,
+// r10..13=cumulative overflows, r14=completed frames, flags=timer IRQ bits,
+// reserved=elapsed cycle total modulo 2^32. No CPU/MMIO writes or DMA events.
+FN uint clock_divisor(uint control){
+    uint k=control&3u;
+    return k==0u?1u:k==1u?64u:k==2u?256u:1024u;
+}
+FN void clock_advance(INOUT ExtendedState REF s){
+    if(s.low.fault!=0u)return;
+    uint elapsed=ext_read(s,1u),video=ext_read(s,0u);
+    if(elapsed>1048576u||video>=280896u){s.low.fault=0xfffffffdu;return;}
+    // Validate all lanes' configuration before touching any field.
+    for(uint t=0u;t<4u;++t){
+        uint config=ext_read(s,6u+t),control=config&65535u,phase=config>>16;
+        bool cascade=(control&4u)!=0u;
+        if((control&~0xc7u)!=0u||(t==0u&&cascade)||
+            phase>=clock_divisor(control)||((cascade||(control&128u)==0u)&&phase!=0u)){
+            s.low.fault=0xfffffffdu;return;
+        }
+    }
+    uint total=video+elapsed;
+    ext_write(s,0u,total%280896u);
+    ext_write(s,14u,ext_read(s,14u)+total/280896u);
+    uint preceding=0u;
+    for(uint t=0u;t<4u;++t){
+        uint config=ext_read(s,6u+t),control=config&65535u,phase=config>>16;
+        uint packed=ext_read(s,2u+t),counter=packed&65535u,reload=packed>>16;
+        uint ticks=0u,overflows=0u;
+        if((control&128u)!=0u){
+            if((control&4u)!=0u)ticks=preceding;
+            else{
+                uint divisor=clock_divisor(control),sum=phase+elapsed;
+                ticks=sum/divisor;phase=sum%divisor;
+            }
+            uint value=counter+ticks;
+            if(value>=65536u){
+                uint period=65536u-reload,remainder=value-65536u;
+                overflows=1u+remainder/period;
+                value=reload+remainder%period;
+            }
+            counter=value;
+        }
+        ext_write(s,2u+t,(reload<<16)|counter);
+        ext_write(s,6u+t,(phase<<16)|control);
+        ext_write(s,10u+t,ext_read(s,10u+t)+overflows);
+        if(overflows!=0u&&(control&64u)!=0u)s.low.flags|=1u<<t;
+        preceding=overflows;
+    }
+    s.low.reserved+=elapsed;s.low.steps+=1u;
 }

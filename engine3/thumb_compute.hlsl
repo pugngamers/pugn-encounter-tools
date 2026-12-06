@@ -274,3 +274,14 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
     }
     extendedOutput[id.x]=s;
 }
+
+[numthreads(128,1,1)]
+void clock_main(uint3 id : SV_DispatchThreadID){
+    if(id.x>=lanes)return;
+    ExtendedState s=extendedInitial[id.x];
+    [loop] for(uint i=0u;i<budget;++i){
+        clock_advance(s);
+        if(s.low.fault!=0u)break;
+    }
+    extendedOutput[id.x]=s;
+}

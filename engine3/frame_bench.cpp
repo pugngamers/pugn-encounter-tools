@@ -120,7 +120,8 @@ struct Instance {
 struct Prediction {
     ExtendedState s{};
     uint index[16]{},value[16]{},writes=0,flagMask=15u;
-    uint dataAddress=0xffffffffu;
+    uint dataAddress=0xffffffffu,blockAddress=0xffffffffu,blockCount=0;
+    bool blockLoad=false,blockUnaligned=false;
     const char* group="other";
     bool eligible=false;
 };
@@ -174,6 +175,10 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
         } else if(arm_block_opcode(op)){
             p.group="ARM-block-transfer";
             auto b=decode_arm_block_bus(s,op,dataLimit);
+            if(b.count){
+                p.blockAddress=b.startAddress;p.blockCount=b.count;
+                p.blockLoad=b.load!=0u;p.blockUnaligned=(arm_reg(s,b.rn)&3u)!=0u;
+            }
             if(!b.valid){
                 if(op&0x00400000u)p.group="ARM-block-S-fallback";
                 else if((op&65535u)==0u)p.group="ARM-block-empty-fallback";
@@ -317,7 +322,8 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
     unsigned at,unsigned steps,std::map<std::string,std::array<uint64_t,3>>& groups,
     std::map<std::string,std::array<uint64_t,3>>& fetchRegions,
     std::map<std::string,std::array<uint64_t,3>>& dataRegions,
-    std::map<uint,std::array<uint64_t,6>>& mmio){
+    std::map<uint,std::array<uint64_t,6>>& mmio,
+    std::map<std::string,std::array<uint64_t,4>>& blockRegions){
     Instance inst(rom,-1,state);
     for(unsigned f=0;f<at;++f)inst.frame();
     auto* core=inst.core;auto* cpu=static_cast<ARMCore*>(core->cpu);
@@ -335,6 +341,13 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
         auto p=predict(core,rom,thumb,pc,op);
         auto& g=groups[p.group];++g[0];
         auto& fetch=fetchRegions[region_name(pc)];++fetch[0];
+        if(p.blockCount){
+            std::string key=std::string(region_name(p.blockAddress))+(p.blockLoad?"-load":"-store");
+            auto& counts=blockRegions[key];++counts[0];
+            counts[1]+=p.blockCount;
+            if(!p.eligible)++counts[2];
+            if(p.blockUnaligned)++counts[3];
+        }
         std::array<uint64_t,3>* data=nullptr;
         if(p.dataAddress!=0xffffffffu){data=&dataRegions[region_name(p.dataAddress)];++(*data)[0];}
         if((p.dataAddress>>24)==4u){
@@ -386,13 +399,14 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
 static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,bool self){
     std::map<std::string,std::array<uint64_t,3>> groups,fetchRegions,dataRegions;
     std::map<uint,std::array<uint64_t,6>> mmio;
+    std::map<std::string,std::array<uint64_t,4>> blockRegions;
     TraceCounts total;
     const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
     unsigned steps=self?4096:250000;
-    std::cout<<"B7 real ROM instruction trace: ARM block bus and timing shadow\n"
+    std::cout<<"B8 real ROM instruction trace: block-region and timing diagnostics\n"
              <<"No GPU dispatch, cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
     for(unsigned at:windows){
-        auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio);
+        auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio,blockRegions);
         total.sampled+=r.sampled;total.eligible+=r.eligible;total.matched+=r.matched;total.mismatch+=r.mismatch;
         total.events+=r.events;total.arm+=r.arm;total.thumb+=r.thumb;total.undefinedCarry+=r.undefinedCarry;
         for(unsigned k=0;k<2;++k){total.timingSamples[k]+=r.timingSamples[k];total.timingMatches[k]+=r.timingMatches[k];}
@@ -411,6 +425,8 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     for(const auto& row:mmio)std::cout<<"MMIO_REGISTER offset=0x"<<std::hex<<row.first<<std::dec
         <<" read8="<<row.second[0]<<" read16="<<row.second[1]<<" read32="<<row.second[2]
         <<" write8="<<row.second[3]<<" write16="<<row.second[4]<<" write32="<<row.second[5]<<"\n";
+    for(const auto& row:blockRegions)std::cout<<"BLOCK_REGION "<<row.first<<" instructions="<<row.second[0]
+        <<" requested_words="<<row.second[1]<<" fallback="<<row.second[2]<<" unaligned_base="<<row.second[3]<<"\n";
     for(unsigned k=0;k<2;++k)std::cout<<"TIMING_SHADOW "<<(k==0?"VCOUNT":"TM3CNT_L")
         <<" samples="<<total.timingSamples[k]<<" matched="<<total.timingMatches[k]
         <<" mismatches="<<total.timingSamples[k]-total.timingMatches[k]

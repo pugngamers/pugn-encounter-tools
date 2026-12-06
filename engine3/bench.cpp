@@ -438,7 +438,7 @@ static void check(HRESULT hr,const char* message) {
 class DirectCompute {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader,mixedShader;
+    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader,mixedShader,clockShader;
 public:
     explicit DirectCompute(const std::filesystem::path& source,bool warp,int adapterIndex) {
         ComPtr<IDXGIAdapter1> adapter;
@@ -507,17 +507,24 @@ public:
         if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
         check(hr,"Compile mixed-mode shader");
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&mixedShader),"Create mixed-mode shader");
+        code.Reset();errors.Reset();
+        hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
+            "clock_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+        if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
+        check(hr,"Compile hardware clock shader");
+        check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&clockShader),"Create hardware clock shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!clockMode||(ext&&budget&&!ram&&!fullRam&&!tiled&&!armMode&&!mixedMode&&!biosEnabled),"invalid clock dimensions");
         require(!biosEnabled||(mixedMode&&program.size()>8192&&!tiled),"invalid BIOS image parameters");
         require(!mixedMode||(ext&&ram&&fullRam&&budget&&!armMode),"mixed mode dimensions");
         require(!armMode||(ext&&budget&&(!ram||fullRam)),"ARM mode dimensions");
-        require(!ext||armMode||(fullRam&&ram&&budget),"extended mode requires mapped RAM");
+        require(!ext||armMode||clockMode||(fullRam&&ram&&budget),"extended mode requires mapped RAM");
         require(!fullRam||(ram&&!tiled&&in.size()<=256),"mapped RAM work limit");
         require(dispatches>=1&&dispatches<=4&&(!tiled||ram)&&
-                (dispatches==1||((ram||armMode)&&budget>0)),"invalid resident compute parameters");
+                (dispatches==1||((ram||armMode||clockMode)&&budget>0)),"invalid resident compute parameters");
         std::vector<uint> packedRam;
         if(tiled)packedRam=tile_ram(*ram,in.size());
         auto* gpuRam=tiled?&packedRam:ram;
@@ -564,7 +571,7 @@ public:
         ID3D11ShaderResourceView* views[]={ext?nullptr:inView.Get(),codeView.Get(),ext?inView.Get():nullptr};
         ID3D11UnorderedAccessView* outputs[]={ext?nullptr:outView.Get(),ramView.Get(),ext?outView.Get():nullptr};
         ID3D11Buffer* cb[]={constants.Get()};
-        context->CSSetShader(mixedMode?mixedShader.Get():armMode?(ram?armRamShader.Get():armShader.Get()):ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
+        context->CSSetShader(clockMode?clockShader.Get():mixedMode?mixedShader.Get():armMode?(ram?armRamShader.Get():armShader.Get()):ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
         context->CSSetConstantBuffers(0,1,cb);
         ID3D11ShaderResourceView* emptyViews[3]={};ID3D11UnorderedAccessView* emptyOut[3]={};
         // Immediate context orders the dispatches. Unbind both views between
@@ -1022,6 +1029,77 @@ int main(int argc,char** argv) try {
         timer_counter_at(0xfffe,0xfffe,0xfffffff0u,0x14u,0)==0xfffeu,
         "B7 timer arithmetic");
     std::cout<<"B7 CPU verification: block PC loads/stores, ROM loads, writeback overlap, atomic faults and timer arithmetic matched.\n";
+    // B8: isolated clock model vs independent per-cycle reference.
+    std::vector<ExtendedState> b8ClockIn(257);
+    std::mt19937 b8rng(0x50384742u);
+    const uint b8divisors[]={1u,64u,256u,1024u};
+    for(size_t lane=0;lane<b8ClockIn.size();++lane){
+        auto& s=b8ClockIn[lane];
+        ext_write(s,0,b8rng()%280896u);ext_write(s,1,b8rng()%4097u);
+        for(uint t=0;t<4;++t){
+            uint control=(b8rng()&3u)|((b8rng()&1u)?64u:0u)|((b8rng()%5u)?128u:0u);
+            if(t&&(b8rng()&1u))control|=4u;
+            uint phase=(control&128u)&&!(control&4u)?b8rng()%b8divisors[control&3u]:0u;
+            uint reload=lane%3u==0u?65535u-b8rng()%64u:b8rng()&65535u;
+            uint counter=lane%2u==0u?65535u-b8rng()%64u:b8rng()&65535u;
+            ext_write(s,2+t,(reload<<16)|counter);
+            ext_write(s,6+t,(phase<<16)|control);
+        }
+    }
+    // Known boundary: frame wraps; timer 0 overflow cascades through 1..3.
+    auto& b8boundary=b8ClockIn[0];
+    b8boundary=ExtendedState{};
+    ext_write(b8boundary,0,280895u);ext_write(b8boundary,1,1u);
+    for(uint t=0;t<4;++t){
+        ext_write(b8boundary,2+t,0xffffffffu);
+        ext_write(b8boundary,6+t,t?0xc4u:0xc0u);
+    }
+    auto b8single=b8boundary;clock_advance(b8single);
+    require(ext_read(b8single,0)==0&&ext_read(b8single,14)==1&&b8single.low.flags==15,
+        "B8 known video/timer cascade");
+    for(uint t=0;t<4;++t)require(ext_read(b8single,10+t)==1&&ext_read(b8single,2+t)==0xffffffffu,
+        "B8 known reload/cascade");
+    auto b8ClockExpected=b8ClockIn;
+    for(auto& s:b8ClockExpected)for(uint pass=0;pass<3;++pass){
+        for(uint cycle=0;cycle<ext_read(s,1);++cycle){
+            uint video=ext_read(s,0)+1;
+            if(video==280896u){video=0;ext_write(s,14,ext_read(s,14)+1);}
+            ext_write(s,0,video);
+            bool carry=false;
+            for(uint t=0;t<4;++t){
+                uint config=ext_read(s,6+t),control=config&65535u,phase=config>>16;
+                bool tick=false;
+                if(control&128u){
+                    if(control&4u)tick=carry;
+                    else if(++phase==b8divisors[control&3u]){phase=0;tick=true;}
+                }
+                carry=false;
+                if(tick){
+                    uint packed=ext_read(s,2+t),counter=packed&65535u;
+                    if(counter==65535u){
+                        counter=packed>>16;carry=true;
+                        ext_write(s,10+t,ext_read(s,10+t)+1);
+                        if(control&64u)s.low.flags|=1u<<t;
+                    }else ++counter;
+                    ext_write(s,2+t,(packed&0xffff0000u)|counter);
+                }
+                ext_write(s,6+t,(phase<<16)|control);
+            }
+        }
+        s.low.steps++;s.low.reserved+=ext_read(s,1);
+    }
+    auto b8ClockCpu=b8ClockIn;
+    for(auto& s:b8ClockCpu)for(uint pass=0;pass<3;++pass)clock_advance(s);
+    compare(b8ClockExpected,b8ClockCpu);
+    std::vector<ExtendedState> b8ClockFaults(3,b8boundary);
+    ext_write(b8ClockFaults[0],0,280896u);
+    ext_write(b8ClockFaults[1],1,1048577u);
+    ext_write(b8ClockFaults[2],6,0xc4u);
+    auto b8FaultExpected=b8ClockFaults;
+    for(auto& s:b8FaultExpected)s.low.fault=0xfffffffdu;
+    auto b8FaultCpu=b8ClockFaults;for(auto& s:b8FaultCpu)clock_advance(s);
+    compare(b8FaultExpected,b8FaultCpu);
+    std::cout<<"B8 CPU verification: four timers, cascades, prescalers, reloads, IRQ flags, video phase and atomic faults matched independent cycle reference.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -1310,6 +1388,9 @@ int main(int argc,char** argv) try {
         compare(b7BlockExpected,gpu.run(b7BlockIn,b7BlockCode,1,&b7BlockActualMem,1,false,true,false,true));
         require(b7BlockActualMem==b7BlockExpectedMem,"B7 GPU block bus RAM mismatch");
         std::cout<<"B7 GPU verification: ARM block PC loads/stores, immutable ROM loads, base overlap and atomic faults matched.\n";
+        compare(b8ClockExpected,gpu.run(b8ClockIn,{0u},1,nullptr,3,false,false,false,false,false,true));
+        compare(b8FaultExpected,gpu.run(b8ClockFaults,{0u},1,nullptr,1,false,false,false,false,false,true));
+        std::cout<<"B8 GPU verification: independent four-timer and video clock model matched cycle reference across three resident dispatches.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
