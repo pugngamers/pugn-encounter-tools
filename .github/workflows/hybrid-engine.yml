@@ -19,7 +19,7 @@ jobs:
           ref: 26b7884bc25a5933960f3cdcd98bac1ae14d42e2
           path: mgba-reference
           persist-credentials: false
-      - run: cmake -S engine3 -B build-engine3 -A x64 -DPUGN_WARP_TEST=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "-DMGBA_SOURCE=${{ github.workspace }}/mgba-reference"
+      - run: cmake -S engine3 -B build-engine3 -A x64 -DPUGN_WARP_TEST=ON "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DMGBA_SOURCE=${{ github.workspace }}/mgba-reference"
       - run: cmake --build build-engine3 --config Release
       - run: ctest --test-dir build-engine3 -C Release --output-on-failure
       - run: python -m py_compile engine3/baseline_mgba.py
