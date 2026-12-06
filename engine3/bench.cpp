@@ -540,8 +540,9 @@ public:
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&fifoShader),"Create direct sound FIFO shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false,bool irqMode=false,bool timedIrq=false,bool dmaMode=false,bool timedDma=false,bool romDma=false,bool fifoMode=false,bool unifiedMode=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false,bool irqMode=false,bool timedIrq=false,bool dmaMode=false,bool timedDma=false,bool romDma=false,bool fifoMode=false,bool unifiedMode=false,bool integratedAudio=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!integratedAudio||unifiedMode,"invalid integrated audio dimensions");
         require(!unifiedMode||(timedIrq&&timedDma&&romDma&&!fifoMode),"invalid unified mode dimensions");
         require(!fifoMode||(ext&&fullRam&&ram&&budget&&!tiled&&!armMode&&!mixedMode&&!biosEnabled&&!clockMode&&!graphicsEnabled&&!timedMode&&!irqMode&&!dmaMode&&!romDma),"invalid FIFO dimensions");
         require(!romDma||timedDma,"invalid ROM DMA dimensions");
@@ -596,12 +597,12 @@ public:
         ComPtr<ID3D11Buffer> ramBuffer;
         ComPtr<ID3D11UnorderedAccessView> ramView;
         if(ram) {
-            require(ram->size()==in.size()*(fifoMode?73768u:timedMemory?(timedDma?(unifiedMode?98850u:98844u):workramWords+(timedIrq?26u:20u)):fullRam?workramWords+(graphicsEnabled?512u:0u):ramWords)&&budget>0,"invalid GPU RAM dimensions");
+            require(ram->size()==in.size()*(fifoMode?73768u:timedMemory?(timedDma?(unifiedMode?(integratedAudio?98890u:98850u):98844u):workramWords+(timedIrq?26u:20u)):fullRam?workramWords+(graphicsEnabled?512u:0u):ramWords)&&budget>0,"invalid GPU RAM dimensions");
             ramBuffer=buffer((UINT)(gpuRam->size()*sizeof(uint)),sizeof(uint),D3D11_BIND_UNORDERED_ACCESS,gpuRam->data());
             ud.Buffer.NumElements=(UINT)gpuRam->size();
             check(device->CreateUnorderedAccessView(ramBuffer.Get(),&ud,&ramView),"Create RAM UAV");
         }
-        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),unifiedMode?12u:romDma?11u:timedDma?10u:timedIrq?9u:timedControl?8u:timedIo?7u:timedMemory?6u:graphicsEnabled?(biosEnabled?5u:4u):biosEnabled?3u:tiled?2u:budget?1u:0u};
+        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),integratedAudio?13u:unifiedMode?12u:romDma?11u:timedDma?10u:timedIrq?9u:timedControl?8u:timedIo?7u:timedMemory?6u:graphicsEnabled?(biosEnabled?5u:4u):biosEnabled?3u:tiled?2u:budget?1u:0u};
         D3D11_BUFFER_DESC cd{};cd.ByteWidth=sizeof(params);cd.Usage=D3D11_USAGE_DEFAULT;cd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SUBRESOURCE_DATA pd{};pd.pSysMem=params;
         ComPtr<ID3D11Buffer> constants;check(device->CreateBuffer(&cd,&pd,&constants),"Create parameters");
@@ -1790,6 +1791,67 @@ int main(int argc,char** argv) try {
         for(uint r=0;r<8u;++r)mem[b17Desc+r]=d.low.r[r];
     }
     std::cout<<"B20 CPU verification: combined DMA3 and timer IRQ, bus ownership until DMA completion, simultaneous IF flags, acknowledgement and CPU resume matched known 47-cycle trace.\n";
+    // B21 extends B20's three lanes with preconfigured audio queues.
+    // Timer0 overflows once at cycle 20; timer1 every ten cycles (four).
+    // A has 16 initial bytes, B empty. Each refills once. Audio work units
+    // consume no modeled cycles; 11 base units + 5 sample units = 16.
+    constexpr size_t b21Stride=98890u,b21A=98850u,b21B=98870u;
+    auto b21Input=b20Input,b21Expected=b20Expected;
+    std::vector<uint> b21Ram(b21Input.size()*b21Stride,0u),b21Mem=b21Ram;
+    for(size_t i=0;i<b21Input.size();++i){
+        auto* original=b21Ram.data()+i*b21Stride;
+        auto* expected=b21Mem.data()+i*b21Stride;
+        std::copy_n(b20Ram.data()+i*b20Stride,b20Stride,original);
+        std::copy_n(b20Mem.data()+i*b20Stride,b20Stride,expected);
+        // Timer1 independent of timer0: enabled, no interrupt, period 10.
+        original[3]=0xfff6fff6u;original[7]=0x80u;
+        expected[3]=0xfff6fffdu;expected[7]=0x80u;expected[11]=4u;
+        // Independent source words in IWRAM, not touched by DMA3.
+        for(uint w=0;w<8u;++w){
+            uint val=0x04030201u+0x04040404u*w+0x01010101u*(uint)i;
+            original[20u+65536u+w]=expected[20u+65536u+w]=val;
+        }
+        ExtendedState a{},b{};
+        a.r9=16u;a.r10=0x03000000u;a.low.flags=1u;
+        b.r10=0x03000010u;b.low.flags=1u;b.padding=1u;
+        for(uint w=0;w<4;++w)a.low.r[w]=0x14131211u+0x04040404u*w;
+        b10Pack(a,original+b21A);b10Pack(b,original+b21B);
+        auto qa=a,qb=b;
+        // Feed independently known timer deltas into the shared service.
+        ExtendedState hw{};ext_write(hw,10u,1u);ext_write(hw,11u,4u);
+        auto service=[&](ExtendedState& q){
+            uint mask=0u;
+            require(fifo21_prepare(hw,q,mask),"B21 pending sample");
+            if(mask){
+                uint ix=20u+block_index(q.r10);
+                fifo19_refill(q,original[ix],original[ix+1u],original[ix+2u],original[ix+3u]);
+            }
+        };
+        service(qa);
+        for(uint n=0;n<4u;++n)service(qb);
+        // Check exact bytes, ring positions, consumption and refill counts.
+        // A consumes initial 0x11, appends 16 bytes at indices 16..31.
+        // B underflows first, refills, then consumes three source bytes.
+        require(qa.r8==1u&&qa.r9==31u&&qa.r11==1u&&qa.r12==0u&&qa.lr==0x11u&&
+            qa.sp==1u&&qa.r10==0x03000010u&&qa.low.reserved==1u&&qa.low.steps==1u&&
+            qb.r8==3u&&qb.r9==13u&&qb.r11==3u&&qb.r12==1u&&qb.lr==0x13u+i&&
+            qb.sp==1u&&qb.r10==0x03000020u&&qb.low.reserved==4u&&qb.low.steps==4u,
+            "B21 known queue state");
+        for(uint w=0;w<4u;++w){
+            require(qa.low.r[w]==a.low.r[w]&&qa.low.r[w+4u]==original[20u+65536u+w]&&
+                qb.low.r[w]==original[20u+65540u+w],"B21 known queue bytes");
+        }
+        require(fifo21_pending(hw,qa)==0u&&fifo21_pending(hw,qb)==0u,"B21 fully drained");
+        b10Pack(qa,expected+b21A);b10Pack(qb,expected+b21B);
+        auto bad=a;bad.r10=0x04000000u;auto unchanged=bad;uint mask=0u;
+        require(!fifo21_prepare(hw,bad,mask)&&identical(bad,unchanged),"B21 invalid refill atomic rejection");
+    }
+    // Bad source: first B pulse occurs during second setup store at t=12.
+    // Fault at the next work unit; the already committed CPU/clock remains.
+    std::vector<ExtendedState> b21BadInput{b21Input[0]};
+    std::vector<uint> b21BadRam(b21Ram.begin(),b21Ram.begin()+b21Stride);
+    b21BadRam[b21B+10u]=0x04000000u;
+    std::cout<<"B21 CPU verification: independently counted pending timer samples, exact audio bytes, dual refills, overflow accounting and atomic invalid-source rejection matched known sequence.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -2179,6 +2241,25 @@ int main(int argc,char** argv) try {
         compare(b20Expected,gpu.run(b20Partial,b20Program,2,&b20Actual,3,false,false,false,false,false,false,false,true,true,true,true,false,true,false,true,true,false,true));
         require(b20Actual==b20Mem,"B20 unified partition mismatch");
         std::cout<<"B20 GPU verification: unified DMA3/timer IRQ execution, deferred entry during active DMA, shared IF acknowledgement, synthetic BIOS return and CPU resume matched known trace across dispatch boundaries.\n";
+        auto b21Actual=b21Ram;
+        compare(b21Expected,gpu.run(b21Input,b20Program,4,&b21Actual,4,false,false,false,false,false,false,false,true,true,true,true,false,true,false,true,true,false,true,true));
+        require(b21Actual==b21Mem,"B21 integrated audio memory/clock/bank mismatch");
+        // Deliberately split exactly at a pending sample boundary.
+        b21Actual=b21Ram;
+        auto b21Partial=gpu.run(b21Input,b20Program,2,&b21Actual,1,false,false,false,false,false,false,false,true,true,true,true,false,true,false,true,true,false,true,true);
+        for(size_t i=0;i<b21Input.size();++i){
+            require(b21Partial[i].low.steps==2u&&b21Actual[i*b21Stride+11u]==1u&&
+                b21Actual[i*b21Stride+b21B+16u]==0u,"B21 pending across dispatch");
+        }
+        compare(b21Expected,gpu.run(b21Partial,b20Program,7,&b21Actual,2,false,false,false,false,false,false,false,true,true,true,true,false,true,false,true,true,false,true,true));
+        require(b21Actual==b21Mem,"B21 partitioned scheduler mismatch");
+        auto b21BadActual=b21BadRam;
+        auto b21Before=gpu.run(b21BadInput,b20Program,2,&b21BadActual,1,false,false,false,false,false,false,false,true,true,true,true,false,true,false,true,true,false,true,true);
+        auto b21BadExpected=b21Before;b21BadExpected[0].low.fault=0xfffffffdu;
+        auto b21BeforeMem=b21BadActual;
+        compare(b21BadExpected,gpu.run(b21Before,b20Program,1,&b21BadActual,1,false,false,false,false,false,false,false,true,true,true,true,false,true,false,true,true,false,true,true));
+        require(b21BadActual==b21BeforeMem,"B21 invalid audio changed committed hardware");
+        std::cout<<"B21 GPU verification: shared CPU/DMA/IRQ clock with dual timer-driven audio queues, pending samples across dispatches, exact queue bytes and invalid refill stop matched known trace.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif

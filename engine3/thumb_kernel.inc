@@ -1381,3 +1381,24 @@ FN void dma20_latch(INOUT ExtendedState REF hw,INOUT ExtendedState REF d){
     hw.low.flags|=d.low.r[4]&0xf00u;
     d.low.r[4]&=~0xf00u;
 }
+
+// B21: service one pending timer overflow per scheduler work unit.
+// Queue reserved field is the last consumed cumulative timer overflow.
+// Unsigned counter comparison handles wrapping; the caller bounds backlog.
+// Audio service is deliberately zero modeled cycles, NOT DMA bus arbitration.
+FN uint fifo21_pending(ExtendedState hw,ExtendedState q){
+    return ext_read(hw,10u+q.padding)-q.low.reserved;
+}
+FN bool fifo21_prepare(ExtendedState hw,INOUT ExtendedState REF q,INOUT uint REF refill){
+    refill=0u;
+    if(!fifo19_valid(q)||hw.low.fault!=0u)return false;
+    uint pending=fifo21_pending(hw,q);
+    if(pending==0u||pending>1048576u)return false;
+    ExtendedState next=q;
+    fifo19_sample(next);++next.low.reserved;
+    if(fifo19_need(next,true)){
+        if(!dma_range(next.r10,0u,4u,4u))return false;
+        refill=1u;
+    }
+    q=next;return true;
+}

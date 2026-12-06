@@ -290,19 +290,78 @@ void clock_main(uint3 id : SV_DispatchThreadID){
 // B10 private clock storage uses the existing 64-word scratch stride.
 // Words 0..14: clock registers; 15..19: flags, elapsed, steps, fault, padding.
 // The program prefix supplies explicit fixed wait counts for this test path.
+ExtendedState fifo19_load(uint base){
+    // FXC requires a fully initialized inout struct. Load every member
+    // directly rather than forcing an unroll of dynamic register setters.
+    ExtendedState q;
+    q.low.r[0]=scratchRam[base+0u];
+    q.low.r[1]=scratchRam[base+1u];
+    q.low.r[2]=scratchRam[base+2u];
+    q.low.r[3]=scratchRam[base+3u];
+    q.low.r[4]=scratchRam[base+4u];
+    q.low.r[5]=scratchRam[base+5u];
+    q.low.r[6]=scratchRam[base+6u];
+    q.low.r[7]=scratchRam[base+7u];
+    q.r8=scratchRam[base+8u];
+    q.r9=scratchRam[base+9u];
+    q.r10=scratchRam[base+10u];
+    q.r11=scratchRam[base+11u];
+    q.r12=scratchRam[base+12u];
+    q.sp=scratchRam[base+13u];
+    q.lr=scratchRam[base+14u];
+    q.low.flags=scratchRam[base+15u];q.low.reserved=scratchRam[base+16u];
+    q.low.steps=scratchRam[base+17u];q.low.fault=scratchRam[base+18u];q.padding=scratchRam[base+19u];
+    return q;
+}
+void fifo19_save(uint base,ExtendedState q){
+    scratchRam[base+0u]=q.low.r[0];
+    scratchRam[base+1u]=q.low.r[1];
+    scratchRam[base+2u]=q.low.r[2];
+    scratchRam[base+3u]=q.low.r[3];
+    scratchRam[base+4u]=q.low.r[4];
+    scratchRam[base+5u]=q.low.r[5];
+    scratchRam[base+6u]=q.low.r[6];
+    scratchRam[base+7u]=q.low.r[7];
+    scratchRam[base+8u]=q.r8;
+    scratchRam[base+9u]=q.r9;
+    scratchRam[base+10u]=q.r10;
+    scratchRam[base+11u]=q.r11;
+    scratchRam[base+12u]=q.r12;
+    scratchRam[base+13u]=q.sp;
+    scratchRam[base+14u]=q.lr;
+    scratchRam[base+15u]=q.low.flags;scratchRam[base+16u]=q.low.reserved;
+    scratchRam[base+17u]=q.low.steps;scratchRam[base+18u]=q.low.fault;scratchRam[base+19u]=q.padding;
+}
+void fifo19_read_burst(uint base,inout ExtendedState q){
+    uint address=q.r10;
+    fifo19_refill(q,scratchRam[base+block_index(address)],scratchRam[base+block_index(address+4u)],
+        scratchRam[base+block_index(address+8u)],scratchRam[base+block_index(address+12u)]);
+}
+
+bool fifo21_service(uint ramBase,ExtendedState hw,inout ExtendedState q){
+    uint refill=0u;
+    if(!fifo21_prepare(hw,q,refill))return false;
+    if(refill!=0u)fifo19_read_burst(ramBase,q);
+    return true;
+}
 [numthreads(128,1,1)]
 void timed_main(uint3 id : SV_DispatchThreadID){
     if(id.x>=lanes)return;
     ExtendedState s=extendedInitial[id.x],hw=s;
     bool ramEnabled=branchMode>=6u;
-    bool unified=branchMode==12u;
+    bool audioEnabled=branchMode==13u;
+    bool unified=branchMode==12u||audioEnabled;
     bool dmaEnabled=branchMode==10u||branchMode==11u||unified;
     bool romDmaEnabled=branchMode==11u||unified;
     bool irqEnabled=branchMode==9u||unified;
     bool ioEnabled=branchMode>=7u;
     bool controlEnabled=branchMode>=8u;
-    uint base=id.x*(unified?98850u:dmaEnabled?98844u:irqEnabled?73754u:ramEnabled?73748u:64u),words=length-4u-(irqEnabled?8192u:0u);
+    uint base=id.x*(audioEnabled?98890u:unified?98850u:dmaEnabled?98844u:irqEnabled?73754u:ramEnabled?73748u:64u),words=length-4u-(irqEnabled?8192u:0u);
     uint bankOffset=unified?98844u:73748u;
+    ExtendedState qa=s,qb=s;
+    if(audioEnabled){
+        qa=fifo19_load(base+98850u);qb=fifo19_load(base+98870u);
+    }
     ExtendedState d=s;d.padding=3u;d.low.steps=0u;
     if(dmaEnabled){
         [unroll] for(uint r=0u;r<8u;++r)d.low.r[r]=scratchRam[base+98836u+r];
@@ -319,6 +378,19 @@ void timed_main(uint3 id : SV_DispatchThreadID){
     hw.low.steps=scratchRam[base+17u];hw.low.fault=scratchRam[base+18u];hw.padding=scratchRam[base+19u];
     [loop] for(uint i=0u;i<budget;++i){
         if(s.low.fault!=0u)break;
+        // Drain pending timer samples before the next CPU/DMA work unit.
+        // A then B is a deterministic model, not native audio arbitration.
+        if(audioEnabled){
+            if(!fifo19_valid(qa)||!fifo19_valid(qb)){s.low.fault=0xfffffffdu;break;}
+            if(fifo21_pending(hw,qa)!=0u){
+                if(!fifo21_service(base+20u,hw,qa)){s.low.fault=0xfffffffdu;break;}
+                continue;
+            }
+            if(fifo21_pending(hw,qb)!=0u){
+                if(!fifo21_service(base+20u,hw,qb)){s.low.fault=0xfffffffdu;break;}
+                continue;
+            }
+        }
         if(dmaEnabled){
             if((d.low.r[3]&0x8000u)!=0u){
                 uint a=d.low.r[0],dst=d.low.r[1],bytes=(d.low.r[3]&1024u)!=0u?4u:2u;
@@ -383,6 +455,7 @@ void timed_main(uint3 id : SV_DispatchThreadID){
         }else if(!timed_register_step(s,hw,op,words,program[0],program[1],program[2],program[3]))break;
         if(irqEnabled)irq_sync_status(s,bank);
     }
+    if(audioEnabled){fifo19_save(base+98850u,qa);fifo19_save(base+98870u,qb);}
     if(dmaEnabled){
         [unroll] for(uint r=0u;r<8u;++r)scratchRam[base+98836u+r]=d.low.r[r];
     }
@@ -443,53 +516,6 @@ void dma_main(uint3 id : SV_DispatchThreadID){
 
 // B19 two private audio queues and shared timer clock per lane. Read-only
 // work RAM at words 0..73727, queue records at 73728 and 73748.
-ExtendedState fifo19_load(uint base){
-    // FXC requires a fully initialized inout struct. Load every member
-    // directly rather than forcing an unroll of dynamic register setters.
-    ExtendedState q;
-    q.low.r[0]=scratchRam[base+0u];
-    q.low.r[1]=scratchRam[base+1u];
-    q.low.r[2]=scratchRam[base+2u];
-    q.low.r[3]=scratchRam[base+3u];
-    q.low.r[4]=scratchRam[base+4u];
-    q.low.r[5]=scratchRam[base+5u];
-    q.low.r[6]=scratchRam[base+6u];
-    q.low.r[7]=scratchRam[base+7u];
-    q.r8=scratchRam[base+8u];
-    q.r9=scratchRam[base+9u];
-    q.r10=scratchRam[base+10u];
-    q.r11=scratchRam[base+11u];
-    q.r12=scratchRam[base+12u];
-    q.sp=scratchRam[base+13u];
-    q.lr=scratchRam[base+14u];
-    q.low.flags=scratchRam[base+15u];q.low.reserved=scratchRam[base+16u];
-    q.low.steps=scratchRam[base+17u];q.low.fault=scratchRam[base+18u];q.padding=scratchRam[base+19u];
-    return q;
-}
-void fifo19_save(uint base,ExtendedState q){
-    scratchRam[base+0u]=q.low.r[0];
-    scratchRam[base+1u]=q.low.r[1];
-    scratchRam[base+2u]=q.low.r[2];
-    scratchRam[base+3u]=q.low.r[3];
-    scratchRam[base+4u]=q.low.r[4];
-    scratchRam[base+5u]=q.low.r[5];
-    scratchRam[base+6u]=q.low.r[6];
-    scratchRam[base+7u]=q.low.r[7];
-    scratchRam[base+8u]=q.r8;
-    scratchRam[base+9u]=q.r9;
-    scratchRam[base+10u]=q.r10;
-    scratchRam[base+11u]=q.r11;
-    scratchRam[base+12u]=q.r12;
-    scratchRam[base+13u]=q.sp;
-    scratchRam[base+14u]=q.lr;
-    scratchRam[base+15u]=q.low.flags;scratchRam[base+16u]=q.low.reserved;
-    scratchRam[base+17u]=q.low.steps;scratchRam[base+18u]=q.low.fault;scratchRam[base+19u]=q.padding;
-}
-void fifo19_read_burst(uint base,inout ExtendedState q){
-    uint address=q.r10;
-    fifo19_refill(q,scratchRam[base+block_index(address)],scratchRam[base+block_index(address+4u)],
-        scratchRam[base+block_index(address+8u)],scratchRam[base+block_index(address+12u)]);
-}
 [numthreads(128,1,1)]
 void fifo_main(uint3 id : SV_DispatchThreadID){
     if(id.x>=lanes)return;
