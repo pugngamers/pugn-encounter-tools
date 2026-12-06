@@ -381,11 +381,32 @@ static uint memory_cycle_probe(mCore* core,bool thumb,uint op,uint pc,const Pred
     }
     return single_transfer_cycles((uint)fetchNonseq,(uint)nonseq,load);
 }
+struct ControlWriteProbe {uint offset=0xffffffffu,value=0;};
+static ControlWriteProbe control_write_probe(mCore* core,bool thumb,uint op,uint address){
+    ControlWriteProbe p;
+    if(!thumb||((op&0xf800u)!=0x8000u&&(op&0xfe00u)!=0x5200u))return p;
+    if((address>>24)!=4u||(address&1u)!=0u)return p;
+    uint off=address&0x00ffffffu;
+    if(!((off>=0x100u&&off<=0x10eu)||off==0x200u||off==0x202u||off==0x208u))return p;
+    auto* gba=static_cast<GBA*>(core->board);
+    auto* cpu=static_cast<ARMCore*>(core->cpu);
+    p.offset=off;p.value=(uint)cpu->gprs[op&7u]&65535u;
+    if(off>=0x100u&&off<=0x10eu&&(off&2u)!=0u)p.value&=0xc7u;
+    if(off==0x202u)p.value=gba->memory.io[off>>1]&~p.value;
+    if(off==0x208u)p.value&=1u;
+    return p;
+}
+static uint control_write_actual(mCore* core,uint off){
+    auto* gba=static_cast<GBA*>(core->board);
+    if(off>=0x100u&&off<=0x10cu&&(off&2u)==0u)return gba->timers[(off-0x100u)>>2].reload;
+    return gba->memory.io[off>>1];
+}
 struct TraceCounts {
     uint64_t sampled=0,eligible=0,matched=0,mismatch=0,events=0,arm=0,thumb=0,undefinedCarry=0;
     uint64_t timingSamples[2]{},timingMatches[2]{};
     uint64_t cycleSamples=0,cycleMatches=0,memoryCycleSamples=0,memoryCycleMatches=0;
     uint64_t prefetchSamples=0,prefetchMatches=0,ioCycleSamples=0,ioCycleMatches=0;
+    uint64_t controlWriteSamples=0,controlWriteMatches=0;
 };
 static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
     unsigned at,unsigned steps,std::map<std::string,std::array<uint64_t,3>>& groups,
@@ -462,7 +483,12 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
         uint prefetchCost=(cycleCost||memoryCost||!p.eligible)?0u:
             memory_cycle_probe(core,thumb,op,pc,p,true);
         uint ioCost=timing.kind?memory_cycle_probe(core,thumb,op,pc,p,false,true):0u;
+        auto controlWrite=control_write_probe(core,thumb,op,p.dataAddress);
         core->step(core);
+        if(controlWrite.offset!=0xffffffffu){
+            ++out.controlWriteSamples;
+            if(control_write_actual(core,controlWrite.offset)==controlWrite.value)++out.controlWriteMatches;
+        }
         if(prefetchCost){
             uint actual=(uint)cpu->cycles-beforeCycles;
             auto& cc=cycleGroups[std::string("prefetch-")+p.group];
@@ -517,7 +543,7 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     TraceCounts total;
     const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
     unsigned steps=self?4096:250000;
-    std::cout<<"B12 real ROM instruction trace: prefetch and timing-register cycle shadows\n"
+    std::cout<<"B13 real ROM instruction trace: timer/interrupt register write shadows\n"
              <<"No GPU dispatch, full cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
     for(unsigned at:windows){
         auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio,blockRegions,cycleGroups);
@@ -525,6 +551,7 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
         total.memoryCycleSamples+=r.memoryCycleSamples;total.memoryCycleMatches+=r.memoryCycleMatches;
         total.prefetchSamples+=r.prefetchSamples;total.prefetchMatches+=r.prefetchMatches;
         total.ioCycleSamples+=r.ioCycleSamples;total.ioCycleMatches+=r.ioCycleMatches;
+        total.controlWriteSamples+=r.controlWriteSamples;total.controlWriteMatches+=r.controlWriteMatches;
         total.sampled+=r.sampled;total.eligible+=r.eligible;total.matched+=r.matched;total.mismatch+=r.mismatch;
         total.events+=r.events;total.arm+=r.arm;total.thumb+=r.thumb;total.undefinedCarry+=r.undefinedCarry;
         for(unsigned k=0;k<2;++k){total.timingSamples[k]+=r.timingSamples[k];total.timingMatches[k]+=r.timingMatches[k];}
@@ -560,6 +587,9 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
         <<" mismatches="<<total.prefetchSamples-total.prefetchMatches<<" (native pre-step prefetch snapshot)\n";
     std::cout<<"MMIO_CYCLE_SHADOW samples="<<total.ioCycleSamples<<" matched="<<total.ioCycleMatches
         <<" mismatches="<<total.ioCycleSamples-total.ioCycleMatches<<" (native timing-read bus snapshot)\n";
+    std::cout<<"CONTROL_WRITE_SHADOW samples="<<total.controlWriteSamples<<" matched="<<total.controlWriteMatches
+        <<" mismatches="<<total.controlWriteSamples-total.controlWriteMatches
+        <<" (native register/reload metadata only; no event scheduling parity)\n";
     std::cout<<std::fixed<<std::setprecision(2)<<"SUMMARY sampled="<<total.sampled
         <<" ARM="<<total.arm<<" Thumb="<<total.thumb<<" eligible="<<total.eligible
         <<" matched="<<total.matched<<" mismatches="<<total.mismatch

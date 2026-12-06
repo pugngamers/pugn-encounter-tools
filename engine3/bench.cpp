@@ -522,8 +522,9 @@ public:
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&timedShader),"Create timed register shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!timedControl||timedIo,"invalid timed control dimensions");
         require(!timedIo||timedMemory,"invalid timed IO dimensions");
         require(!timedMemory||(timedMode&&ram&&in.size()<=256),"invalid timed memory dimensions");
         require(!timedMode||(ext&&ram&&budget&&program.size()>4&&!tiled&&!fullRam&&!armMode&&!mixedMode&&!biosEnabled&&!clockMode&&!graphicsEnabled),"invalid timed mode dimensions");
@@ -575,7 +576,7 @@ public:
             ud.Buffer.NumElements=(UINT)gpuRam->size();
             check(device->CreateUnorderedAccessView(ramBuffer.Get(),&ud,&ramView),"Create RAM UAV");
         }
-        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),timedIo?7u:timedMemory?6u:graphicsEnabled?(biosEnabled?5u:4u):biosEnabled?3u:tiled?2u:budget?1u:0u};
+        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),timedControl?8u:timedIo?7u:timedMemory?6u:graphicsEnabled?(biosEnabled?5u:4u):biosEnabled?3u:tiled?2u:budget?1u:0u};
         D3D11_BUFFER_DESC cd{};cd.ByteWidth=sizeof(params);cd.Usage=D3D11_USAGE_DEFAULT;cd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SUBRESOURCE_DATA pd{};pd.pSysMem=params;
         ComPtr<ID3D11Buffer> constants;check(device->CreateBuffer(&cd,&pd,&constants),"Create parameters");
@@ -1285,6 +1286,58 @@ int main(int argc,char** argv) try {
     require(prefetch_single_cycles(2,4,4,5,1,0x08000004u,0)==3u,
         "B12 longer prefetch arithmetic");
     std::cout<<"B12 CPU verification: independent VCOUNT/timer reads, scanline/overflow boundaries, clock advancement and read-only MMIO faults matched.\n";
+    // B13: reload, enable, read, IE, IF read, disable, IF acknowledge,
+    // MOV, IME, IME read. Known cycle sum: 6+6+7+6+7+6+6+3+6+7=60.
+    const std::vector<uint> b13Program={2,4,5,7,
+        0x8008u,0x804au,0x880bu,0x802cu,0x886eu,0x804fu,
+        0x806cu,0x2701u,0x812fu,0x8928u};
+    std::vector<ExtendedState> b13Input(5);
+    std::vector<uint> b13Scratch(b13Input.size()*b11Stride,0x13579bdfu);
+    for(size_t i=0;i<b13Input.size();++i){
+        auto& s=b13Input[i];
+        s.low.r[0]=0xfff0u;s.low.r[1]=0x04000100u+4u*(uint)(i%4u);
+        s.low.r[2]=0xc0u;s.low.r[4]=8u<<(i%4u);s.low.r[5]=0x04000200u;
+        ExtendedState hw{};b10Pack(hw,b13Scratch.data()+i*b11Stride);
+    }
+    auto b13Expected=b13Input;auto b13Mem=b13Scratch;
+    for(size_t i=0;i<b13Expected.size();++i){
+        auto& s=b13Expected[i];ExtendedState hw{};
+        for(uint j=0;j<10;++j){
+            require(!timer_irq_pending(hw),"B13 unexpected pending IRQ");
+            uint op=b13Program[4u+s.low.reserved];
+            bool ok=timer_control_address(s,op)!=0xffffffffu?
+                timed_timer_control_step(s,hw,op,4):timed_io_address(s,op)!=0xffffffffu?
+                timed_io_step(s,hw,op,4):timed_register_step(s,hw,op,10,2,4,5,7);
+            require(ok,"B13 timed control step");
+        }
+        uint t=(uint)(i%4u),irq=8u<<t;
+        require(s.low.steps==10&&s.low.reserved==10&&s.low.r[0]==1&&
+            s.low.r[3]==0xfff6u&&s.low.r[6]==irq&&hw.low.reserved==60&&
+            ext_read(hw,0)==60&&ext_read(hw,2u+t)==0xfff0fffau&&
+            ext_read(hw,6u+t)==0&&ext_read(hw,10u+t)==1&&hw.low.flags==0&&
+            hw.padding==(0x10000u|irq)&&!timer_irq_pending(hw),"B13 known timer/IRQ trace");
+        b10Pack(hw,b13Mem.data()+i*b11Stride);
+        auto pending=hw;pending.low.flags=1u<<t;
+        require(timer_irq_pending(pending),"B13 IRQ request missing");
+        pending.padding&=65535u;require(!timer_irq_pending(pending),"B13 IME mask");
+    }
+    auto b13PendingMem=b13Scratch;
+    auto b13PendingInput=b13Input;
+    auto b13PendingExpected=b13Input;
+    for(size_t i=0;i<b13Input.size();++i){
+        b13PendingMem[i*b11Stride+15]=1u<<(i%4u);
+        b13PendingMem[i*b11Stride+19]=0x10000u|(8u<<(i%4u));
+        b13PendingExpected[i].low.fault=0xfffffff6u;
+    }
+    // Control writes preserve the prescale remainder when unchanged; changing
+    // prescale uses current modeled cycle phase, and timer0 ignores cascade.
+    ExtendedState b13Control{},b13Clock{};
+    b13Control.low.r[1]=0x04000102u;b13Control.low.r[0]=0x85u;
+    b13Clock.low.reserved=5;ext_write(b13Clock,2,0x12340000u);
+    require(timed_timer_control_step(b13Control,b13Clock,0x8008u,4)&&
+        ext_read(b13Clock,2)==0x12341234u&&ext_read(b13Clock,6)==0x000b0081u,
+        "B13 prescale alignment/timer0 cascade mask");
+    std::cout<<"B13 CPU verification: timer reload/enable/disable, IE/IF/IME, overflow acknowledgement and pending IRQ detection matched known trace.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -1612,6 +1665,13 @@ int main(int argc,char** argv) try {
         compare(b12StopExpected,gpu.run(b12Stop,b12Program,1,&b12Actual,1,false,false,false,false,false,false,false,true,true,true));
         require(b12Actual==b12Mem,"B12 rejected write mutated RAM/clock");
         std::cout<<"B12 GPU verification: independent read-only MMIO clock, scanline/timer values, overflow and atomic write rejection matched known trace.\n";
+        auto b13Actual=b13Scratch;
+        compare(b13Expected,gpu.run(b13Input,b13Program,5,&b13Actual,2,false,false,false,false,false,false,false,true,true,true,true));
+        require(b13Actual==b13Mem,"B13 GPU timer control/IRQ state mismatch");
+        auto b13PendingActual=b13PendingMem;
+        compare(b13PendingExpected,gpu.run(b13PendingInput,b13Program,1,&b13PendingActual,1,false,false,false,false,false,false,false,true,true,true,true));
+        require(b13PendingActual==b13PendingMem,"B13 IRQ stop mutated hardware");
+        std::cout<<"B13 GPU verification: timer configuration, IE/IF/IME, overflow acknowledgement and pending IRQ stop matched known trace.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif

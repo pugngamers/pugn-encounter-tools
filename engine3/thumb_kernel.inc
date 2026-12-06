@@ -1011,3 +1011,66 @@ FN uint prefetch_single_cycles(uint seq16,uint nonseq16,uint fetchNonseq,
     wait-=stall-1;
     return uint(int(fetchNonseq)+1+wait);
 }
+
+// B13: bounded timer configuration and timer-only interrupt register model.
+// hw.padding: low 16 = IE, bit 16 = IME. hw.low.flags bits 0..3 = timer IF.
+// Writes take effect at instruction entry; no asynchronous IRQ delivery.
+FN bool timer_irq_pending(ExtendedState hw){
+    return (hw.padding&0x10000u)!=0u&&
+        ((hw.padding&65535u)&((hw.low.flags&15u)<<3))!=0u;
+}
+FN uint timer_control_address(ExtendedState s,uint op){
+    if(s.padding!=0u||!extended_memory_opcode(op))return 0xffffffffu;
+    bool load=(op&0xf800u)==0x8800u||(op&0xfe00u)==0x5a00u;
+    bool store=(op&0xf800u)==0x8000u||(op&0xfe00u)==0x5200u;
+    if(!load&&!store)return 0xffffffffu;
+    uint address=0xffffffffu;
+    decode_extended_bus(s,op,0u,address);
+    if(address==0x04000200u||address==0x04000202u||address==0x04000208u)return address;
+    if(address>=0x04000100u&&address<=0x0400010eu&&(address&1u)==0u&&
+        (store||(address&2u)!=0u))return address;
+    return 0xffffffffu;
+}
+FN bool timed_timer_control_step(INOUT ExtendedState REF s,INOUT ExtendedState REF hw,uint op,uint fetchNonseq){
+    if(s.low.fault!=0u)return false;
+    uint address=timer_control_address(s,op);
+    if(address==0xffffffffu||fetchNonseq>32u||hw.low.fault!=0u){
+        s.low.fault=0xfffffffdu;return false;
+    }
+    bool load=(op&0xf800u)==0x8800u||(op&0xfe00u)==0x5a00u;
+    uint value=ext_read(s,op&7u)&65535u;
+    ExtendedState next=s,clock=hw;
+    if(address==0x04000200u){
+        if(load)value=hw.padding&65535u;
+        else clock.padding=(hw.padding&0x10000u)|value;
+    }else if(address==0x04000202u){
+        if(load)value=(hw.low.flags&15u)<<3;
+        else clock.low.flags&=~((value>>3)&15u);
+    }else if(address==0x04000208u){
+        if(load)value=(hw.padding>>16)&1u;
+        else clock.padding=(hw.padding&65535u)|((value&1u)<<16);
+    }else{
+        uint t=(address-0x04000100u)>>2;
+        uint packed=ext_read(hw,2u+t),config=ext_read(hw,6u+t);
+        if((address&2u)==0u){
+            ext_write(clock,2u+t,(value<<16)|(packed&65535u));
+        }else if(load){
+            value=config&65535u;
+        }else{
+            uint control=value&(t==0u?0xc3u:0xc7u),old=config&65535u;
+            uint phase=config>>16;
+            if((control&128u)!=0u&&(old&128u)==0u)
+                ext_write(clock,2u+t,(packed&0xffff0000u)|(packed>>16));
+            if((control&128u)==0u||(control&4u)!=0u)phase=0u;
+            else if(((control^old)&0x87u)!=0u)
+                phase=hw.low.reserved&(clock_divisor(control)-1u);
+            ext_write(clock,6u+t,(phase<<16)|control);
+        }
+    }
+    if(load)ext_write(next,op&7u,value);
+    next.low.reserved+=1u;next.low.steps+=1u;
+    ext_write(clock,1u,single_transfer_cycles(fetchNonseq,0u,load?1u:0u));
+    clock_advance(clock);
+    if(clock.low.fault!=0u){s.low.fault=clock.low.fault;return false;}
+    s=next;hw=clock;return true;
+}
