@@ -506,7 +506,7 @@ int main(int argc,char** argv) try {
         extInput[i].low.r[0]=rng();extInput[i].sp=0x03007f00u;extInput[i].low.flags=(uint)i&15u;
     }
     auto extExpectedRam=extInitial;
-    auto extExpected=extended_cpu(extInput,extCode,(uint)length*3,&extExpectedRam);
+    auto extExpected=extended_cpu(extInput,extCode,(uint)length*3,extExpectedRam);
     for(const auto& s:extExpected)require(!s.low.fault&&s.low.steps==length*3,"incomplete extended trace");
     auto traceRam=extInitial;
     auto trace=extended_cpu(extInput,extCode,11,traceRam);
