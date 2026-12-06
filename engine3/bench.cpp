@@ -141,6 +141,78 @@ static std::vector<ExtendedState> arm_ram_cpu(const std::vector<ExtendedState>& 
     }
     return out;
 }
+static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in,
+    const std::vector<uint>& code,uint budget,std::vector<uint>& ram){
+    require(ram.size()==in.size()*workramWords,"mixed RAM dimensions");
+    auto out=in;
+    for(size_t i=0;i<out.size();++i){
+        auto& s=out[i];auto* mem=ram.data()+i*workramWords;
+        for(uint j=0;j<budget&&!s.low.fault;++j){
+            uint pc=s.low.reserved,words=(uint)code.size();
+            if(pc>=words||s.padding>1){s.low.fault=0xfffffffeu;break;}
+            uint op=code[pc]&65535u;
+            if(s.padding==1){
+                if((pc&1u)||words-pc<2){s.low.fault=0xfffffffeu;break;}
+                op|=(code[pc+1]&65535u)<<16;s.low.reserved=pc>>1;
+                if(arm_executes(s,op)&&(op&0x0ffffff0u)==0x012fff10u){
+                    uint target=arm_reg(s,op&15u);s.low.reserved=pc;
+                    mixed_bx_target(s,target,words);continue;
+                }
+                if(arm_executes(s,op)&&arm_block_opcode(op)){
+                    auto b=decode_arm_block(s,op);
+                    if(!b.valid)s.low.fault=0xfffffffdu;
+                    else{
+                        uint address=b.startAddress;
+                        for(uint r=0;r<15;++r)if(b.mask&(1u<<r)){
+                            auto index=block_index(address);
+                            if(b.load)ext_write(s,r,mem[index]);else mem[index]=arm_reg(s,r);
+                            address+=4;
+                        }
+                        finish_arm_block(s,b);
+                    }
+                } else if(arm_executes(s,op)&&arm_mul_opcode(op))arm_multiply(s,op);
+                else if(arm_executes(s,op)&&arm_transfer_opcode(op)){
+                    auto t=arm_decode_transfer(s,op);
+                    if(!t.valid)s.low.fault=0xfffffffdu;
+                    else{
+                        auto value=arm_apply_transfer(s,t,mem[t.index]);
+                        if(!t.load)mem[t.index]=value;
+                    }
+                } else arm_step(s,op,words>>1);
+                s.low.reserved*=2;
+            } else {
+                if((op&0xff87u)==0x4700u)mixed_bx_target(s,ext_read(s,(op>>3)&15u),words);
+                else if(block_opcode(op)){
+                    auto b=decode_block(s,op);
+                    if(!b.valid){s.low.fault=0xfffffffdu;break;}
+                    uint target=0;
+                    if(b.mask&0x8000u){
+                        target=mem[block_index(b.startAddress+(b.count-1)*4)];
+                        if(!ext_target(target,words)){s.low.fault=0xfffffffeu;break;}
+                    }
+                    uint address=b.startAddress;
+                    for(uint r=0;r<16;++r)if(b.mask&(1u<<r)){
+                        auto index=block_index(address);
+                        if(!b.load)mem[index]=ext_read(s,r);
+                        else if(r!=15)ext_write(s,r,mem[index]);
+                        address+=4;
+                    }
+                    finish_block(s,b,target,words);
+                } else if(literal_opcode(op)){
+                    uint index=literal_index(s,op);
+                    if(index>=words||words-index<2){s.low.fault=0xfffffffeu;break;}
+                    apply_literal(s,op,code[index],code[index+1]);
+                } else if(extended_memory_opcode(op)){
+                    auto a=decode_extended_memory(s,op);
+                    if(!a.valid){s.low.fault=0xfffffffdu;break;}
+                    auto value=apply_workram(s.low,a,mem[a.wordIndex]);
+                    if(!a.load)mem[a.wordIndex]=value;
+                } else extended_step(s,op,words);
+            }
+        }
+    }
+    return out;
+}
 static void vectors() {
     // Verify layout round trip, padding, and tile boundary independently of D3D.
     std::vector<uint> flat(129*ramWords);
@@ -311,9 +383,9 @@ static void compare(const std::vector<S>& a,const std::vector<S>& b) {
     for(size_t i=0;i<a.size();++i)
         if(!identical(a[i],b[i]))throw std::runtime_error("state mismatch at lane "+std::to_string(i));
 }
-static void report(const char* label,double elapsed,size_t lanes,size_t ops) {
+static void report(const char* label,double elapsed,size_t lanes,size_t ops,const char* isa="Thumb") {
     std::cout<<label<<": "<<elapsed<<" s, "<<(double(lanes)*ops/std::max(elapsed,1e-9))/1e6
-             <<" million synthetic Thumb instructions/s\n";
+             <<" million synthetic "<<isa<<" instructions/s\n";
 }
 #ifdef _WIN32
 static void check(HRESULT hr,const char* message) {
@@ -322,7 +394,7 @@ static void check(HRESULT hr,const char* message) {
 class DirectCompute {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader;
+    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader,mixedShader;
 public:
     explicit DirectCompute(const std::filesystem::path& source,bool warp,int adapterIndex) {
         ComPtr<IDXGIAdapter1> adapter;
@@ -385,10 +457,17 @@ public:
         if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
         check(hr,"Compile ARM RAM shader");
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&armRamShader),"Create ARM RAM shader");
+        code.Reset();errors.Reset();
+        hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
+            "mixed_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+        if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
+        check(hr,"Compile mixed-mode shader");
+        check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&mixedShader),"Create mixed-mode shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!mixedMode||(ext&&ram&&fullRam&&budget&&!armMode),"mixed mode dimensions");
         require(!armMode||(ext&&budget&&(!ram||fullRam)),"ARM mode dimensions");
         require(!ext||armMode||(fullRam&&ram&&budget),"extended mode requires mapped RAM");
         require(!fullRam||(ram&&!tiled&&in.size()<=256),"mapped RAM work limit");
@@ -440,7 +519,7 @@ public:
         ID3D11ShaderResourceView* views[]={ext?nullptr:inView.Get(),codeView.Get(),ext?inView.Get():nullptr};
         ID3D11UnorderedAccessView* outputs[]={ext?nullptr:outView.Get(),ramView.Get(),ext?outView.Get():nullptr};
         ID3D11Buffer* cb[]={constants.Get()};
-        context->CSSetShader(armMode?(ram?armRamShader.Get():armShader.Get()):ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
+        context->CSSetShader(mixedMode?mixedShader.Get():armMode?(ram?armRamShader.Get():armShader.Get()):ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
         context->CSSetConstantBuffers(0,1,cb);
         ID3D11ShaderResourceView* emptyViews[3]={};ID3D11UnorderedAccessView* emptyOut[3]={};
         // Immediate context orders the dispatches. Unbind both views between
@@ -694,6 +773,38 @@ int main(int argc,char** argv) try {
     auto armRamExpected=arm_ram_cpu(armRamInput,armRamProgram,armBudget*3,armRamExpectedMem);
     for(const auto& s:armRamExpected)require(!s.low.fault&&s.low.steps==armBudget*3,"ARM RAM incomplete");
     std::cout<<"A10 CPU verification: ARM RAM transfers, writeback and multiplication matched known traces.\n";
+    // Shared halfword image. ARM: MOV r0,#5; MOV LR,PC; BX r7;
+    // LDR r2,[r1]; STMDB SP!,{r0,r2}; LDMIA SP!,{r3,r4}; B 0.
+    // Thumb at byte offset 32: ADD r0,#3; STR r0,[r1]; BX LR.
+    std::vector<uint> mixedCode(20,0x46c0u);
+    const uint mixedArm[]={0xe3a00005u,0xe1a0e00fu,0xe12fff17u,0xe5912000u,
+        0xe92d0005u,0xe8bd0018u,0xeafffff8u};
+    for(size_t i=0;i<7;++i){mixedCode[2*i]=mixedArm[i]&65535u;mixedCode[2*i+1]=mixedArm[i]>>16;}
+    mixedCode[16]=0x3003u;mixedCode[17]=0x6008u;mixedCode[18]=0x4770u;
+    auto mixedInput=extInput;
+    for(size_t i=0;i<mixedInput.size();++i){
+        auto& s=mixedInput[i];s.padding=1;s.low.r[1]=0x02002000u+4u*(uint)i;
+        s.low.r[7]=0x08000021u;s.low.flags=0;
+    }
+    auto mixedTraceMem=extInitial;
+    auto mixedTrace=mixed_cpu(mixedInput,mixedCode,10,mixedTraceMem);
+    for(size_t i=0;i<mixedTrace.size();++i){
+        const auto& s=mixedTrace[i];
+        require(!s.low.fault&&s.low.steps==10&&s.low.reserved==0&&s.padding==1&&
+            s.low.r[0]==8&&s.low.r[2]==8&&s.low.r[3]==8&&s.low.r[4]==8&&
+            s.lr==0x0800000cu&&s.sp==mixedInput[i].sp&&
+            mixedTraceMem[i*workramWords+block_index(s.low.r[1])]==8,
+            "A11 mixed ARM/Thumb known trace");
+    }
+    auto mixedPartialMem=extInitial;
+    auto mixedPartial=mixed_cpu(mixedInput,mixedCode,3,mixedPartialMem);
+    for(const auto& s:mixedPartial)require(s.padding==0&&s.low.reserved==16&&s.low.steps==3,"A11 ARM to Thumb boundary");
+    auto mixedReturn=mixed_cpu(mixedPartial,mixedCode,3,mixedPartialMem);
+    for(const auto& s:mixedReturn)require(s.padding==1&&s.low.reserved==6&&s.low.steps==6,"A11 Thumb to ARM boundary");
+    auto mixedExpectedMem=extInitial;
+    auto mixedExpected=mixed_cpu(mixedInput,mixedCode,armBudget*3,mixedExpectedMem);
+    for(const auto& s:mixedExpected)require(!s.low.fault&&s.low.steps==armBudget*3,"mixed trace incomplete");
+    std::cout<<"A11 CPU verification: ARM/Thumb exchanges, shared RAM and ARM stack matched known trace.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -893,8 +1004,8 @@ int main(int argc,char** argv) try {
             armGpuTimes.push_back(seconds(began));compare(armExpected,actual);
         }
         std::sort(armCpuTimes.begin(),armCpuTimes.end());std::sort(armGpuTimes.begin(),armGpuTimes.end());
-        report("ARM CPU parallel (median of 3)",armCpuTimes[1],armLanes,armBudget*3);
-        report(warp?"ARM WARP (median of 3)":"ARM GPU (median of 3)",armGpuTimes[1],armLanes,armBudget*3);
+        report("ARM CPU parallel (median of 3)",armCpuTimes[1],armLanes,armBudget*3,"ARM");
+        report(warp?"ARM WARP (median of 3)":"ARM GPU (median of 3)",armGpuTimes[1],armLanes,armBudget*3,"ARM");
         if(!warp)std::cout<<"ARM CPU-parallel/GPU ratio: "<<armCpuTimes[1]/armGpuTimes[1]<<"x (synthetic only)\n";
         std::cout<<"A9 GPU ARM verification: "<<armCases*armProbe.size()<<" isolated states and "
                  <<armLanes<<" resident subroutine lanes matched.\n";
@@ -935,10 +1046,35 @@ int main(int argc,char** argv) try {
         require(rf==rg,"ARM GPU invalid transfer RAM mismatch");
         std::cout<<"A10 GPU verification: ARM mapped RAM, multiply groups, conditions and faults matched across "
                  <<armRamInput.size()<<" resident lanes.\n";
+        auto mixedActualMem=extInitial;
+        compare(mixedExpected,gpu.run(mixedInput,mixedCode,armBudget,&mixedActualMem,3,false,true,false,true));
+        require(mixedExpectedMem==mixedActualMem,"mixed GPU RAM mismatch");
+        auto mixedBoundaryMem=extInitial;
+        auto mixedBoundary=gpu.run(mixedInput,mixedCode,3,&mixedBoundaryMem,1,false,true,false,true);
+        auto mixedBoundaryRefMem=extInitial;
+        compare(mixed_cpu(mixedInput,mixedCode,3,mixedBoundaryRefMem),mixedBoundary);
+        compare(mixedReturn,gpu.run(mixedBoundary,mixedCode,3,&mixedBoundaryMem,1,false,true,false,true));
+        require(mixedBoundaryMem==mixedPartialMem,"mixed boundary RAM mismatch");
+        // Faults for invalid branch targets, misaligned ARM fetch and invalid block.
+        std::vector<ExtendedState> mixFaults(4);
+        mixFaults[0].padding=1;mixFaults[0].low.reserved=4;mixFaults[0].low.r[7]=0x09000001u;
+        mixFaults[1].padding=1;mixFaults[1].low.reserved=1;
+        mixFaults[2].padding=1;mixFaults[2].low.reserved=8;mixFaults[2].sp=0x04000010u;
+        mixFaults[3].padding=0;mixFaults[3].low.reserved=18;mixFaults[3].lr=0x09000000u;
+        std::vector<uint> mixF(4*workramWords),mixG=mixF;
+        auto mixRef=mixed_cpu(mixFaults,mixedCode,3,mixF);
+        for(size_t i=0;i<mixFaults.size();++i){
+            auto expected=mixFaults[i];expected.low.fault=i==2?0xfffffffdu:0xfffffffeu;
+            require(identical(expected,mixRef[i]),"mixed fault atomic state");
+        }
+        compare(mixRef,gpu.run(mixFaults,mixedCode,1,&mixG,3,false,true,false,true));
+        require(mixF==mixG,"mixed fault RAM");
+        std::cout<<"A11 GPU verification: ARM/Thumb mode exchanges, ARM block transfers, shared RAM, dispatch boundaries and atomic faults matched for "
+                 <<mixedInput.size()<<" resident lanes.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
     }
-    std::cout<<"PASS: Thumb and ARM mapped work RAM prototype; no GBA frames or encounters executed.\n";
+    std::cout<<"PASS: mixed ARM/Thumb bounded execution prototype; no GBA frames or encounters executed.\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<"FAILED: "<<e.what()<<"\n";return 1; }

@@ -214,6 +214,40 @@ int main() {
         return GBALoadMultiple(c,a,mask,d,nullptr);};
     arm.memory.storeMultiple=[](ARMCore* c,uint32_t a,int mask,LSMDirection d,int*){
         return GBAStoreMultiple(c,a,mask,d,nullptr);};
+    uint64_t armBlockCount=0;
+    for(uint pre=0;pre<2;++pre)for(uint up=0;up<2;++up)for(uint wb=0;wb<2;++wb)
+    for(uint load=0;load<2;++load)for(uint trial=0;trial<256;++trial){
+        ExtendedState s{};s.low.flags=trial&15u;
+        for(uint r=0;r<15;++r)ext_write(s,r,rng());
+        s.sp=(trial&1u?0x02002000u:0x03002000u)+((rng()&255u)<<2);
+        uint mask=(rng()&0x5fffu)|1u; // exclude SP and PC
+        uint op=0xe80d0000u|(pre<<24)|(up<<23)|(wb<<21)|(load<<20)|mask;
+        auto b=decode_arm_block(s,op);
+        if(!b.valid){std::cerr<<"invalid ARM block fixture\n";return 1;}
+        for(uint r=0;r<16;++r)arm.gprs[r]=(int32_t)arm_reg(s,r);
+        arm.cpsr.packed=(int32_t)(s.low.flags<<28);arm.cycles=0;
+        uint address=b.startAddress;
+        for(uint r=0;r<15;++r)if(b.mask&(1u<<r)){
+            auto index=block_index(address);
+            if(b.load)ext_write(s,r,ours[index]);else ours[index]=arm_reg(s,r);
+            address+=4;
+        }
+        finish_arm_block(s,b);
+        _armTable[((op>>16)&0xff0u)|((op>>4)&15u)](&arm,op);
+        for(uint r=0;r<15;++r)if(arm_reg(s,r)!=(uint)arm.gprs[r]){
+            std::cerr<<"ARM block register mismatch "<<std::hex<<op<<" r"<<r<<"\n";return 1;
+        }
+        if(s.low.flags!=((uint)arm.cpsr.packed>>28)||s.low.fault||s.low.steps!=1){
+            std::cerr<<"ARM block flags mismatch\n";return 1;
+        }
+        for(uint a=b.startAddress;a<b.startAddress+4*b.count;a+=4)
+            if(ours[block_index(a)]!=upstream[block_index(a)]){
+                std::cerr<<"ARM block memory mismatch "<<std::hex<<op<<"\n";return 1;
+            }
+        ++armBlockCount;
+    }
+    if(ours!=upstream){std::cerr<<"ARM block full RAM mismatch\n";return 1;}
+    std::cout<<"PASS: "<<armBlockCount<<" ARM block transfers against mGBA (no timing)\n";
     uint64_t blockCount=0;
     // Non-PC-changing block ops only; POP PC tested by independent known trace.
     for(uint op=0;op<65536;++op){

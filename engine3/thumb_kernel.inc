@@ -612,3 +612,41 @@ FN uint arm_apply_transfer(INOUT ExtendedState REF s,ArmTransfer t,uint oldWord)
     s.low.steps+=1u;s.low.reserved+=1u;
     return result;
 }
+
+
+// A11: mixed-mode bounded program uses halfword PC indices in both modes;
+// padding is repurposed as 0=Thumb, 1=ARM only in this execution path.
+// Convert to the legacy ARM word index locally, never across dispatches.
+FN bool mixed_bx_target(INOUT ExtendedState REF s,uint target,uint halfwords){
+    uint mode=(target&1u)!=0u?0u:1u;
+    uint address=target& (mode==1u?~3u:~1u);
+    if(address<0x08000000u){s.low.fault=0xfffffffeu;return false;}
+    uint index=(address-0x08000000u)>>1;
+    if(index>=halfwords||(mode==1u&&halfwords-index<2u)){
+        s.low.fault=0xfffffffeu;return false;
+    }
+    s.padding=mode;s.low.reserved=index;s.low.steps+=1u;return true;
+}
+FN bool arm_block_opcode(uint op){return (op&0x0e000000u)==0x08000000u;}
+struct ArmBlock {
+    uint mask;uint rn;uint load;uint wb;uint startAddress;uint nextBase;uint count;uint valid;
+};
+FN ArmBlock decode_arm_block(ExtendedState s,uint op){
+    ArmBlock b;
+    b.mask=op&65535u;b.rn=(op>>16)&15u;b.load=(op>>20)&1u;b.wb=(op>>21)&1u;
+    b.count=0u;b.valid=0u;b.startAddress=0u;b.nextBase=0u;
+    if(b.rn==15u||b.mask==0u||(b.mask&0x8000u)!=0u||(op&0x00400000u)!=0u||
+       (b.wb!=0u&&(b.mask&(1u<<b.rn))!=0u))return b;
+    for(uint r=0u;r<15u;++r)if((b.mask&(1u<<r))!=0u)b.count+=1u;
+    uint base=arm_reg(s,b.rn),bytes=b.count*4u;
+    bool up=(op&0x00800000u)!=0u,pre=(op&0x01000000u)!=0u;
+    b.startAddress=up?base+(pre?4u:0u):base-bytes+(pre?0u:4u);
+    b.nextBase=up?base+bytes:base-bytes;
+    uint region=b.startAddress>>24,last=b.startAddress+bytes-1u;
+    if((base&3u)!=0u||(region!=2u&&region!=3u)||last<b.startAddress||(last>>24)!=region)return b;
+    b.valid=1u;return b;
+}
+FN void finish_arm_block(INOUT ExtendedState REF s,ArmBlock b){
+    if(b.wb!=0u)ext_write(s,b.rn,b.nextBase);
+    s.low.steps+=1u;s.low.reserved+=1u;
+}

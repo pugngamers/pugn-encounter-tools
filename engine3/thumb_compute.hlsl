@@ -143,3 +143,83 @@ void arm_ram_main(uint3 id : SV_DispatchThreadID) {
     }
     extendedOutput[id.x]=s;
 }
+
+
+[numthreads(128,1,1)]
+void mixed_main(uint3 id : SV_DispatchThreadID) {
+    if(id.x>=lanes)return;
+    ExtendedState s=extendedInitial[id.x];
+    uint base=id.x*73728u;
+    [loop] for(uint i=0;i<budget;++i){
+        if(s.low.fault!=0u)break;
+        uint pc=s.low.reserved;
+        if(pc>=length||s.padding>1u){s.low.fault=0xfffffffeu;break;}
+        uint op=program[pc]&65535u;
+        if(s.padding==1u){
+            if((pc&1u)!=0u||length-pc<2u){s.low.fault=0xfffffffeu;break;}
+            op|=(program[pc+1u]&65535u)<<16;
+            s.low.reserved=pc>>1;
+            if(arm_executes(s,op)&&(op&0x0ffffff0u)==0x012fff10u){
+                uint target=arm_reg(s,op&15u);
+                s.low.reserved=pc;
+                mixed_bx_target(s,target,length);
+                continue;
+            }
+            if(arm_executes(s,op)&&arm_block_opcode(op)){
+                ArmBlock b=decode_arm_block(s,op);
+                if(b.valid==0u)s.low.fault=0xfffffffdu;
+                else {
+                    uint address=b.startAddress;
+                    [loop] for(uint r=0u;r<15u;++r)if((b.mask&(1u<<r))!=0u){
+                        uint index=base+block_index(address);
+                        if(b.load!=0u)ext_write(s,r,scratchRam[index]);
+                        else scratchRam[index]=arm_reg(s,r);
+                        address+=4u;
+                    }
+                    finish_arm_block(s,b);
+                }
+            } else if(arm_executes(s,op)&&arm_mul_opcode(op))arm_multiply(s,op);
+            else if(arm_executes(s,op)&&arm_transfer_opcode(op)){
+                ArmTransfer t=arm_decode_transfer(s,op);
+                if(t.valid==0u)s.low.fault=0xfffffffdu;
+                else{
+                    uint index=base+t.index;
+                    uint value=arm_apply_transfer(s,t,scratchRam[index]);
+                    if(t.load==0u)scratchRam[index]=value;
+                }
+            } else arm_step(s,op,length>>1);
+            s.low.reserved*=2u;
+        } else {
+            if((op&0xff87u)==0x4700u){
+                mixed_bx_target(s,ext_read(s,(op>>3)&15u),length);
+            } else if(block_opcode(op)){
+                BlockTransfer b=decode_block(s,op);
+                if(b.valid==0u){s.low.fault=0xfffffffdu;break;}
+                uint target=0u;
+                if((b.mask&0x8000u)!=0u){
+                    target=scratchRam[base+block_index(b.startAddress+(b.count-1u)*4u)];
+                    if(!ext_target(target,length)){s.low.fault=0xfffffffeu;break;}
+                }
+                uint address=b.startAddress;
+                [loop] for(uint r=0u;r<16u;++r)if((b.mask&(1u<<r))!=0u){
+                    uint index=base+block_index(address);
+                    if(b.load==0u)scratchRam[index]=ext_read(s,r);
+                    else if(r!=15u)ext_write(s,r,scratchRam[index]);
+                    address+=4u;
+                }
+                finish_block(s,b,target,length);
+            } else if(literal_opcode(op)){
+                uint index=literal_index(s,op);
+                if(index>=length||length-index<2u){s.low.fault=0xfffffffeu;break;}
+                apply_literal(s,op,program[index],program[index+1u]);
+            } else if(extended_memory_opcode(op)){
+                MemoryAccess a=decode_extended_memory(s,op);
+                if(a.valid==0u){s.low.fault=0xfffffffdu;break;}
+                uint index=base+a.wordIndex;
+                uint value=apply_workram(s.low,a,scratchRam[index]);
+                if(a.load==0u)scratchRam[index]=value;
+            } else extended_step(s,op,length);
+        }
+    }
+    extendedOutput[id.x]=s;
+}
