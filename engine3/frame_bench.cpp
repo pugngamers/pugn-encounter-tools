@@ -319,10 +319,59 @@ static TimingProbe timing_probe(mCore* core,bool thumb,uint op,uint address){
     if(byte)p.value&=255u;
     return p;
 }
+static uint memory_cycle_probe(mCore* core,bool thumb,uint op,uint pc,const Prediction& p){
+    if(!p.eligible)return 0;
+    auto* gba=static_cast<GBA*>(core->board);
+    auto* cpu=static_cast<ARMCore*>(core->cpu);
+    // Cartridge prefetch can absorb internal bus waits. Exclude all active
+    // cartridge fetches with prefetch enabled, rather than assume its state.
+    if(gba->memory.prefetch&&(pc>>24)>=8u)return 0;
+    int fetchNonseq=thumb?cpu->memory.activeNonseqCycles16:cpu->memory.activeNonseqCycles32;
+    if(fetchNonseq<0||fetchNonseq>32)return 0;
+    uint count=0,address=0xffffffffu,load=0,width=0;
+    if(!thumb&&arm_block_opcode(op)&&p.blockCount&&!(op&0x8000u)){
+        count=p.blockCount;address=p.blockAddress;load=p.blockLoad?1u:0u;width=4;
+    }else if(thumb&&block_opcode(op)){
+        ExtendedState before{};before.padding=0;before.low.reserved=mapped_half_index(pc);
+        for(uint r=0;r<15;++r)ext_write(before,r,(uint)cpu->gprs[r]);
+        auto b=decode_block(before,op);
+        if(!b.valid||(b.mask&0x8000u))return 0;
+        count=b.count;address=b.startAddress;load=b.load;width=4;
+    }else if(p.dataAddress!=0xffffffffu){
+        address=p.dataAddress;
+        if(thumb){
+            if(literal_opcode(op)){width=4;load=1;}
+            else if((op&0xf000u)==0x5000u){
+                uint k=(op>>9)&7u;load=k>=3u;
+                width=(k==0u||k==4u)?4u:(k==1u||k==5u||k==7u)?2u:1u;
+            }else if(extended_memory_opcode(op)){
+                load=(op>>11)&1u;
+                width=(op&0xf000u)==0x9000u?4u:(op&0xf000u)==0x8000u?2u:(op&0x1000u)?1u:4u;
+            }
+        }else if(arm_transfer_opcode(op)){
+            load=(op>>20)&1u;
+            width=(op&0x0c000000u)==0x04000000u?((op&0x00400000u)?1u:4u):
+                (((op>>5)&3u)==2u?1u:2u);
+        }
+    }
+    if(!width)return 0;
+    uint region=address>>24;
+    if(region!=0u&&region!=2u&&region!=3u&&region!=5u&&region!=7u&&
+        !(region>=8u&&region<=12u))return 0;
+    int nonseq=width==4u?gba->memory.waitstatesNonseq32[region]:gba->memory.waitstatesNonseq16[region];
+    int seq=gba->memory.waitstatesSeq32[region];
+    if(region==0u||region==3u||region==7u||(region==5u&&width!=4u))nonseq=0;
+    if(nonseq<0||nonseq>32||seq<0||seq>32)return 0;
+    if(count){
+        if(region==0u||region==3u||region==7u)seq=0;
+        return block_transfer_cycles((uint)fetchNonseq,(uint)seq,(uint)nonseq,count,load);
+    }
+    return single_transfer_cycles((uint)fetchNonseq,(uint)nonseq,load);
+}
 struct TraceCounts {
     uint64_t sampled=0,eligible=0,matched=0,mismatch=0,events=0,arm=0,thumb=0,undefinedCarry=0;
     uint64_t timingSamples[2]{},timingMatches[2]{};
-    uint64_t cycleSamples=0,cycleMatches=0;
+    uint64_t cycleSamples=0,cycleMatches=0,memoryCycleSamples=0,memoryCycleMatches=0;
 };
 static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
     unsigned at,unsigned steps,std::map<std::string,std::array<uint64_t,3>>& groups,
@@ -395,7 +444,14 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
                     cycleCost=register_cycle_cost(shape,(uint)seq,(uint)targetSeq,(uint)targetNonseq);
             }
         }
+        uint memoryCost=cycleCost?0u:memory_cycle_probe(core,thumb,op,pc,p);
         core->step(core);
+        if(memoryCost){
+            uint actual=(uint)cpu->cycles-beforeCycles;
+            auto& cc=cycleGroups[std::string("memory-")+p.group];
+            ++out.memoryCycleSamples;++cc[0];cc[2]+=memoryCost;cc[3]+=actual;
+            if(actual==memoryCost){++out.memoryCycleMatches;++cc[1];}
+        }
         if(cycleCost){
             uint actual=(uint)cpu->cycles-beforeCycles;
             auto& cc=cycleGroups[p.group];
@@ -432,11 +488,12 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     TraceCounts total;
     const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
     unsigned steps=self?4096:250000;
-    std::cout<<"B10 real ROM instruction trace: register/control cycle shadow\n"
+    std::cout<<"B11 real ROM instruction trace: register/control and memory cycle shadows\n"
              <<"No GPU dispatch, full cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
     for(unsigned at:windows){
         auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio,blockRegions,cycleGroups);
         total.cycleSamples+=r.cycleSamples;total.cycleMatches+=r.cycleMatches;
+        total.memoryCycleSamples+=r.memoryCycleSamples;total.memoryCycleMatches+=r.memoryCycleMatches;
         total.sampled+=r.sampled;total.eligible+=r.eligible;total.matched+=r.matched;total.mismatch+=r.mismatch;
         total.events+=r.events;total.arm+=r.arm;total.thumb+=r.thumb;total.undefinedCarry+=r.undefinedCarry;
         for(unsigned k=0;k<2;++k){total.timingSamples[k]+=r.timingSamples[k];total.timingMatches[k]+=r.timingMatches[k];}
@@ -465,6 +522,9 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
         <<" matched="<<row.second[1]<<" predicted_cycles="<<row.second[2]<<" native_cycles="<<row.second[3]<<"\n";
     std::cout<<"CYCLE_SHADOW samples="<<total.cycleSamples<<" matched="<<total.cycleMatches
         <<" mismatches="<<total.cycleSamples-total.cycleMatches<<" (same-region subset; native pre-step wait counts)\n";
+    std::cout<<"MEMORY_CYCLE_SHADOW samples="<<total.memoryCycleSamples<<" matched="<<total.memoryCycleMatches
+        <<" mismatches="<<total.memoryCycleSamples-total.memoryCycleMatches
+        <<" (fixed wait-count subset, active cartridge prefetch excluded)\n";
     std::cout<<std::fixed<<std::setprecision(2)<<"SUMMARY sampled="<<total.sampled
         <<" ARM="<<total.arm<<" Thumb="<<total.thumb<<" eligible="<<total.eligible
         <<" matched="<<total.matched<<" mismatches="<<total.mismatch

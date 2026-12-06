@@ -522,8 +522,9 @@ public:
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&timedShader),"Create timed register shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!timedMemory||(timedMode&&ram&&in.size()<=256),"invalid timed memory dimensions");
         require(!timedMode||(ext&&ram&&budget&&program.size()>4&&!tiled&&!fullRam&&!armMode&&!mixedMode&&!biosEnabled&&!clockMode&&!graphicsEnabled),"invalid timed mode dimensions");
         require(!graphicsEnabled||(mixedMode&&fullRam&&ram&&!clockMode),"invalid graphics memory dimensions");
         require(!clockMode||(ext&&budget&&!ram&&!fullRam&&!tiled&&!armMode&&!mixedMode&&!biosEnabled),"invalid clock dimensions");
@@ -568,12 +569,12 @@ public:
         ComPtr<ID3D11Buffer> ramBuffer;
         ComPtr<ID3D11UnorderedAccessView> ramView;
         if(ram) {
-            require(ram->size()==in.size()*(fullRam?workramWords+(graphicsEnabled?512u:0u):ramWords)&&budget>0,"invalid GPU RAM dimensions");
+            require(ram->size()==in.size()*(timedMemory?workramWords+20u:fullRam?workramWords+(graphicsEnabled?512u:0u):ramWords)&&budget>0,"invalid GPU RAM dimensions");
             ramBuffer=buffer((UINT)(gpuRam->size()*sizeof(uint)),sizeof(uint),D3D11_BIND_UNORDERED_ACCESS,gpuRam->data());
             ud.Buffer.NumElements=(UINT)gpuRam->size();
             check(device->CreateUnorderedAccessView(ramBuffer.Get(),&ud,&ramView),"Create RAM UAV");
         }
-        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),graphicsEnabled?(biosEnabled?5u:4u):biosEnabled?3u:tiled?2u:budget?1u:0u};
+        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),timedMemory?6u:graphicsEnabled?(biosEnabled?5u:4u):biosEnabled?3u:tiled?2u:budget?1u:0u};
         D3D11_BUFFER_DESC cd{};cd.ByteWidth=sizeof(params);cd.Usage=D3D11_USAGE_DEFAULT;cd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SUBRESOURCE_DATA pd{};pd.pSysMem=params;
         ComPtr<ID3D11Buffer> constants;check(device->CreateBuffer(&cd,&pd,&constants),"Create parameters");
@@ -1200,6 +1201,49 @@ int main(int argc,char** argv) try {
         b10Pack(hw,b10ExpectedScratch.data()+i*64u);
     }
     std::cout<<"B10 CPU verification: bounded ARM/Thumb execution advanced independent timer/video clock by exactly 150 known cycles; unsupported operation stopped atomically.\n";
+    // B11 independent fixed-wait fixture: STR, LDR, BX, STRH, LDRH, B self.
+    // EWRAM: 14+15+14+8+9+11=71. IWRAM: 9+10+14+6+7+11=57.
+    const std::vector<uint> b11Program={2,4,5,7,
+        0x0000u,0xe581u,0x2000u,0xe591u,0xff17u,0xe12fu,
+        0x804au,0x884bu,0xe7feu,0x6008u};
+    constexpr size_t b11Stride=73748u;
+    std::vector<ExtendedState> b11Input(5);
+    std::vector<uint> b11Scratch(b11Input.size()*b11Stride,0);
+    for(size_t i=0;i<b11Input.size();++i){
+        auto& s=b11Input[i];s.padding=1;s.low.r[0]=0x12345678u+(uint)i;
+        s.low.r[1]=(i&1u)?0x03008000u:0x02040000u;s.low.r[7]=0x0800000du;
+        ExtendedState hw{};ext_write(hw,0,280880u);ext_write(hw,2,0xff00u);ext_write(hw,6,0x80u);
+        b10Pack(hw,b11Scratch.data()+i*b11Stride);
+        std::fill(b11Scratch.begin()+i*b11Stride+20u,b11Scratch.begin()+(i+1)*b11Stride,0x13579bdfu);
+    }
+    auto b11Expected=b11Input;auto b11Mem=b11Scratch;auto b11KnownMem=b11Scratch;
+    for(size_t i=0;i<b11Expected.size();++i){
+        auto& s=b11Expected[i];ExtendedState hw{};
+        for(uint r=0;r<15;++r)ext_write(hw,r,b11Scratch[i*b11Stride+r]);
+        for(uint j=0;j<6;++j){
+            uint ix=4u+s.low.reserved,op=b11Program[ix]&65535u;
+            if(s.padding==1u)op|=(b11Program[ix+1u]&65535u)<<16;
+            if(register_cycle_shape(s,op)==0xffffffffu){
+                auto a=timed_ram_access(s,op);require(a.valid,"B11 RAM access");
+                auto slot=i*b11Stride+20u+a.index;uint old=b11Mem[slot],next=old;
+                require(timed_ram_step(s,hw,op,old,next,4,7),"B11 timed RAM step");
+                if(!a.load)b11Mem[slot]=next;
+            }else require(timed_register_step(s,hw,op,10,2,4,5,7),"B11 timed control step");
+        }
+        uint expectedCycles=(i&1u)?57u:71u,lo=(0x5678u+(uint)i);
+        require(s.low.steps==6&&s.padding==0&&s.low.reserved==8&&
+            s.low.r[2]==0x12345678u+(uint)i&&s.low.r[3]==lo&&
+            hw.low.reserved==expectedCycles&&ext_read(hw,0)==expectedCycles-16u&&
+            ext_read(hw,14)==1&&ext_read(hw,2)==0xff00u+expectedCycles,"B11 known state/clock");
+        b11KnownMem[i*b11Stride+20u+block_index(b11Input[i].low.r[1])]=lo|(lo<<16);
+        b10Pack(hw,b11Mem.data()+i*b11Stride);b10Pack(hw,b11KnownMem.data()+i*b11Stride);
+        auto bad=s;bad.low.r[1]=0x04000000u;auto expectedBad=bad;expectedBad.low.fault=0xfffffffdu;
+        auto prior=hw;uint next=0xdeadbeefu;
+        require(!timed_ram_step(bad,hw,0x6008u,next,next,4,7)&&
+            identical(bad,expectedBad)&&identical(hw,prior)&&next==0xdeadbeefu,"B11 atomic MMIO stop");
+    }
+    require(b11Mem==b11KnownMem,"B11 known RAM isolation");
+    std::cout<<"B11 CPU verification: mapped EWRAM/IWRAM transfers, 71/57-cycle totals, timer/video state and atomic MMIO rejection matched.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -1507,6 +1551,16 @@ int main(int argc,char** argv) try {
         compare(b10FaultExpected,gpu.run(b10FaultInput,b10Program,1,&b10ActualScratch,1,false,false,false,false,false,false,false,true));
         require(b10ActualScratch==b10ExpectedScratch,"B10 GPU fault changed clock");
         std::cout<<"B10 GPU verification: mixed register/control instruction cycles, private clock state, dispatch boundary and atomic stop matched known trace.\n";
+        auto b11Actual=b11Scratch;
+        compare(b11Expected,gpu.run(b11Input,b11Program,2,&b11Actual,3,false,false,false,false,false,false,false,true,true));
+        require(b11Actual==b11Mem,"B11 GPU RAM/clock mismatch");
+        auto b11Stop=b11Expected;
+        for(auto& s:b11Stop){s.low.reserved=9;s.low.r[1]=0x04000000u;}
+        auto b11StopExpected=b11Stop;
+        for(auto& s:b11StopExpected)s.low.fault=0xfffffffdu;
+        compare(b11StopExpected,gpu.run(b11Stop,b11Program,1,&b11Actual,1,false,false,false,false,false,false,false,true,true));
+        require(b11Actual==b11Mem,"B11 rejected MMIO changed RAM/clock");
+        std::cout<<"B11 GPU verification: timed mapped RAM transfers, per-lane clock and memory, resident dispatch boundaries and atomic MMIO rejection matched.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif

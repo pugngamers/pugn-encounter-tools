@@ -911,3 +911,54 @@ FN bool timed_register_step(INOUT ExtendedState REF s,INOUT ExtendedState REF hw
     if(clock.low.fault!=0u){s.low.fault=clock.low.fault;return false;}
     s=next;hw=clock;return true;
 }
+
+// B11: fixed-wait, no-prefetch single-transfer timing. The fetch is
+// nonsequential after a data transfer; loads add one internal cycle.
+FN uint single_transfer_cycles(uint fetchNonseq,uint dataWait,uint load){
+    return 2u+fetchNonseq+dataWait+(load!=0u?1u:0u);
+}
+struct TimedRamAccess {uint index;uint valid;uint load;uint mask;uint address;};
+FN TimedRamAccess timed_ram_access(ExtendedState s,uint op){
+    TimedRamAccess a;
+    a.index=0u;a.valid=0u;a.load=0u;a.mask=0u;a.address=0xffffffffu;
+    uint address=0xffffffffu;
+    if(s.padding==1u){
+        if(!arm_executes(s,op)||!arm_transfer_opcode(op))return a;
+        s.low.reserved>>=1;
+        ArmTransfer t=arm_decode_bus(s,op,0u,address);
+        a.index=t.index;a.valid=t.valid;a.load=t.load;a.mask=t.mask;
+    }else if(s.padding==0u&&extended_memory_opcode(op)){
+        MemoryAccess t=decode_extended_bus(s,op,0u,address);
+        a.index=t.wordIndex;a.valid=t.valid;a.load=t.load;a.mask=t.mask;
+    }
+    a.address=address;return a;
+}
+FN bool timed_ram_step(INOUT ExtendedState REF s,INOUT ExtendedState REF hw,uint op,
+    uint oldWord,INOUT uint REF newWord,uint nonseq16,uint nonseq32){
+    if(s.low.fault!=0u)return false;
+    TimedRamAccess a=timed_ram_access(s,op);
+    if(a.valid==0u||a.index>=73728u||nonseq16>32u||nonseq32>32u||hw.low.fault!=0u){
+        s.low.fault=0xfffffffdu;return false;
+    }
+    // Fixed default EWRAM waits: 2 for 8/16-bit, 5 for 32-bit.
+    // IWRAM waits are zero. Odd signed halfword accesses retain halfword timing.
+    uint wait=(a.address>>24)==2u?(a.mask==0xffffffffu?5u:2u):0u;
+    ExtendedState next=s,clock=hw;uint result=oldWord;
+    if(next.padding==1u){
+        next.low.reserved>>=1;
+        ArmTransfer t=arm_decode_transfer(next,op);
+        result=arm_apply_transfer(next,t,oldWord);next.low.reserved*=2u;
+    }else{
+        MemoryAccess t=decode_extended_memory(next,op);
+        result=apply_workram(next.low,t,oldWord);
+    }
+    ext_write(clock,1u,single_transfer_cycles(s.padding==1u?nonseq32:nonseq16,wait,a.load));
+    clock_advance(clock);
+    if(clock.low.fault!=0u){s.low.fault=clock.low.fault;return false;}
+    s=next;hw=clock;newWord=result;return true;
+}
+// Fixed-wait multiword timing matching the pinned reference's bus accounting.
+// PC refills and any dynamic stall are deliberately outside this helper.
+FN uint block_transfer_cycles(uint fetchNonseq,uint dataSeq,uint dataNonseq,uint count,uint load){
+    return 1u+fetchNonseq+count*(1u+dataSeq)+dataSeq-dataNonseq+(load!=0u?1u:0u);
+}
