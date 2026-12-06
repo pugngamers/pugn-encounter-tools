@@ -28,3 +28,6 @@ D: disposable ROM sessions, deterministic input and same state digests on repeat
 E: safe profile handoff, hybrid tuning, real eligible unique encounters per minute, memory/power/thermal bounds, fail-closed on divergence, opt-in experimental engine. Release only after actual hardware and game-by-game acceptance. Preserve CPU fallback; no assumption a GPU is faster for a serial emulator.
 
 Current gate: no full GBA emulation or hunt integration yet. Do not install over RC10. A full mGBA fork is not created yet; pinned unmodified source is used for reference first.
+
+### A1 shader compiler correction
+Windows build #3 compiled the native executable and passed CPU reference tests, but FXC failed with X3531 at the runtime compute loop. Register access now uses explicit constant-index cases rather than dynamically indexing the local register array. Runtime loop bounds, fault handling, state ABI and comparison gates are unchanged. Revalidate both Windows shader execution (WARP) and mGBA reference before distributing a benchmark.

@@ -23,24 +23,43 @@ FN bool supported(uint op) {
     return k == 0u || k == 1u || k == 8u || k == 10u || k == 11u ||
            k == 12u || k == 14u || k == 15u;
 }
+// Explicit constant register indices: FXC cannot reliably lower dynamically
+// indexed local struct arrays inside a runtime compute loop (X3531).
+FN uint read_reg(State s, uint index) {
+    switch (index) {
+        case 0u: return s.r[0]; case 1u: return s.r[1];
+        case 2u: return s.r[2]; case 3u: return s.r[3];
+        case 4u: return s.r[4]; case 5u: return s.r[5];
+        case 6u: return s.r[6]; default: return s.r[7];
+    }
+}
+FN void write_reg(INOUT State REF s, uint index, uint value) {
+    switch (index) {
+        case 0u: s.r[0]=value; break; case 1u: s.r[1]=value; break;
+        case 2u: s.r[2]=value; break; case 3u: s.r[3]=value; break;
+        case 4u: s.r[4]=value; break; case 5u: s.r[5]=value; break;
+        case 6u: s.r[6]=value; break; default: s.r[7]=value; break;
+    }
+}
+
 FN void step(INOUT State REF s, uint op) {
     if (s.fault != 0u) return;
     if (!supported(op)) { s.fault = op <= 0xffffu ? op + 1u : 0xffffffffu; return; }
     uint rd, rs, a, b, v, k, n, c;
     if ((op & 0xe000u) == 0x2000u) {
-        k = (op >> 11) & 3u; rd = (op >> 8) & 7u; b = op & 255u; a = s.r[rd];
-        if (k == 0u) { s.r[rd] = b; s.flags = nz(b) | (s.flags & 3u); }
-        else if (k == 2u) { v = a + b; s.r[rd] = v; s.flags = add_flags(a,b,v); }
-        else { v = a - b; s.flags = sub_flags(a,b,v); if (k == 3u) s.r[rd] = v; }
+        k = (op >> 11) & 3u; rd = (op >> 8) & 7u; b = op & 255u; a = read_reg(s,rd);
+        if (k == 0u) { write_reg(s,rd,b); s.flags = nz(b) | (s.flags & 3u); }
+        else if (k == 2u) { v = a + b; write_reg(s,rd,v); s.flags = add_flags(a,b,v); }
+        else { v = a - b; s.flags = sub_flags(a,b,v); if (k == 3u) write_reg(s,rd,v); }
     } else if ((op & 0xf800u) == 0x1800u) {
         rd = op & 7u; rs = (op >> 3) & 7u; n = (op >> 6) & 7u;
-        a = s.r[rs]; b = (op & 0x400u) != 0u ? n : s.r[n];
+        a = read_reg(s,rs); b = (op & 0x400u) != 0u ? n : read_reg(s,n);
         if ((op & 0x200u) != 0u) { v = a - b; s.flags = sub_flags(a,b,v); }
         else { v = a + b; s.flags = add_flags(a,b,v); }
-        s.r[rd] = v;
+        write_reg(s,rd,v);
     } else if ((op & 0xe000u) == 0u) {
         rd = op & 7u; rs = (op >> 3) & 7u; n = (op >> 6) & 31u;
-        a = s.r[rs]; k = (op >> 11) & 3u; c = s.flags & 2u;
+        a = read_reg(s,rs); k = (op >> 11) & 3u; c = s.flags & 2u;
         if (k == 0u) {
             v = a;
             if (n != 0u) { c = ((a >> (32u-n)) & 1u) << 1; v = a << n; }
@@ -52,10 +71,10 @@ FN void step(INOUT State REF s, uint op) {
             v = a >> n;
             if (k == 2u && (a & 0x80000000u) != 0u) v |= 0xffffffffu << (32u-n);
         }
-        s.r[rd] = v; s.flags = nz(v) | c | (s.flags & 1u);
+        write_reg(s,rd,v); s.flags = nz(v) | c | (s.flags & 1u);
     } else {
         rd = op & 7u; rs = (op >> 3) & 7u; k = (op >> 6) & 15u;
-        a = s.r[rd]; b = s.r[rs]; v = 0u;
+        a = read_reg(s,rd); b = read_reg(s,rs); v = 0u;
         if (k == 10u) s.flags = sub_flags(a,b,a-b); // CMP
         else if (k == 11u) s.flags = add_flags(a,b,a+b); // CMN
         else {
@@ -65,7 +84,7 @@ FN void step(INOUT State REF s, uint op) {
             else if (k == 14u) v = a & ~b;
             else v = ~b;
             s.flags = nz(v) | (s.flags & 3u);
-            if (k != 8u) s.r[rd] = v;
+            if (k != 8u) write_reg(s,rd,v);
         }
     }
     s.steps += 1u;
