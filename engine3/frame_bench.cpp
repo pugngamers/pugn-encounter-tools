@@ -1,5 +1,6 @@
 // Standalone native mGBA frame baseline. No profile, save, config or ROM writes.
 #include "thumb_cpu.hpp"
+#include "replay_packet.hpp"
 #include <mgba/core/core.h>
 #include <mgba/internal/arm/arm.h>
 #include <mgba/internal/gba/gba.h>
@@ -689,6 +690,70 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     return total.eligible>0&&total.mismatch==0;
 }
 
+
+// B22: selected consecutive native checkpoints. No BIOS/event/MMIO execution
+// in the replay; selection uses existing predictor only for eligibility.
+static ExtendedState replay_state(mCore* core,uint count){
+    auto* cpu=static_cast<ARMCore*>(core->cpu);
+    bool thumb=cpu->executionMode==MODE_THUMB;
+    ExtendedState s{};s.padding=thumb?0u:1u;
+    s.low.reserved=mapped_half_index((uint)cpu->gprs[15]-(thumb?2u:4u));
+    s.low.flags=(uint)cpu->cpsr.packed>>28;s.low.steps=count;
+    for(uint r=0;r<15u;++r)ext_write(s,r,(uint)cpu->gprs[r]);
+    return s;
+}
+static std::vector<uint> replay_ram(mCore* core){
+    std::vector<uint> m(replay22::stride);
+    for(uint i=0;i<replay22::stride;++i)m[i]=native_word(core,i);
+    return m;
+}
+static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::filesystem::path& output,bool self){
+    replay22::Packet packet;packet.rom=rom;
+    std::map<std::string,uint64_t> reasons;uint64_t candidates=0,discarded=0;uint longest=0;
+    for(uint frame:{0u,60u,300u,1200u}){
+        if(self&&frame!=0u)break;
+        Instance inst(rom,-1,state);
+        for(uint f=0;f<frame;++f)inst.frame();
+        auto* core=inst.core;auto* cpu=static_cast<ARMCore*>(core->cpu);
+        for(uint budget:{8u,32u,128u}){
+            uint captured=0;
+            for(uint attempt=0;attempt<64u&&captured<2u;++attempt){
+                for(uint skip=0;skip<16u;++skip)core->step(core);
+                ++candidates;replay22::Record r;r.frame=frame;r.budget=budget;
+                uint completed=0;
+                for(;completed<budget;++completed){
+                    if(cpu->halted||cpu->cycles>=cpu->nextEvent){++reasons["native-event"];break;}
+                    auto before=replay_state(core,0);uint pc=mapped_half_address(before.low.reserved);
+                    if(!mapped_code_target(pc,before.padding?4u:2u,(uint)rom.size())){++reasons["BIOS-or-unmapped-fetch"];break;}
+                    uint op=cpu->prefetch[0],fetch=core->rawRead32(core,pc&~3u,0);
+                    if(!before.padding)fetch=(fetch>>((pc&2u)*8u))&65535u;
+                    if(op!=fetch){++reasons["prefetch-different"];break;}
+                    auto p=predict(core,rom,before.padding==0u,pc,op);
+                    if(!p.eligible||p.flagMask!=15u){++reasons[p.eligible?"undefined-flags":p.group];break;}
+                    if(!mapped_code_target(mapped_half_address(p.s.low.reserved),p.s.padding?4u:2u,(uint)rom.size())){++reasons["BIOS-or-unmapped-target"];break;}
+                    if(completed==0u){r.initial=before;r.before=replay_ram(core);}
+                    uint cpsr=(uint)cpu->cpsr.packed;core->step(core);
+                    if(((cpsr^(uint)cpu->cpsr.packed)&0x0fffffdfu)!=0u){++reasons["native-mode-or-control-change"];break;}
+                }
+                longest=std::max(longest,completed);
+                if(completed==budget){
+                    r.expected=replay_state(core,budget);
+                    if(!mapped_code_target(mapped_half_address(r.expected.low.reserved),r.expected.padding?4u:2u,(uint)rom.size())){
+                        ++reasons["native-unmapped-endpoint"];++discarded;continue;
+                    }
+                    r.after=replay_ram(core);packet.records.push_back(std::move(r));++captured;
+                }else ++discarded;
+            }
+            std::cout<<"CAPTURE frame="<<frame<<" budget="<<budget<<" segments="<<captured<<"\n";
+        }
+    }
+    for(const auto& r:reasons)std::cout<<"CAPTURE_STOP "<<r.first<<" count="<<r.second<<"\n";
+    std::cout<<"CAPTURE_SUMMARY candidates="<<candidates<<" discarded="<<discarded<<" selected="<<packet.records.size()<<" longest_candidate_steps="<<longest<<"\n";
+    require(!packet.records.empty(),"no eligible consecutive replay segments found");
+    replay22::write(output,packet);
+    std::cout<<"PASS: native checkpoints prepared in private temporary packet; never upload it.\n";
+}
+
 struct Sample { double wall=0,minFps=0,maxFps=0; };
 static Sample run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,unsigned workers,unsigned frames,unsigned warmup,int mode,bool self){
     std::vector<std::unique_ptr<Instance>> instances;
@@ -742,7 +807,7 @@ static unsigned number(const std::string& s,unsigned lo,unsigned hi){
     return (unsigned)n;
 }
 int main(int argc,char** argv) try{
-    bool self=false,traceOnly=false;std::filesystem::path path,statePath;
+    bool self=false,traceOnly=false;std::filesystem::path path,statePath,replayOutput;
     unsigned frames=12000,warmup=600,trials=3,maxWorkers=24;
     std::string video="all";
     for(int i=1;i<argc;++i){
@@ -757,6 +822,7 @@ int main(int argc,char** argv) try{
         std::string val=argv[++i];
         if(a=="--rom")path=std::filesystem::path(val);
         else if(a=="--state")statePath=std::filesystem::path(val);
+        else if(a=="--capture-replay")replayOutput=std::filesystem::path(val);
         else if(a=="--video"){require(val=="all"||val=="full"||val=="skip"||val=="headless","invalid video mode");video=val;}
         else if(a=="--frames")frames=number(val,120,60000);
         else if(a=="--max-workers")maxWorkers=number(val,1,32);
@@ -787,6 +853,14 @@ int main(int argc,char** argv) try{
         require(bool(f.read(reinterpret_cast<char*>(state.data()),state.size())),"state read failed");
         // Fail once before creating many workers.
         Instance validated(rom,-1,state);
+    }
+    if(!replayOutput.empty()){
+        require(!traceOnly,"choose trace or replay capture");
+        if(std::filesystem::exists(replayOutput)){
+            require(path.empty()||!std::filesystem::equivalent(replayOutput,path),"replay output equals ROM");
+            require(statePath.empty()||!std::filesystem::equivalent(replayOutput,statePath),"replay output equals state");
+        }
+        capture_replay(rom,state,replayOutput,self);mLogSetDefaultLogger(nullptr);return 0;
     }
     if(self){
         Instance original(rom,-1);

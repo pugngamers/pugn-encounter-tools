@@ -1,9 +1,11 @@
 #include "thumb_cpu.hpp"
+#include "replay_packet.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -644,8 +646,60 @@ public:
     }
 };
 #endif
+
+// B22: batch actual consecutive game instruction segments by budget. Compare
+// independent native endpoint state and every mapped RAM/graphics word.
+static int replay_bench(const std::filesystem::path& path,const std::filesystem::path& shader,bool cpuOnly,bool warp,int adapter){
+    auto packet=replay22::read(path);
+    std::vector<uint> code(packet.rom.size()/2u);
+    for(size_t i=0;i<code.size();++i)code[i]=uint(packet.rom[2*i])|(uint(packet.rom[2*i+1])<<8);
+#ifdef _WIN32
+    std::unique_ptr<DirectCompute> gpu;
+    if(!cpuOnly)gpu=std::make_unique<DirectCompute>(shader,warp,adapter);
+#else
+    (void)shader;(void)warp;(void)adapter;
+    require(cpuOnly,"GPU replay requires Windows");
+#endif
+    uint total=0,matched=0,cpuMatched=0,maxBudget=0;uint64_t instructions=0,wordsCompared=0;
+    for(uint budget:{8u,32u,128u}){
+        std::vector<ExtendedState> in,expected;
+        std::vector<uint> ram,expectedRam,frames;
+        for(const auto& r:packet.records)if(r.budget==budget){
+            in.push_back(r.initial);expected.push_back(r.expected);frames.push_back(r.frame);
+            ram.insert(ram.end(),r.before.begin(),r.before.end());expectedRam.insert(expectedRam.end(),r.after.begin(),r.after.end());
+        }
+        if(in.empty())continue;
+        auto cpuRam=ram;auto cpu=mixed_cpu(in,code,budget,cpuRam,false,true);
+        auto actual=cpu;auto actualRam=cpuRam;
+#ifdef _WIN32
+        if(gpu){actualRam=ram;actual=gpu->run(in,code,budget,&actualRam,1,false,true,false,true,false,false,true);}
+#endif
+        for(size_t i=0;i<in.size();++i){
+            auto start=i*replay22::stride;
+            bool cpuOk=identical(cpu[i],expected[i])&&std::equal(cpuRam.begin()+start,cpuRam.begin()+start+replay22::stride,expectedRam.begin()+start);
+            bool registers=identical(actual[i],expected[i]);
+            bool memory=std::equal(actualRam.begin()+start,actualRam.begin()+start+replay22::stride,expectedRam.begin()+start);
+            bool ok=registers&&memory;
+            ++total;if(cpuOk)++cpuMatched;
+            if(ok){++matched;instructions+=budget;maxBudget=std::max(maxBudget,budget);}
+            wordsCompared+=replay22::stride;
+            std::cout<<"REPLAY frame="<<frames[i]<<" budget="<<budget<<" cpu="<<(cpuOk?"match":"mismatch")
+                <<" registers="<<(registers?"match":"mismatch")<<" memory="<<(memory?"match":"mismatch")
+                <<" completed="<<actual[i].low.steps<<" fault="<<(actual[i].low.fault?1:0)<<"\n";
+        }
+    }
+    std::cout<<"REPLAY_SUMMARY backend="<<(cpuOnly?"CPU":warp?"WARP":"hardware-GPU")
+        <<" selected="<<total<<" cpu_matched="<<cpuMatched<<" matched="<<matched
+        <<" matched_instructions="<<instructions<<" longest_matched="<<maxBudget<<" memory_words_compared="<<wordsCompared<<"\n";
+    bool ok=total>0&&total==matched&&total==cpuMatched;
+    std::cout<<(ok?"PASS: selected consecutive instruction replay matched native endpoints.":"FAIL: replay mismatch; do not enable offload.")
+        <<" Untimed, event-free segments only; no frames, encounters or hunt throughput.\n";
+    return ok?0:2;
+}
+
 int main(int argc,char** argv) try {
     size_t lanes=65536,length=512;bool cpuOnly=false,warp=false;int adapter=-1;
+    std::filesystem::path replayPath;
     std::filesystem::path shader=std::filesystem::absolute(argv[0]).parent_path()/"thumb_compute.hlsl";
     for(int i=1;i<argc;++i) {
         std::string arg=argv[i];
@@ -656,10 +710,12 @@ int main(int argc,char** argv) try {
         else if(arg=="--steps")length=std::stoull(value());
         else if(arg=="--adapter")adapter=std::stoi(value());
         else if(arg=="--shader")shader=value();
+        else if(arg=="--replay")replayPath=value();
         else throw std::runtime_error("Unknown argument: "+arg);
     }
     require(lanes>=1 && lanes<=262144 && length>=1 && length<=2048 && lanes*length<=134217728,"Benchmark work limit exceeded");
     require(!(warp&&cpuOnly),"Choose one backend");
+    if(!replayPath.empty())return replay_bench(replayPath,shader,cpuOnly,warp,adapter);
     vectors();
     std::mt19937 rng(0x50334742);
     std::vector<State> input(lanes);
