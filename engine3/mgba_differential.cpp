@@ -124,5 +124,64 @@ int main() {
         ++mappedCount;
     }
     if(ours!=upstream){std::cerr<<"mapped full RAM mismatch\n";return 1;}
+    // Upstream real RAM multiple-transfer callbacks, bypassing timing.
+    arm.memory.loadMultiple=[](ARMCore* c,uint32_t a,int mask,LSMDirection d,int*){
+        return GBALoadMultiple(c,a,mask,d,nullptr);};
+    arm.memory.storeMultiple=[](ARMCore* c,uint32_t a,int mask,LSMDirection d,int*){
+        return GBAStoreMultiple(c,a,mask,d,nullptr);};
+    uint64_t blockCount=0;
+    // Non-PC-changing block ops only; POP PC tested by independent known trace.
+    for(uint op=0;op<65536;++op){
+        if(!block_opcode(op)||(op&0xff00u)==0xbd00u)continue;
+        for(uint trial=0;trial<4;++trial){
+            ExtendedState s{};s.low.flags=trial;s.low.reserved=0;
+            for(uint j=0;j<15;++j)ext_write(s,j,rng());
+            uint rn=(op&0xf000u)==0xb000u?13u:(op>>8)&7u;
+            ext_write(s,rn,(trial&1u?0x03001000u:0x02001000u)+((rng()&255u)<<2));
+            auto b=decode_block(s,op);
+            if(!b.valid)continue;
+            for(uint j=0;j<16;++j)arm.gprs[j]=(int32_t)ext_read(s,j);
+            arm.cpsr.packed=(int32_t)(s.low.flags<<28);arm.cycles=0;
+            uint address=b.startAddress;
+            for(uint r=0;r<16;++r)if(b.mask&(1u<<r)){
+                auto index=block_index(address);
+                if(b.load)ext_write(s,r,ours[index]);else ours[index]=ext_read(s,r);
+                address+=4;
+            }
+            finish_block(s,b,0,32);
+            _thumbTable[op>>6](&arm,op);
+            for(uint j=0;j<15;++j)if(ext_read(s,j)!=(uint)arm.gprs[j]){
+                std::cerr<<"block register mismatch opcode "<<std::hex<<op<<" r"<<j<<"\n";return 1;
+            }
+            for(uint address=b.startAddress;address<b.startAddress+b.count*4;address+=4)
+                if(ours[block_index(address)]!=upstream[block_index(address)]){
+                    std::cerr<<"block RAM mismatch opcode "<<std::hex<<op<<"\n";return 1;
+                }
+            if(s.low.fault||s.low.steps!=1||s.low.reserved!=1||
+                s.low.flags!=((uint)arm.cpsr.packed>>28)){
+                std::cerr<<"block state mismatch\n";return 1;
+            }
+            ++blockCount;
+        }
+    }
+    if(ours!=upstream){std::cerr<<"block full RAM mismatch\n";return 1;}
+    std::cout<<"PASS: "<<blockCount<<" non-PC-changing block transfers against upstream mGBA RAM and instruction handlers\n";
+    // Independent mGBA LDR literal address/value check with a synthetic read callback.
+    // This tests instruction semantics, not the full cartridge bus.
+    arm.memory.load32=[](ARMCore*,uint32_t a,int*){return a^0x89abcdefu;};
+    for(uint op=0x4800u;op<=0x4fffu;++op){
+        ExtendedState s{};s.low.reserved=op&1u;s.low.flags=7;
+        for(uint j=0;j<16;++j)arm.gprs[j]=(int32_t)ext_read(s,j);
+        arm.cpsr.packed=(int32_t)(s.low.flags<<28);arm.cycles=0;
+        uint index=literal_index(s,op);
+        uint word=(0x08000000u+2u*index)^0x89abcdefu;
+        apply_literal(s,op,word&0xffffu,word>>16);
+        _thumbTable[op>>6](&arm,op);
+        for(uint j=0;j<15;++j)if(ext_read(s,j)!=(uint)arm.gprs[j]){
+            std::cerr<<"literal mismatch opcode "<<std::hex<<op<<"\n";return 1;
+        }
+        if(s.low.flags!=((uint)arm.cpsr.packed>>28)){std::cerr<<"literal flags mismatch\n";return 1;}
+    }
+    std::cout<<"PASS: 2048 literal LDR encodings against mGBA instruction address/value semantics\n";
     std::cout<<"PASS: "<<mappedCount<<" mapped Thumb memory comparisons (aligned and unaligned) against mGBA; all RAM matched (no timing)\n";
 }

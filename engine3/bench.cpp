@@ -73,7 +73,27 @@ static std::vector<ExtendedState> extended_cpu(const std::vector<ExtendedState>&
             uint pc=s.low.reserved;
             if(pc>=code.size()){s.low.fault=0xfffffffeu;break;}
             uint op=code[pc];
-            if(extended_memory_opcode(op)) {
+            if(block_opcode(op)) {
+                auto b=decode_block(s,op);
+                if(!b.valid){s.low.fault=0xfffffffdu;break;}
+                uint target=0;
+                if(b.mask&0x8000u){
+                    target=mem[block_index(b.startAddress+(b.count-1u)*4u)];
+                    if(!ext_target(target,(uint)code.size())){s.low.fault=0xfffffffeu;break;}
+                }
+                uint address=b.startAddress;
+                for(uint r=0;r<16;++r)if(b.mask&(1u<<r)){
+                    auto index=block_index(address);
+                    if(!b.load)mem[index]=ext_read(s,r);
+                    else if(r!=15)ext_write(s,r,mem[index]);
+                    address+=4;
+                }
+                finish_block(s,b,target,(uint)code.size());
+            } else if(literal_opcode(op)){
+                auto index=literal_index(s,op);
+                if(index>=code.size()||code.size()-index<2){s.low.fault=0xfffffffeu;break;}
+                apply_literal(s,op,code[index],code[index+1]);
+            } else if(extended_memory_opcode(op)) {
                 auto a=decode_extended_memory(s,op);
                 if(!a.valid){s.low.fault=0xfffffffdu;break;}
                 auto value=apply_workram(s.low,a,mem[a.wordIndex]);
@@ -517,6 +537,53 @@ int main(int argc,char** argv) try {
             s.low.flags==extInput[i].low.flags,"extended subroutine known trace");
     }
     std::cout<<"A7 extended CPU trace: upper registers, SP-relative RAM, BL and BX return matched.\n";
+    // A8 bounded literal pool, stack return and block transfers.
+    const std::vector<uint> blockCode={0x4805,0xb503,0x2000,0x2100,0xbd03,
+        0xc403,0x3c08,0xcc60,0x3c08,0xe7f5,0x46c0,0x46c0,0xcdef,0x89ab};
+    auto blockInput=extInput;
+    for(size_t i=0;i<blockInput.size();++i){
+        blockInput[i].lr=0x0800000bu;
+        blockInput[i].low.r[1]=(uint)i^0x12345678u;
+        blockInput[i].low.r[4]=0x02001000u+32u*(uint)i;
+    }
+    auto blockTraceRam=extInitial;
+    auto blockTrace=extended_cpu(blockInput,blockCode,10,blockTraceRam);
+    for(size_t i=0;i<blockInput.size();++i){
+        const auto& s=blockTrace[i];
+        require(!s.low.fault&&s.low.steps==10&&s.low.reserved==0&&s.sp==blockInput[i].sp&&
+            s.low.r[0]==0x89abcdefu&&s.low.r[1]==blockInput[i].low.r[1]&&
+            s.low.r[4]==blockInput[i].low.r[4]&&s.low.r[5]==s.low.r[0]&&s.low.r[6]==s.low.r[1],
+            "A8 known block/literal trace");
+        auto base=i*workramWords;
+        auto slot=block_index(blockInput[i].low.r[4]);
+        require(blockTraceRam[base+slot]==0x89abcdefu&&
+            blockTraceRam[base+slot+1]==blockInput[i].low.r[1],"A8 known block RAM");
+        auto stackSlot=block_index(blockInput[i].sp-12);
+        require(blockTraceRam[base+stackSlot]==0x89abcdefu&&
+            blockTraceRam[base+stackSlot+1]==blockInput[i].low.r[1]&&
+            blockTraceRam[base+stackSlot+2]==blockInput[i].lr,"A8 known stack RAM");
+    }
+    auto blockExpectedRam=extInitial;
+    auto blockExpected=extended_cpu(blockInput,blockCode,(uint)length*3,blockExpectedRam);
+    for(const auto& s:blockExpected)require(!s.low.fault&&s.low.steps==length*3,"incomplete block trace");
+    std::cout<<"A8 CPU verification: literal pool, PUSH/POP PC, STMIA/LDMIA matched known trace.\n";
+    // All preflight faults must leave registers and RAM unchanged.
+    std::vector<ExtendedState> blockFaults(5);
+    blockFaults[0].low.reserved=0;blockFaults[0].sp=0x04000000u;
+    blockFaults[1].low.reserved=1;blockFaults[1].low.r[4]=0x02000000u;
+    blockFaults[2].low.reserved=2;blockFaults[2].sp=0x03007f00u;
+    blockFaults[3].low.reserved=3;
+    blockFaults[4].low.reserved=4;blockFaults[4].sp=0x03007f01u;
+    const std::vector<uint> blockFaultCode={0xbc01,0xc410,0xbd01,0x48ff,0xb401};
+    std::vector<uint> blockFaultInitial(5*workramWords,0);
+    auto blockFaultRam=blockFaultInitial;
+    auto blockFaultRef=extended_cpu(blockFaults,blockFaultCode,3,blockFaultRam);
+    require(blockFaultRam==blockFaultInitial,"A8 fault changed RAM");
+    for(size_t i=0;i<blockFaults.size();++i){
+        auto expected=blockFaults[i];
+        expected.low.fault=(i==2||i==3)?0xfffffffeu:0xfffffffdu;
+        require(identical(expected,blockFaultRef[i]),"A8 fault changed state");
+    }
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -682,10 +749,17 @@ int main(int argc,char** argv) try {
         require(extFaultRam==extGpuFaultRam,"extended fault RAM mismatch");
         std::cout<<"A7 extended GPU verification: all registers, PC, SP, LR, RAM and faults matched for "
                  <<extLanes<<" lanes across three resident dispatches.\n";
+        auto blockActualRam=extInitial;
+        compare(blockExpected,gpu.run(blockInput,blockCode,(uint)length,&blockActualRam,3,false,true));
+        require(blockExpectedRam==blockActualRam,"A8 GPU block RAM mismatch");
+        auto blockGpuFaultRam=blockFaultInitial;
+        compare(blockFaultRef,gpu.run(blockFaults,blockFaultCode,1,&blockGpuFaultRam,3,false,true));
+        require(blockGpuFaultRam==blockFaultRam,"A8 GPU preflight RAM mismatch");
+        std::cout<<"A8 GPU verification: literal loads, PUSH/POP PC, STMIA/LDMIA and atomic faults matched.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
     }
-    std::cout<<"PASS: extended Thumb registers and mapped work RAM prototype; no GBA frames or encounters executed.\n";
+    std::cout<<"PASS: extended Thumb block transfers and bounded literal pool prototype; no GBA frames or encounters executed.\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<"FAILED: "<<e.what()<<"\n";return 1; }

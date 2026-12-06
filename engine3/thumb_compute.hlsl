@@ -76,7 +76,28 @@ void extended_main(uint3 id : SV_DispatchThreadID) {
         uint pc=s.low.reserved;
         if(pc>=length){s.low.fault=0xfffffffeu;break;}
         uint op=program[pc];
-        if(extended_memory_opcode(op)) {
+        if(block_opcode(op)) {
+            BlockTransfer b=decode_block(s,op);
+            if(b.valid==0u){s.low.fault=0xfffffffdu;break;}
+            uint base=id.x*73728u;
+            uint target=0u;
+            if((b.mask&0x8000u)!=0u){
+                target=scratchRam[base+block_index(b.startAddress+(b.count-1u)*4u)];
+                if(!ext_target(target,length)){s.low.fault=0xfffffffeu;break;}
+            }
+            uint address=b.startAddress;
+            [loop] for(uint r=0u;r<16u;++r)if((b.mask&(1u<<r))!=0u){
+                uint index=base+block_index(address);
+                if(b.load==0u)scratchRam[index]=ext_read(s,r);
+                else if(r!=15u)ext_write(s,r,scratchRam[index]);
+                address+=4u;
+            }
+            finish_block(s,b,target,length);
+        } else if(literal_opcode(op)){
+            uint index=literal_index(s,op);
+            if(index>=length||length-index<2u){s.low.fault=0xfffffffeu;break;}
+            apply_literal(s,op,program[index],program[index+1u]);
+        } else if(extended_memory_opcode(op)) {
             MemoryAccess a=decode_extended_memory(s,op);
             if(a.valid==0u){s.low.fault=0xfffffffdu;break;}
             uint index=id.x*73728u+a.wordIndex;

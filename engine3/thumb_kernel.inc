@@ -354,3 +354,48 @@ FN MemoryAccess decode_extended_memory(ExtendedState s,uint op) {
     }
     return decode_workram(s.low,op);
 }
+
+
+// A8 block transfers. Only aligned, nonempty lists wholly within one work-RAM
+// region. Reject STM base overlap until ARM7 writeback quirks are modeled.
+struct BlockTransfer {
+    uint mask; uint baseReg; uint load; uint startAddress;
+    uint nextBase; uint count; uint valid;
+};
+FN bool block_opcode(uint op) {
+    return op<=0xffffu&&((op&0xf000u)==0xc000u||(op&0xf600u)==0xb400u);
+}
+FN BlockTransfer decode_block(ExtendedState s,uint op) {
+    BlockTransfer b;
+    b.mask=op&255u;b.load=(op>>11)&1u;b.count=0u;b.valid=0u;
+    bool stack=(op&0xf000u)==0xb000u;
+    b.baseReg=stack?13u:(op>>8)&7u;
+    if(stack&&(op&256u)!=0u)b.mask|=1u<<(b.load!=0u?15u:14u);
+    uint base=ext_read(s,b.baseReg);
+    for(uint r=0u;r<16u;++r)if((b.mask&(1u<<r))!=0u)b.count+=1u;
+    uint bytes=b.count*4u;
+    b.startAddress=stack&&b.load==0u?base-bytes:base;
+    b.nextBase=stack&&b.load==0u?base-bytes:base+bytes;
+    if(b.count==0u||(base&3u)!=0u)return b;
+    if(!stack&&b.load==0u&&(b.mask&(1u<<b.baseReg))!=0u)return b;
+    uint region=b.startAddress>>24;
+    uint last=b.startAddress+bytes-1u;
+    if((region!=2u&&region!=3u)||last<b.startAddress||(last>>24)!=region)return b;
+    b.valid=1u;return b;
+}
+FN uint block_index(uint address) {
+    return (address>>24)==2u?(address&0x3ffffu)>>2:65536u+((address&0x7fffu)>>2);
+}
+FN void finish_block(INOUT ExtendedState REF s,BlockTransfer b,uint target,uint words) {
+    if(b.load==0u||(b.mask&(1u<<b.baseReg))==0u)ext_write(s,b.baseReg,b.nextBase);
+    if((b.mask&0x8000u)!=0u){ext_jump(s,target,words);return;}
+    s.low.steps+=1u;s.low.reserved+=1u;
+}
+FN bool literal_opcode(uint op){return op<=0xffffu&&(op&0xf800u)==0x4800u;}
+FN uint literal_index(ExtendedState s,uint op){
+    return (((ext_pc(s)&~3u)-0x08000000u)+((op&255u)<<2))>>1;
+}
+FN void apply_literal(INOUT ExtendedState REF s,uint op,uint lo,uint hi){
+    write_reg(s.low,(op>>8)&7u,(lo&0xffffu)|((hi&0xffffu)<<16));
+    s.low.steps+=1u;s.low.reserved+=1u;
+}
