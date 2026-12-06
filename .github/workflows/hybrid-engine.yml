@@ -1,4 +1,4 @@
-name: PugN 3.0 B2 sustained frame baseline
+name: PugN 3.0 B3 real ROM differential trace
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -27,12 +27,12 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-engine3 | Out-Null
-          Copy-Item build-engine3/Release/pugn_compute_bench.exe,build-engine3/Release/thumb_compute.hlsl,build-engine3/Release/thumb_kernel.inc,engine3/README.md,engine3/Run-Benchmark.cmd,engine3/baseline_mgba.py,build-engine3/Release/pugn_frame_bench.exe,engine3/Run-Frame-Baseline.cmd dist-engine3
+          Copy-Item build-engine3/Release/pugn_compute_bench.exe,build-engine3/Release/thumb_compute.hlsl,build-engine3/Release/thumb_kernel.inc,engine3/README.md,engine3/Run-Benchmark.cmd,engine3/baseline_mgba.py,build-engine3/Release/pugn_frame_bench.exe,engine3/Run-Frame-Baseline.cmd,engine3/Run-ROM-Trace.cmd,engine3/thumb_cpu.hpp dist-engine3
           Copy-Item mgba-reference/LICENSE dist-engine3/mGBA-LICENSE.txt
           Copy-Item engine3/frame_bench.cpp dist-engine3
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B2-Windows-frame-baseline
+          name: PugN-3.0-B3-Windows-ROM-trace
           path: dist-engine3/*
           retention-days: 14
   reference:

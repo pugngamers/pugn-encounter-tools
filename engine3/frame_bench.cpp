@@ -1,9 +1,13 @@
 // Standalone native mGBA frame baseline. No profile, save, config or ROM writes.
+#include "thumb_cpu.hpp"
 #include <mgba/core/core.h>
+#include <mgba/internal/arm/arm.h>
 #include <mgba/core/blip_buf.h>
 #include <mgba/core/log.h>
 #include <mgba-util/vfs.h>
 #include <algorithm>
+#include <array>
+#include <map>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -107,6 +111,178 @@ struct Instance {
         }
     }
 };
+// B3: real-ROM single-step differential using the verified shared A11
+// instruction semantics. All writes are predictions only. Native mGBA alone
+// advances the real instance. No ROM bytes, registers or state are exported.
+struct Prediction {
+    ExtendedState s{};
+    uint index[16]{},value[16]{},writes=0,flagMask=15u;
+    const char* group="other";
+    bool eligible=false;
+};
+static uint ram_address(uint index){
+    return index<65536u?0x02000000u+4u*index:0x03000000u+4u*(index-65536u);
+}
+static uint native_word(mCore* core,uint index){return core->rawRead32(core,ram_address(index),0);}
+static void predicted_write(Prediction& p,uint index,uint value){
+    require(p.writes<16,"prediction write limit");
+    p.index[p.writes]=index;p.value[p.writes]=value;++p.writes;
+}
+static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb,uint pc,uint op){
+    Prediction p;
+    auto* cpu=static_cast<ARMCore*>(core->cpu);
+    auto& s=p.s;
+    uint halfwords=(uint)rom.size()/2;
+    if(pc<0x08000000u||pc-0x08000000u>=rom.size()||
+        (pc&(thumb?1u:3u))!=0u){p.group="outside-primary-ROM";return p;}
+    s.low.reserved=(pc-0x08000000u)>>1;s.padding=thumb?0u:1u;
+    for(uint r=0;r<15;++r)ext_write(s,r,(uint)cpu->gprs[r]);
+    s.low.flags=(uint)cpu->cpsr.packed>>28;
+    if(!thumb){
+        if(s.low.reserved+1u>=halfwords){p.group="truncated-fetch";return p;}
+        s.low.reserved>>=1;
+        if(!arm_executes(s,op)){
+            p.group="ARM-condition-skipped";
+            arm_step(s,op,halfwords>>1);
+        } else if((op&0x0ffffff0u)==0x012fff10u){
+            p.group="ARM-BX";uint target=arm_reg(s,op&15u);
+            s.low.reserved*=2;mixed_bx_target(s,target,halfwords);
+            p.eligible=!s.low.fault;return p;
+        } else if(arm_mul_opcode(op)){
+            p.group="ARM-multiply";arm_multiply(s,op);
+            if((op&0x00900000u)==0x00100000u)p.flagMask=13u; // undefined short multiply C
+        } else if(arm_block_opcode(op)){
+            p.group="ARM-block-transfer";
+            auto b=decode_arm_block(s,op);
+            if(!b.valid){p.group="ARM-block-fallback";return p;}
+            uint address=b.startAddress;
+            for(uint r=0;r<15;++r)if(b.mask&(1u<<r)){
+                uint index=block_index(address);
+                if(b.load)ext_write(s,r,native_word(core,index));
+                else predicted_write(p,index,arm_reg(s,r));
+                address+=4;
+            }
+            finish_arm_block(s,b);
+        } else if(arm_transfer_opcode(op)){
+            p.group="ARM-work-RAM-transfer";
+            auto t=arm_decode_transfer(s,op);
+            if(!t.valid){p.group="ARM-other-memory-or-unsupported-transfer";return p;}
+            auto value=arm_apply_transfer(s,t,native_word(core,t.index));
+            if(!t.load)predicted_write(p,t.index,value);
+        } else {
+            if((op&0x0e000000u)==0x0a000000u)p.group="ARM-branch";
+            else if(arm_dp_opcode(op))p.group="ARM-data-processing";
+            else p.group="ARM-other";
+            arm_step(s,op,halfwords>>1);
+        }
+        s.low.reserved*=2;
+    } else {
+        if((op&0xff87u)==0x4700u){
+            p.group="Thumb-BX";mixed_bx_target(s,ext_read(s,(op>>3)&15u),halfwords);
+        } else if(block_opcode(op)){
+            p.group="Thumb-block-transfer";auto b=decode_block(s,op);
+            if(!b.valid){p.group="Thumb-block-fallback";return p;}
+            uint target=0;
+            if(b.mask&0x8000u){
+                target=native_word(core,block_index(b.startAddress+(b.count-1u)*4u));
+                if(!ext_target(target,halfwords)){p.group="Thumb-block-target-fallback";return p;}
+            }
+            uint address=b.startAddress;
+            for(uint r=0;r<16;++r)if(b.mask&(1u<<r)){
+                uint index=block_index(address);
+                if(!b.load)predicted_write(p,index,ext_read(s,r));
+                else if(r!=15)ext_write(s,r,native_word(core,index));
+                address+=4;
+            }
+            finish_block(s,b,target,halfwords);
+        } else if(literal_opcode(op)){
+            p.group="Thumb-ROM-literal";
+            uint index=literal_index(s,op);
+            if(index>=halfwords||halfwords-index<2)return p;
+            uint off=index*2;
+            uint lo=uint(rom[off])|(uint(rom[off+1])<<8);
+            uint hi=uint(rom[off+2])|(uint(rom[off+3])<<8);
+            apply_literal(s,op,lo,hi);
+        } else if(extended_memory_opcode(op)){
+            p.group="Thumb-work-RAM-transfer";auto a=decode_extended_memory(s,op);
+            if(!a.valid){p.group="Thumb-other-memory-or-unsupported-transfer";return p;}
+            auto value=apply_workram(s.low,a,native_word(core,a.wordIndex));
+            if(!a.load)predicted_write(p,a.wordIndex,value);
+        } else {
+            p.group="Thumb-register-or-control";
+            extended_step(s,op,halfwords);
+        }
+    }
+    p.eligible=!s.low.fault;return p;
+}
+struct TraceCounts {uint64_t sampled=0,eligible=0,matched=0,mismatch=0,events=0,arm=0,thumb=0,undefinedCarry=0;};
+static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
+    unsigned at,unsigned steps,std::map<std::string,std::array<uint64_t,3>>& groups){
+    Instance inst(rom,-1,state);
+    for(unsigned f=0;f<at;++f)inst.frame();
+    auto* core=inst.core;auto* cpu=static_cast<ARMCore*>(core->cpu);
+    TraceCounts out;
+    for(unsigned i=0;i<steps;++i){
+        // ARMRun processes events before executing an instruction. Do not
+        // attribute a pre-event prefetch to the post-event native execution.
+        if(cpu->halted||cpu->cycles>=cpu->nextEvent){
+            ++out.events;core->step(core);continue;
+        }
+        bool thumb=cpu->executionMode==MODE_THUMB;
+        uint pc=(uint)cpu->gprs[15]-(thumb?2u:4u);
+        uint op=cpu->prefetch[0];
+        ++out.sampled;if(thumb)++out.thumb;else ++out.arm;
+        auto p=predict(core,rom,thumb,pc,op);
+        auto& g=groups[p.group];++g[0];
+        core->step(core);
+        if(p.eligible){
+            ++out.eligible;++g[1];
+            bool actualThumb=cpu->executionMode==MODE_THUMB;
+            uint actualPc=(uint)cpu->gprs[15]-(actualThumb?2u:4u);
+            bool same=actualThumb==(p.s.padding==0u)&&
+                actualPc==0x08000000u+2u*p.s.low.reserved&&
+                ((((uint)cpu->cpsr.packed>>28)^p.s.low.flags)&p.flagMask)==0;
+            for(uint r=0;r<15;++r)if((uint)cpu->gprs[r]!=ext_read(p.s,r))same=false;
+            for(uint w=0;w<p.writes;++w)if(native_word(core,p.index[w])!=p.value[w])same=false;
+            if(p.flagMask!=15u)++out.undefinedCarry;
+            if(same){++out.matched;++g[2];}else ++out.mismatch;
+        }
+        if((i&4095u)==0u)for(int ch=0;ch<2;++ch){
+            auto* audio=core->getAudioChannel(core,ch);if(audio)blip_clear(audio);
+        }
+    }
+    return out;
+}
+static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,bool self){
+    std::map<std::string,std::array<uint64_t,3>> groups;
+    TraceCounts total;
+    const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
+    unsigned steps=self?4096:250000;
+    std::cout<<"B3 real ROM instruction trace: isolated predictions vs native mGBA\n"
+             <<"No GPU dispatch, cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
+    for(unsigned at:windows){
+        auto r=trace_window(rom,state,at,steps,groups);
+        total.sampled+=r.sampled;total.eligible+=r.eligible;total.matched+=r.matched;total.mismatch+=r.mismatch;
+        total.events+=r.events;total.arm+=r.arm;total.thumb+=r.thumb;total.undefinedCarry+=r.undefinedCarry;
+        std::cout<<"TRACE after_frames="<<at<<" sampled="<<r.sampled<<" event_steps_excluded="<<r.events
+                 <<" ARM="<<r.arm<<" Thumb="<<r.thumb<<" eligible="<<r.eligible
+                 <<" matched="<<r.matched<<" mismatches="<<r.mismatch<<std::endl;
+    }
+    for(const auto& row:groups)std::cout<<"GROUP "<<row.first<<" sampled="<<row.second[0]
+        <<" eligible="<<row.second[1]<<" matched="<<row.second[2]
+        <<" fallback="<<row.second[0]-row.second[1]<<" mismatches="<<row.second[1]-row.second[2]<<"\n";
+    std::cout<<std::fixed<<std::setprecision(2)<<"SUMMARY sampled="<<total.sampled
+        <<" ARM="<<total.arm<<" Thumb="<<total.thumb<<" eligible="<<total.eligible
+        <<" matched="<<total.matched<<" mismatches="<<total.mismatch
+        <<" fallback="<<total.sampled-total.eligible<<" event_steps_excluded="<<total.events
+        <<" undefined_short_multiply_carry_masked="<<total.undefinedCarry
+        <<" eligible_pct="<<(total.sampled?100.0*total.eligible/total.sampled:0.0)<<"\n";
+    if(self)require(total.eligible>0&&total.mismatch==0,"fixture trace differential failed");
+    std::cout<<(total.mismatch?"TRACE MISMATCH: investigate before offloading this workload.":
+        "PASS: all eligible isolated instruction predictions matched.")<<"\n";
+    return total.eligible>0&&total.mismatch==0;
+}
+
 struct Sample { double wall=0,minFps=0,maxFps=0; };
 static Sample run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,unsigned workers,unsigned frames,unsigned warmup,int mode,bool self){
     std::vector<std::unique_ptr<Instance>> instances;
@@ -160,14 +336,15 @@ static unsigned number(const std::string& s,unsigned lo,unsigned hi){
     return (unsigned)n;
 }
 int main(int argc,char** argv) try{
-    bool self=false;std::filesystem::path path,statePath;
+    bool self=false,traceOnly=false;std::filesystem::path path,statePath;
     unsigned frames=12000,warmup=600,trials=3,maxWorkers=24;
     std::string video="all";
     for(int i=1;i<argc;++i){
         std::string a=argv[i];
         if(a=="--self-test"){self=true;continue;}
+        if(a=="--trace"){traceOnly=true;continue;}
         if(a=="--help"){
-            std::cout<<"Usage: pugn_frame_bench --rom PATH [--state RAW_STATE] [--frames 120..60000] [--max-workers 1..32] [--trials 1..5] [--video all|full|skip|headless]\n";
+            std::cout<<"Usage: pugn_frame_bench --rom PATH [--state RAW_STATE] [--frames 120..60000] [--max-workers 1..32] [--trials 1..5] [--video all|full|skip|headless] [--trace]\n";
             return 0;
         }
         require(i+1<argc,"missing argument value");
@@ -219,6 +396,12 @@ int main(int argc,char** argv) try{
         try{Instance wrong(rom,-1,bad);}catch(const std::exception&){rejected=true;}
         require(rejected,"mismatched ROM CRC was not rejected");
         std::cout<<"PASS: raw state roundtrip and ROM CRC rejection\n";
+    }
+    if(self)profile_trace(rom,state,true);
+    if(traceOnly){
+        bool ok=profile_trace(rom,state,self);
+        mLogSetDefaultLogger(nullptr);
+        return ok?0:2;
     }
     unsigned logical=std::max(1u,std::thread::hardware_concurrency());
     if(!self)maxWorkers=std::min(maxWorkers,logical);
