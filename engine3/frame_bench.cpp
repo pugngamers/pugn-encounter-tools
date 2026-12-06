@@ -319,13 +319,15 @@ static TimingProbe timing_probe(mCore* core,bool thumb,uint op,uint address){
     if(byte)p.value&=255u;
     return p;
 }
-static uint memory_cycle_probe(mCore* core,bool thumb,uint op,uint pc,const Prediction& p){
-    if(!p.eligible)return 0;
+static uint memory_cycle_probe(mCore* core,bool thumb,uint op,uint pc,const Prediction& p,
+    bool prefetchOnly=false,bool timingRead=false){
+    if(!p.eligible&&!timingRead)return 0;
     auto* gba=static_cast<GBA*>(core->board);
     auto* cpu=static_cast<ARMCore*>(core->cpu);
     // Cartridge prefetch can absorb internal bus waits. Exclude all active
     // cartridge fetches with prefetch enabled, rather than assume its state.
-    if(gba->memory.prefetch&&(pc>>24)>=8u)return 0;
+    bool prefetch=gba->memory.prefetch&&(pc>>24)>=8u;
+    if(prefetchOnly!=prefetch&&!timingRead)return 0;
     int fetchNonseq=thumb?cpu->memory.activeNonseqCycles16:cpu->memory.activeNonseqCycles32;
     if(fetchNonseq<0||fetchNonseq>32)return 0;
     uint count=0,address=0xffffffffu,load=0,width=0;
@@ -357,14 +359,25 @@ static uint memory_cycle_probe(mCore* core,bool thumb,uint op,uint pc,const Pred
     if(!width)return 0;
     uint region=address>>24;
     if(region!=0u&&region!=2u&&region!=3u&&region!=5u&&region!=7u&&
+        !(timingRead&&region==4u)&&
         !(region>=8u&&region<=12u))return 0;
     int nonseq=width==4u?gba->memory.waitstatesNonseq32[region]:gba->memory.waitstatesNonseq16[region];
     int seq=gba->memory.waitstatesSeq32[region];
-    if(region==0u||region==3u||region==7u||(region==5u&&width!=4u))nonseq=0;
+    if(region==0u||region==3u||region==7u||region==4u||(region==5u&&width!=4u))nonseq=0;
     if(nonseq<0||nonseq>32||seq<0||seq>32)return 0;
     if(count){
+        if(prefetch)return 0;
         if(region==0u||region==3u||region==7u)seq=0;
         return block_transfer_cycles((uint)fetchNonseq,(uint)seq,(uint)nonseq,count,load);
+    }
+    if(prefetch&&region<8u){
+        int s=cpu->memory.activeSeqCycles16,n=cpu->memory.activeNonseqCycles16;
+        if(s<0||s>32||n<0||n>32)return 0;
+        // Native pipeline advances before invoking the memory callback.
+        uint pipelinePc=(uint)cpu->gprs[15]+(thumb?2u:4u);
+        uint cost=prefetch_single_cycles((uint)s,(uint)n,(uint)fetchNonseq,(uint)nonseq,load,
+            pipelinePc,gba->memory.lastPrefetchedPc);
+        return cost<=128u?cost:0u;
     }
     return single_transfer_cycles((uint)fetchNonseq,(uint)nonseq,load);
 }
@@ -372,6 +385,7 @@ struct TraceCounts {
     uint64_t sampled=0,eligible=0,matched=0,mismatch=0,events=0,arm=0,thumb=0,undefinedCarry=0;
     uint64_t timingSamples[2]{},timingMatches[2]{};
     uint64_t cycleSamples=0,cycleMatches=0,memoryCycleSamples=0,memoryCycleMatches=0;
+    uint64_t prefetchSamples=0,prefetchMatches=0,ioCycleSamples=0,ioCycleMatches=0;
 };
 static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
     unsigned at,unsigned steps,std::map<std::string,std::array<uint64_t,3>>& groups,
@@ -445,7 +459,22 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
             }
         }
         uint memoryCost=cycleCost?0u:memory_cycle_probe(core,thumb,op,pc,p);
+        uint prefetchCost=(cycleCost||memoryCost||!p.eligible)?0u:
+            memory_cycle_probe(core,thumb,op,pc,p,true);
+        uint ioCost=timing.kind?memory_cycle_probe(core,thumb,op,pc,p,false,true):0u;
         core->step(core);
+        if(prefetchCost){
+            uint actual=(uint)cpu->cycles-beforeCycles;
+            auto& cc=cycleGroups[std::string("prefetch-")+p.group];
+            ++out.prefetchSamples;++cc[0];cc[2]+=prefetchCost;cc[3]+=actual;
+            if(actual==prefetchCost){++out.prefetchMatches;++cc[1];}
+        }
+        if(ioCost){
+            uint actual=(uint)cpu->cycles-beforeCycles;
+            auto& cc=cycleGroups[timing.kind==1?"MMIO-VCOUNT":"MMIO-TM3CNT_L"];
+            ++out.ioCycleSamples;++cc[0];cc[2]+=ioCost;cc[3]+=actual;
+            if(actual==ioCost){++out.ioCycleMatches;++cc[1];}
+        }
         if(memoryCost){
             uint actual=(uint)cpu->cycles-beforeCycles;
             auto& cc=cycleGroups[std::string("memory-")+p.group];
@@ -488,12 +517,14 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     TraceCounts total;
     const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
     unsigned steps=self?4096:250000;
-    std::cout<<"B11 real ROM instruction trace: register/control and memory cycle shadows\n"
+    std::cout<<"B12 real ROM instruction trace: prefetch and timing-register cycle shadows\n"
              <<"No GPU dispatch, full cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
     for(unsigned at:windows){
         auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio,blockRegions,cycleGroups);
         total.cycleSamples+=r.cycleSamples;total.cycleMatches+=r.cycleMatches;
         total.memoryCycleSamples+=r.memoryCycleSamples;total.memoryCycleMatches+=r.memoryCycleMatches;
+        total.prefetchSamples+=r.prefetchSamples;total.prefetchMatches+=r.prefetchMatches;
+        total.ioCycleSamples+=r.ioCycleSamples;total.ioCycleMatches+=r.ioCycleMatches;
         total.sampled+=r.sampled;total.eligible+=r.eligible;total.matched+=r.matched;total.mismatch+=r.mismatch;
         total.events+=r.events;total.arm+=r.arm;total.thumb+=r.thumb;total.undefinedCarry+=r.undefinedCarry;
         for(unsigned k=0;k<2;++k){total.timingSamples[k]+=r.timingSamples[k];total.timingMatches[k]+=r.timingMatches[k];}
@@ -525,6 +556,10 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     std::cout<<"MEMORY_CYCLE_SHADOW samples="<<total.memoryCycleSamples<<" matched="<<total.memoryCycleMatches
         <<" mismatches="<<total.memoryCycleSamples-total.memoryCycleMatches
         <<" (fixed wait-count subset, active cartridge prefetch excluded)\n";
+    std::cout<<"PREFETCH_CYCLE_SHADOW samples="<<total.prefetchSamples<<" matched="<<total.prefetchMatches
+        <<" mismatches="<<total.prefetchSamples-total.prefetchMatches<<" (native pre-step prefetch snapshot)\n";
+    std::cout<<"MMIO_CYCLE_SHADOW samples="<<total.ioCycleSamples<<" matched="<<total.ioCycleMatches
+        <<" mismatches="<<total.ioCycleSamples-total.ioCycleMatches<<" (native timing-read bus snapshot)\n";
     std::cout<<std::fixed<<std::setprecision(2)<<"SUMMARY sampled="<<total.sampled
         <<" ARM="<<total.arm<<" Thumb="<<total.thumb<<" eligible="<<total.eligible
         <<" matched="<<total.matched<<" mismatches="<<total.mismatch

@@ -294,7 +294,8 @@ void clock_main(uint3 id : SV_DispatchThreadID){
 void timed_main(uint3 id : SV_DispatchThreadID){
     if(id.x>=lanes)return;
     ExtendedState s=extendedInitial[id.x],hw=s;
-    bool ramEnabled=branchMode==6u;
+    bool ramEnabled=branchMode==6u||branchMode==7u;
+    bool ioEnabled=branchMode==7u;
     uint base=id.x*(ramEnabled?73748u:64u),words=length-4u;
     [unroll] for(uint r=0u;r<15u;++r)ext_write(hw,r,scratchRam[base+r]);
     hw.low.flags=scratchRam[base+15u];hw.low.reserved=scratchRam[base+16u];
@@ -307,7 +308,9 @@ void timed_main(uint3 id : SV_DispatchThreadID){
         }
         uint op=program[4u+pc]&65535u;
         if(s.padding==1u)op|=(program[5u+pc]&65535u)<<16;
-        if(ramEnabled&&register_cycle_shape(s,op)==0xffffffffu){
+        if(ioEnabled&&timed_io_address(s,op)!=0xffffffffu){
+            if(!timed_io_step(s,hw,op,program[1]))break;
+        }else if(ramEnabled&&register_cycle_shape(s,op)==0xffffffffu){
             TimedRamAccess a=timed_ram_access(s,op);
             if(a.valid==0u||a.index>=73728u){s.low.fault=0xfffffffdu;break;}
             uint ix=base+20u+a.index,oldWord=scratchRam[ix],newWord=oldWord;

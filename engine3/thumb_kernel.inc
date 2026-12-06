@@ -962,3 +962,52 @@ FN bool timed_ram_step(INOUT ExtendedState REF s,INOUT ExtendedState REF hw,uint
 FN uint block_transfer_cycles(uint fetchNonseq,uint dataSeq,uint dataNonseq,uint count,uint load){
     return 1u+fetchNonseq+count*(1u+dataSeq)+dataSeq-dataNonseq+(load!=0u?1u:0u);
 }
+
+// B12: restricted read-only MMIO on the independent fixed-configuration clock.
+// Sample at instruction entry. Real GBA bus sampling and event delivery are
+// not established by this model. No MMIO stores, IRQ delivery or DMA.
+FN uint timed_io_address(ExtendedState s,uint op){
+    if(s.padding!=0u||!extended_memory_opcode(op))return 0xffffffffu;
+    bool byte=(op&0xf800u)==0x7800u||(op&0xfe00u)==0x5c00u;
+    bool half=(op&0xf800u)==0x8800u||(op&0xfe00u)==0x5a00u;
+    if(!byte&&!half)return 0xffffffffu;
+    uint address=0xffffffffu;
+    decode_extended_bus(s,op,0u,address);
+    if(address==0x04000006u)return address;
+    if(half&&address>=0x04000100u&&address<=0x0400010cu&&(address&3u)==0u)return address;
+    return 0xffffffffu;
+}
+FN bool timed_io_step(INOUT ExtendedState REF s,INOUT ExtendedState REF hw,uint op,uint fetchNonseq){
+    if(s.low.fault!=0u)return false;
+    uint address=timed_io_address(s,op);
+    if(address==0xffffffffu||fetchNonseq>32u||hw.low.fault!=0u){
+        s.low.fault=0xfffffffdu;return false;
+    }
+    ExtendedState next=s,clock=hw;
+    uint value=address==0x04000006u?ext_read(hw,0u)/1232u:
+        ext_read(hw,2u+((address-0x04000100u)>>2))&65535u;
+    if((op&0xf800u)==0x7800u||(op&0xfe00u)==0x5c00u)value&=255u;
+    ext_write(next,op&7u,value);
+    next.low.reserved+=1u;next.low.steps+=1u;
+    ext_write(clock,1u,single_transfer_cycles(fetchNonseq,0u,1u));
+    clock_advance(clock);
+    if(clock.low.fault!=0u){s.low.fault=clock.low.fault;return false;}
+    s=next;hw=clock;return true;
+}
+// Pinned native prefetch stall arithmetic, evaluated from pre-step snapshots.
+// A diagnostic helper only: does not advance a persistent prefetch queue.
+FN uint prefetch_single_cycles(uint seq16,uint nonseq16,uint fetchNonseq,
+    uint dataWait,uint load,uint pipelinePc,uint lastPrefetchedPc){
+    int wait=int(dataWait)+(load!=0u?2:1);
+    uint distance=lastPrefetchedPc-pipelinePc;
+    int capacity=8;
+    if(distance<16u)capacity-=int(distance>>1);
+    int stall=int(seq16)+1,loads=1;
+    for(int i=0;i<7&&stall<wait&&loads<capacity;++i){
+        stall+=int(seq16);++loads;
+    }
+    if(stall>wait)wait=stall;
+    wait-=int(nonseq16)-int(seq16)+1;
+    wait-=stall-1;
+    return uint(int(fetchNonseq)+1+wait);
+}
