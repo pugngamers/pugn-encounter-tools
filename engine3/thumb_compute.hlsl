@@ -20,3 +20,25 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     outputStates[id.x] = s;
 }
+
+
+RWStructuredBuffer<uint> scratchRam : register(u1);
+[numthreads(128,1,1)]
+void memory_main(uint3 id : SV_DispatchThreadID) {
+    if(id.x>=lanes)return;
+    State s=initial[id.x];
+    [loop] for(uint i=0;i<budget;++i) {
+        if(s.fault!=0u)break;
+        uint pc=s.reserved;
+        if(pc>=length){s.fault=0xfffffffeu;break;}
+        uint op=program[pc];
+        if(memory_opcode(op)) {
+            MemoryAccess a=decode_memory(s,op);
+            if(a.valid==0u){s.fault=0xfffffffdu;break;}
+            uint index=id.x*64u+a.wordIndex;
+            uint value=apply_memory(s,a,scratchRam[index]);
+            if(a.load==0u)scratchRam[index]=value;
+        } else branch_step(s,op,length);
+    }
+    outputStates[id.x]=s;
+}

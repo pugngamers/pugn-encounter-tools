@@ -129,3 +129,41 @@ FN void branch_step(INOUT State REF s, uint op, uint words) {
     }
     s.reserved=next;
 }
+
+
+// A3 deliberately bounded scratch RAM: 256 bytes mapped at EWRAM base.
+// These are real Thumb immediate load/store encodings, but not a GBA bus.
+// Aligned accesses only; reject out-of-range/unaligned instead of guessing
+// ARM7 rotation, mirroring, or MMIO behavior.
+FN bool memory_opcode(uint op) {
+    return op<=0xffffu && ((op&0xe000u)==0x6000u || (op&0xf000u)==0x8000u);
+}
+struct MemoryAccess {
+    uint wordIndex;
+    uint shift;
+    uint mask;
+    uint rd;
+    uint load;
+    uint valid;
+};
+FN MemoryAccess decode_memory(State s,uint op) {
+    MemoryAccess a;
+    a.wordIndex=0u;a.shift=0u;a.mask=0u;a.rd=op&7u;
+    a.load=(op>>11)&1u;a.valid=0u;
+    uint size=(op&0xf000u)==0x8000u?2u:((op&0x1000u)!=0u?1u:4u);
+    uint base=read_reg(s,(op>>3)&7u);
+    uint imm=((op>>6)&31u)*size;
+    if(base<0x02000000u || base>=0x02000100u)return a;
+    uint offset=base-0x02000000u+imm;
+    if(offset>256u-size || (offset&(size-1u))!=0u)return a;
+    a.wordIndex=offset>>2;a.shift=(offset&3u)*8u;
+    a.mask=size==4u?0xffffffffu:(size==2u?0xffffu:0xffu);
+    a.valid=1u;return a;
+}
+FN uint apply_memory(INOUT State REF s,MemoryAccess a,uint oldWord) {
+    if(a.valid==0u){s.fault=0xfffffffdu;return oldWord;}
+    uint result=oldWord;
+    if(a.load!=0u)write_reg(s,a.rd,(oldWord>>a.shift)&a.mask);
+    else result=(oldWord&~(a.mask<<a.shift))|((read_reg(s,a.rd)&a.mask)<<a.shift);
+    s.steps+=1u;s.reserved+=1u;return result;
+}

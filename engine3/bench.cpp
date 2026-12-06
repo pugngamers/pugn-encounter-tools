@@ -24,6 +24,16 @@ static double seconds(Clock::time_point start) {
     return std::chrono::duration<double>(Clock::now()-start).count();
 }
 static void require(bool b,const char* message) { if(!b) throw std::runtime_error(message); }
+static constexpr size_t ramWords=64;
+static void memory_step(State& s,uint op,uint* ram,uint words) {
+    if(s.fault)return;
+    if(s.reserved>=words){s.fault=0xfffffffeu;return;}
+    if(!memory_opcode(op)){branch_step(s,op,words);return;}
+    auto a=decode_memory(s,op);
+    if(!a.valid){s.fault=0xfffffffdu;return;}
+    auto value=apply_memory(s,a,ram[a.wordIndex]);
+    if(!a.load)ram[a.wordIndex]=value;
+}
 static void vectors() {
     State s{}; s.r[0]=0x7fffffff; step(s,0x3001);
     require(s.r[0]==0x80000000u && s.flags==9,"ADD signed overflow");
@@ -59,9 +69,33 @@ static void vectors() {
     require(s.reserved==8&&s.steps==1&&!s.fault,"next PC");
     branch_step(s,0x2000,8);
     require(s.fault==0xfffffffeu&&s.steps==1,"fetch bounds");
+    uint ram[64]={};ram[0]=0x11223344u;
+    s={};s.r[1]=0x02000000u;s.flags=11;
+    memory_step(s,0x680a,ram,32); // LDR r2,[r1]
+    require(s.r[2]==0x11223344u&&s.flags==11,"word load");
+    memory_step(s,0x3201,ram,32);
+    memory_step(s,0x600a,ram,32); // STR r2,[r1]
+    memory_step(s,0x704a,ram,32); // STRB r2,[r1,#1]
+    memory_step(s,0x880b,ram,32); // LDRH r3,[r1]
+    require(ram[0]==0x11224545u&&s.r[3]==0x4545u&&s.steps==5&&s.reserved==5,"little endian RAM trace");
+    s.r[1]=0x020000ffu;
+    memory_step(s,0x780b,ram,32);
+    require(!s.fault&&s.r[3]==0,"last byte load");
+    auto prev=s;
+    memory_step(s,0x880b,ram,32);
+    require(s.fault==0xfffffffdu&&s.steps==prev.steps&&s.reserved==prev.reserved,"unaligned halfword fault");
+    s={};s.r[1]=0xffffffffu;
+    memory_step(s,0x684a,ram,32);
+    require(s.fault==0xfffffffdu&&!s.steps,"address overflow rejected");
+    s={};s.r[1]=0x020000fcu;s.r[2]=0xabcdef01u;
+    memory_step(s,0x600a,ram,32);
+    require(ram[63]==0xabcdef01u&&!s.fault,"last word store");
+    memory_step(s,0x604a,ram,32);
+    require(s.fault==0xfffffffdu&&ram[63]==0xabcdef01u,"no cross-lane store");
 }
-static std::vector<State> cpu_run(const std::vector<State>& in,const std::vector<uint>& program,unsigned workers,uint budget=0) {
+static std::vector<State> cpu_run(const std::vector<State>& in,const std::vector<uint>& program,unsigned workers,uint budget=0,std::vector<uint>* ram=nullptr) {
     auto out=in;
+    if(ram)require(ram->size()==in.size()*ramWords&&budget>0,"invalid CPU RAM dimensions");
     workers=std::max(1u,std::min(workers,(unsigned)in.size()));
     auto work=[&](size_t first,size_t last) {
         for(size_t i=first;i<last;++i) {
@@ -71,7 +105,8 @@ static std::vector<State> cpu_run(const std::vector<State>& in,const std::vector
             } else {
                 for(uint j=0;j<budget && !s.fault;++j) {
                     if(s.reserved>=program.size()){s.fault=0xfffffffeu;break;}
-                    branch_step(s,program[s.reserved],(uint)program.size());
+                    if(ram)memory_step(s,program[s.reserved],ram->data()+i*ramWords,(uint)program.size());
+                    else branch_step(s,program[s.reserved],(uint)program.size());
                 }
             }
         }
@@ -100,7 +135,7 @@ static void check(HRESULT hr,const char* message) {
 class DirectCompute {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11ComputeShader> shader;
+    ComPtr<ID3D11ComputeShader> shader,memoryShader;
 public:
     explicit DirectCompute(const std::filesystem::path& source,bool warp,int adapterIndex) {
         ComPtr<IDXGIAdapter1> adapter;
@@ -133,8 +168,14 @@ public:
         if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
         check(hr,"Compile compute shader");
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader),"Create compute shader");
+        code.Reset();errors.Reset();
+        hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
+            "memory_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+        if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
+        check(hr,"Compile memory shader");
+        check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&memoryShader),"Create memory shader");
     }
-    std::vector<State> run(const std::vector<State>& in,const std::vector<uint>& program,uint budget=0) {
+    std::vector<State> run(const std::vector<State>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr) {
         auto buffer=[&](UINT bytes,UINT stride,UINT bind,const void* data) {
             D3D11_BUFFER_DESC d{};d.ByteWidth=bytes;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=bind;
             d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;d.StructureByteStride=stride;
@@ -155,20 +196,28 @@ public:
         ud.Buffer.NumElements=(UINT)in.size();
         ComPtr<ID3D11UnorderedAccessView> outView;
         check(device->CreateUnorderedAccessView(dst.Get(),&ud,&outView),"Create UAV");
+        ComPtr<ID3D11Buffer> ramBuffer;
+        ComPtr<ID3D11UnorderedAccessView> ramView;
+        if(ram) {
+            require(ram->size()==in.size()*ramWords&&budget>0,"invalid GPU RAM dimensions");
+            ramBuffer=buffer((UINT)(ram->size()*sizeof(uint)),sizeof(uint),D3D11_BIND_UNORDERED_ACCESS,ram->data());
+            ud.Buffer.NumElements=(UINT)ram->size();
+            check(device->CreateUnorderedAccessView(ramBuffer.Get(),&ud,&ramView),"Create RAM UAV");
+        }
         uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),budget?1u:0u};
         D3D11_BUFFER_DESC cd{};cd.ByteWidth=sizeof(params);cd.Usage=D3D11_USAGE_DEFAULT;cd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SUBRESOURCE_DATA pd{};pd.pSysMem=params;
         ComPtr<ID3D11Buffer> constants;check(device->CreateBuffer(&cd,&pd,&constants),"Create parameters");
         ID3D11ShaderResourceView* views[]={inView.Get(),codeView.Get()};
-        ID3D11UnorderedAccessView* outputs[]={outView.Get()};
+        ID3D11UnorderedAccessView* outputs[]={outView.Get(),ramView.Get()};
         ID3D11Buffer* cb[]={constants.Get()};
-        context->CSSetShader(shader.Get(),nullptr,0);
+        context->CSSetShader(ram?memoryShader.Get():shader.Get(),nullptr,0);
         context->CSSetShaderResources(0,2,views);
-        context->CSSetUnorderedAccessViews(0,1,outputs,nullptr);
+        context->CSSetUnorderedAccessViews(0,ram?2:1,outputs,nullptr);
         context->CSSetConstantBuffers(0,1,cb);
         context->Dispatch(((UINT)in.size()+127)/128,1,1);
-        ID3D11ShaderResourceView* emptyViews[2]={};ID3D11UnorderedAccessView* emptyOut[1]={};
-        context->CSSetShaderResources(0,2,emptyViews);context->CSSetUnorderedAccessViews(0,1,emptyOut,nullptr);
+        ID3D11ShaderResourceView* emptyViews[2]={};ID3D11UnorderedAccessView* emptyOut[2]={};
+        context->CSSetShaderResources(0,2,emptyViews);context->CSSetUnorderedAccessViews(0,ram?2:1,emptyOut,nullptr);
         context->CSSetShader(nullptr,nullptr,0);
         D3D11_BUFFER_DESC sd{};sd.ByteWidth=(UINT)(in.size()*sizeof(State));sd.Usage=D3D11_USAGE_STAGING;
         sd.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -177,6 +226,14 @@ public:
         std::vector<State> result(in.size());
         D3D11_MAPPED_SUBRESOURCE mapped{};check(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped),"GPU readback");
         std::memcpy(result.data(),mapped.pData,result.size()*sizeof(State));context->Unmap(staging.Get(),0);
+        if(ram) {
+            staging.Reset();sd.ByteWidth=(UINT)(ram->size()*sizeof(uint));
+            check(device->CreateBuffer(&sd,nullptr,&staging),"Create RAM readback buffer");
+            context->CopyResource(staging.Get(),ramBuffer.Get());
+            check(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped),"GPU RAM readback");
+            std::memcpy(ram->data(),mapped.pData,ram->size()*sizeof(uint));
+            context->Unmap(staging.Get(),0);
+        }
         check(device->GetDeviceRemovedReason(),"Compute device removed");return result;
     }
 };
@@ -228,6 +285,22 @@ int main(int argc,char** argv) try {
     State known{};known.r[0]=1;
     auto knownResult=cpu_run({known},branchProgram,1,7).front();
     require(knownResult.r[0]==0&&knownResult.r[2]==1&&knownResult.reserved==5&&knownResult.steps==7&&!knownResult.fault,"branch program trace");
+    // Memory benchmark uses the same lane count with independent 256-byte RAM.
+    const std::vector<uint> memoryProgram={0x680a,0x3201,0x600a,0x704a,0x880b,0x2800,0xd0f8,0x3801,0xe7f6};
+    auto memInput=branchInput;
+    for(size_t i=0;i<lanes;++i)memInput[i].r[1]=0x02000000u+4u*(uint)(i%ramWords);
+    std::vector<uint> initialRam(lanes*ramWords);
+    for(auto& word:initialRam)word=rng();
+    std::cout<<"\nA3 private RAM workload ("<<lanes<<" lanes, "<<initialRam.size()*sizeof(uint)/(1024.0*1024.0)<<" MiB scratch RAM)\n";
+    auto refRam=initialRam;
+    start=Clock::now();auto memRef=cpu_run(memInput,memoryProgram,1,(uint)length,&refRam);
+    report("Memory CPU (one thread)",seconds(start),lanes,length);
+    auto parallelRam=initialRam;
+    start=Clock::now();auto memParallel=cpu_run(memInput,memoryProgram,threads,(uint)length,&parallelRam);
+    double memCpuSeconds=seconds(start);
+    report("Memory CPU (parallel)",memCpuSeconds,lanes,length);
+    compare(memRef,memParallel);require(refRam==parallelRam,"CPU RAM mismatch");
+    for(const auto& s:memRef)require(!s.fault&&s.steps==length,"incomplete memory result");
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -266,10 +339,31 @@ int main(int argc,char** argv) try {
         report(warp?"Branch WARP (median of 3)":"Branch GPU (median of 3)",timings[1],lanes,length);
         std::cout<<"Branch verification: every register, NZCV, PC, step count and fault matched.\n";
         if(!warp)std::cout<<"Branch CPU-parallel/GPU ratio: "<<branchCpuSeconds/timings[1]<<"x (not game or hunt speed)\n";
+        // Explicit GPU fault and boundary probes. Each lane has independent RAM.
+        std::vector<State> memoryProbes(257);
+        for(size_t i=0;i<memoryProbes.size();++i) {
+            auto& s=memoryProbes[i];s.r[2]=(uint)i^0x98765432u;
+            s.r[1]=i%4==0?0x020000fcu:i%4==1?0x020000ffu:i%4==2?0xffffffffu:0x02000000u;
+        }
+        const std::vector<uint> memoryFaultProgram={0x600a,0x604a,0x680b,0x780b,0xe7fe};
+        std::vector<uint> faultRam(memoryProbes.size()*ramWords,0x11223344u),gpuFaultRam=faultRam;
+        compare(cpu_run(memoryProbes,memoryFaultProgram,1,9,&faultRam),gpu.run(memoryProbes,memoryFaultProgram,9,&gpuFaultRam));
+        require(faultRam==gpuFaultRam,"GPU fault RAM mismatch");
+        timings.clear();
+        for(int trial=0;trial<3;++trial) {
+            auto actualRam=initialRam;
+            start=Clock::now();auto actual=gpu.run(memInput,memoryProgram,(uint)length,&actualRam);
+            double elapsed=seconds(start);
+            compare(memRef,actual);require(refRam==actualRam,"GPU RAM mismatch");timings.push_back(elapsed);
+        }
+        std::sort(timings.begin(),timings.end());
+        report(warp?"Memory WARP (median of 3)":"Memory GPU (median of 3)",timings[1],lanes,length);
+        std::cout<<"Memory verification: every state and every private RAM word matched.\n";
+        if(!warp)std::cout<<"Memory CPU-parallel/GPU ratio: "<<memCpuSeconds/timings[1]<<"x (not game or hunt speed)\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
     }
-    std::cout<<"PASS: isolated Thumb ALU and branch prototype; no GBA frames or encounters executed.\n";
+    std::cout<<"PASS: isolated Thumb ALU, branch and scratch RAM prototype; no GBA frames or encounters executed.\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<"FAILED: "<<e.what()<<"\n";return 1; }
