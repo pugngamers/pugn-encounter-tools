@@ -439,7 +439,7 @@ static void check(HRESULT hr,const char* message) {
 class DirectCompute {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader,mixedShader,clockShader;
+    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader,mixedShader,clockShader,timedShader;
 public:
     explicit DirectCompute(const std::filesystem::path& source,bool warp,int adapterIndex) {
         ComPtr<IDXGIAdapter1> adapter;
@@ -514,16 +514,23 @@ public:
         if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
         check(hr,"Compile hardware clock shader");
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&clockShader),"Create hardware clock shader");
+        code.Reset();errors.Reset();
+        hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
+            "timed_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+        if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
+        check(hr,"Compile timed register shader");
+        check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&timedShader),"Create timed register shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!timedMode||(ext&&ram&&budget&&program.size()>4&&!tiled&&!fullRam&&!armMode&&!mixedMode&&!biosEnabled&&!clockMode&&!graphicsEnabled),"invalid timed mode dimensions");
         require(!graphicsEnabled||(mixedMode&&fullRam&&ram&&!clockMode),"invalid graphics memory dimensions");
         require(!clockMode||(ext&&budget&&!ram&&!fullRam&&!tiled&&!armMode&&!mixedMode&&!biosEnabled),"invalid clock dimensions");
         require(!biosEnabled||(mixedMode&&program.size()>8192&&!tiled),"invalid BIOS image parameters");
         require(!mixedMode||(ext&&ram&&fullRam&&budget&&!armMode),"mixed mode dimensions");
         require(!armMode||(ext&&budget&&(!ram||fullRam)),"ARM mode dimensions");
-        require(!ext||armMode||clockMode||(fullRam&&ram&&budget),"extended mode requires mapped RAM");
+        require(!ext||armMode||clockMode||timedMode||(fullRam&&ram&&budget),"extended mode requires mapped RAM");
         require(!fullRam||(ram&&!tiled&&in.size()<=256),"mapped RAM work limit");
         require(dispatches>=1&&dispatches<=4&&(!tiled||ram)&&
                 (dispatches==1||((ram||armMode||clockMode)&&budget>0)),"invalid resident compute parameters");
@@ -573,7 +580,7 @@ public:
         ID3D11ShaderResourceView* views[]={ext?nullptr:inView.Get(),codeView.Get(),ext?inView.Get():nullptr};
         ID3D11UnorderedAccessView* outputs[]={ext?nullptr:outView.Get(),ramView.Get(),ext?outView.Get():nullptr};
         ID3D11Buffer* cb[]={constants.Get()};
-        context->CSSetShader(clockMode?clockShader.Get():mixedMode?mixedShader.Get():armMode?(ram?armRamShader.Get():armShader.Get()):ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
+        context->CSSetShader(timedMode?timedShader.Get():clockMode?clockShader.Get():mixedMode?mixedShader.Get():armMode?(ram?armRamShader.Get():armShader.Get()):ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
         context->CSSetConstantBuffers(0,1,cb);
         ID3D11ShaderResourceView* emptyViews[3]={};ID3D11UnorderedAccessView* emptyOut[3]={};
         // Immediate context orders the dispatches. Unbind both views between
@@ -1150,6 +1157,49 @@ int main(int argc,char** argv) try {
     auto b9DisabledState=mixed_cpu({b9In[0]},b9Code,1,b9Disabled);
     require(b9DisabledState[0].low.fault==0xfffffffdu,"B9 disabled graphics memory");
     std::cout<<"B9 CPU verification: palette/OAM block and halfword transfers, mirrored addresses, private lane isolation and atomic faults matched.\n";
+    // B10 known ARM countdown -> Thumb loop, fixed synthetic bus waits.
+    // 12 ARM instructions: 12*6 + 4*14 + 8 = 136 cycles.
+    // Thumb ADD and taken B: 3+3+8 = 14 cycles. Total 150.
+    const std::vector<uint> b10Program={2,4,5,7,
+        0x0005u,0xe3a0u,0x0001u,0xe250u,0xfffdu,0x1affu,
+        0xff17u,0xe12fu,0x3101u,0xe7fdu,0x6008u,0x46c0u};
+    const uint b10Words=(uint)b10Program.size()-4u;
+    std::vector<ExtendedState> b10Input(33);
+    std::vector<uint> b10Scratch(b10Input.size()*64u,0);
+    auto b10Pack=[](const ExtendedState& hw,uint* dst){
+        for(uint r=0;r<15;++r)dst[r]=ext_read(hw,r);
+        dst[15]=hw.low.flags;dst[16]=hw.low.reserved;dst[17]=hw.low.steps;
+        dst[18]=hw.low.fault;dst[19]=hw.padding;
+    };
+    for(size_t i=0;i<b10Input.size();++i){
+        auto& s=b10Input[i];s.padding=1;s.low.r[7]=0x08000011u;
+        s.low.r[1]=(uint)i;
+        ExtendedState hw{};
+        ext_write(hw,0,280800u);ext_write(hw,2,0xf000ff00u+(uint)i);
+        ext_write(hw,6,0x80u);
+        b10Pack(hw,b10Scratch.data()+i*64u);
+    }
+    auto b10Expected=b10Input;auto b10ExpectedScratch=b10Scratch;
+    for(size_t i=0;i<b10Expected.size();++i){
+        auto& s=b10Expected[i];ExtendedState hw{};
+        for(uint r=0;r<15;++r)ext_write(hw,r,b10Scratch[i*64u+r]);
+        for(uint j=0;j<14;++j){
+            uint ix=4u+s.low.reserved,op=b10Program[ix]&65535u;
+            if(s.padding==1u)op|=(b10Program[ix+1u]&65535u)<<16;
+            require(timed_register_step(s,hw,op,b10Words,2,4,5,7),"B10 timed step rejected");
+        }
+        require(s.low.steps==14&&s.padding==0&&s.low.reserved==8&&
+            s.low.r[0]==0&&s.low.r[1]==i+1&&hw.low.reserved==150&&
+            ext_read(hw,0)==54&&ext_read(hw,14)==1&&
+            ext_read(hw,2)==0xf000ff96u+(uint)i,"B10 known instruction/clock trace");
+        // Unsupported Thumb memory operation cannot mutate clock or registers.
+        auto before=s;before.low.reserved=10;auto stopped=before,clockBefore=hw;
+        require(!timed_register_step(stopped,hw,0x6008u,b10Words,2,4,5,7),"B10 accepted memory op");
+        before.low.fault=0xfffffffdu;
+        require(identical(before,stopped)&&identical(clockBefore,hw),"B10 non-atomic stop");
+        b10Pack(hw,b10ExpectedScratch.data()+i*64u);
+    }
+    std::cout<<"B10 CPU verification: bounded ARM/Thumb execution advanced independent timer/video clock by exactly 150 known cycles; unsupported operation stopped atomically.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -1447,6 +1497,16 @@ int main(int argc,char** argv) try {
         compare(b9Rejected,gpu.run(b9Fault,b9Code,1,&b9ActualMem,1,false,true,false,true,false,false,true));
         require(b9ActualMem==b9Mem,"B9 GPU graphics fault mutated memory");
         std::cout<<"B9 GPU verification: private palette and OAM memory, block/halfword transfers, mirrors and atomic faults matched.\n";
+        auto b10ActualScratch=b10Scratch;
+        compare(b10Expected,gpu.run(b10Input,b10Program,7,&b10ActualScratch,2,false,false,false,false,false,false,false,true));
+        require(b10ActualScratch==b10ExpectedScratch,"B10 GPU clock mismatch");
+        auto b10FaultInput=b10Expected;
+        for(auto& s:b10FaultInput)s.low.reserved=10;
+        auto b10FaultExpected=b10FaultInput;
+        for(auto& s:b10FaultExpected)s.low.fault=0xfffffffdu;
+        compare(b10FaultExpected,gpu.run(b10FaultInput,b10Program,1,&b10ActualScratch,1,false,false,false,false,false,false,false,true));
+        require(b10ActualScratch==b10ExpectedScratch,"B10 GPU fault changed clock");
+        std::cout<<"B10 GPU verification: mixed register/control instruction cycles, private clock state, dispatch boundary and atomic stop matched known trace.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif

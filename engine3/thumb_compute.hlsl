@@ -286,3 +286,30 @@ void clock_main(uint3 id : SV_DispatchThreadID){
     }
     extendedOutput[id.x]=s;
 }
+
+// B10 private clock storage uses the existing 64-word scratch stride.
+// Words 0..14: clock registers; 15..19: flags, elapsed, steps, fault, padding.
+// The program prefix supplies explicit fixed wait counts for this test path.
+[numthreads(128,1,1)]
+void timed_main(uint3 id : SV_DispatchThreadID){
+    if(id.x>=lanes)return;
+    ExtendedState s=extendedInitial[id.x],hw=s;
+    uint base=id.x*64u,words=length-4u;
+    [unroll] for(uint r=0u;r<15u;++r)ext_write(hw,r,scratchRam[base+r]);
+    hw.low.flags=scratchRam[base+15u];hw.low.reserved=scratchRam[base+16u];
+    hw.low.steps=scratchRam[base+17u];hw.low.fault=scratchRam[base+18u];hw.padding=scratchRam[base+19u];
+    [loop] for(uint i=0u;i<budget;++i){
+        if(s.low.fault!=0u)break;
+        uint pc=s.low.reserved;
+        if(s.padding>1u||pc>=words||(s.padding==1u&&((pc&1u)!=0u||words-pc<2u))){
+            s.low.fault=0xfffffffeu;break;
+        }
+        uint op=program[4u+pc]&65535u;
+        if(s.padding==1u)op|=(program[5u+pc]&65535u)<<16;
+        if(!timed_register_step(s,hw,op,words,program[0],program[1],program[2],program[3]))break;
+    }
+    [unroll] for(uint r=0u;r<15u;++r)scratchRam[base+r]=ext_read(hw,r);
+    scratchRam[base+15u]=hw.low.flags;scratchRam[base+16u]=hw.low.reserved;
+    scratchRam[base+17u]=hw.low.steps;scratchRam[base+18u]=hw.low.fault;scratchRam[base+19u]=hw.padding;
+    extendedOutput[id.x]=s;
+}

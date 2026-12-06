@@ -1,4 +1,4 @@
-name: PugN 3.0 B9 graphics memory
+name: PugN 3.0 B10 cycle-accounted processor
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -32,7 +32,7 @@ jobs:
           Copy-Item engine3/frame_bench.cpp dist-engine3
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B9-Windows-ROM-trace
+          name: PugN-3.0-B10-Windows-ROM-trace
           path: dist-engine3/*
           retention-days: 14
   reference:

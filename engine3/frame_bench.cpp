@@ -322,13 +322,15 @@ static TimingProbe timing_probe(mCore* core,bool thumb,uint op,uint address){
 struct TraceCounts {
     uint64_t sampled=0,eligible=0,matched=0,mismatch=0,events=0,arm=0,thumb=0,undefinedCarry=0;
     uint64_t timingSamples[2]{},timingMatches[2]{};
+    uint64_t cycleSamples=0,cycleMatches=0;
 };
 static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
     unsigned at,unsigned steps,std::map<std::string,std::array<uint64_t,3>>& groups,
     std::map<std::string,std::array<uint64_t,3>>& fetchRegions,
     std::map<std::string,std::array<uint64_t,3>>& dataRegions,
     std::map<uint,std::array<uint64_t,6>>& mmio,
-    std::map<std::string,std::array<uint64_t,4>>& blockRegions){
+    std::map<std::string,std::array<uint64_t,4>>& blockRegions,
+    std::map<std::string,std::array<uint64_t,4>>& cycleGroups){
     Instance inst(rom,-1,state);
     for(unsigned f=0;f<at;++f)inst.frame();
     auto* core=inst.core;auto* cpu=static_cast<ARMCore*>(core->cpu);
@@ -376,8 +378,30 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
             ++counts[(load?0u:3u)+(width==1u?0u:width==2u?1u:2u)];
         }
         auto timing=timing_probe(core,thumb,op,p.dataAddress);
-        uint beforeCpsr=(uint)cpu->cpsr.packed;
+        uint beforeCpsr=(uint)cpu->cpsr.packed,beforeCycles=(uint)cpu->cycles;
+        uint cycleCost=0;
+        if(p.eligible){
+            // Separate cycle shadow: same-region register/control operations only.
+            // Wait counts taken BEFORE native step; no native cycle delta as input.
+            ExtendedState before{};
+            before.padding=thumb?0u:1u;before.low.flags=beforeCpsr>>28;
+            uint shape=register_cycle_shape(before,op);
+            uint targetPc=mapped_half_address(p.s.low.reserved);
+            if(shape!=0xffffffffu&&(pc>>24)==(targetPc>>24)){
+                int seq=thumb?cpu->memory.activeSeqCycles16:cpu->memory.activeSeqCycles32;
+                int targetSeq=p.s.padding==0?cpu->memory.activeSeqCycles16:cpu->memory.activeSeqCycles32;
+                int targetNonseq=p.s.padding==0?cpu->memory.activeNonseqCycles16:cpu->memory.activeNonseqCycles32;
+                if(seq>=0&&seq<=32&&targetSeq>=0&&targetSeq<=32&&targetNonseq>=0&&targetNonseq<=32)
+                    cycleCost=register_cycle_cost(shape,(uint)seq,(uint)targetSeq,(uint)targetNonseq);
+            }
+        }
         core->step(core);
+        if(cycleCost){
+            uint actual=(uint)cpu->cycles-beforeCycles;
+            auto& cc=cycleGroups[p.group];
+            ++out.cycleSamples;++cc[0];cc[2]+=cycleCost;cc[3]+=actual;
+            if(actual==cycleCost){++out.cycleMatches;++cc[1];}
+        }
         if(timing.kind){
             ++out.timingSamples[timing.kind-1u];
             if((uint)cpu->gprs[timing.rd]==timing.value)++out.timingMatches[timing.kind-1u];
@@ -404,14 +428,15 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
 static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,bool self){
     std::map<std::string,std::array<uint64_t,3>> groups,fetchRegions,dataRegions;
     std::map<uint,std::array<uint64_t,6>> mmio;
-    std::map<std::string,std::array<uint64_t,4>> blockRegions;
+    std::map<std::string,std::array<uint64_t,4>> blockRegions,cycleGroups;
     TraceCounts total;
     const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
     unsigned steps=self?4096:250000;
-    std::cout<<"B9 real ROM instruction trace: palette and OAM memory\n"
-             <<"No GPU dispatch, cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
+    std::cout<<"B10 real ROM instruction trace: register/control cycle shadow\n"
+             <<"No GPU dispatch, full cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
     for(unsigned at:windows){
-        auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio,blockRegions);
+        auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio,blockRegions,cycleGroups);
+        total.cycleSamples+=r.cycleSamples;total.cycleMatches+=r.cycleMatches;
         total.sampled+=r.sampled;total.eligible+=r.eligible;total.matched+=r.matched;total.mismatch+=r.mismatch;
         total.events+=r.events;total.arm+=r.arm;total.thumb+=r.thumb;total.undefinedCarry+=r.undefinedCarry;
         for(unsigned k=0;k<2;++k){total.timingSamples[k]+=r.timingSamples[k];total.timingMatches[k]+=r.timingMatches[k];}
@@ -436,6 +461,10 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
         <<" samples="<<total.timingSamples[k]<<" matched="<<total.timingMatches[k]
         <<" mismatches="<<total.timingSamples[k]-total.timingMatches[k]
         <<" (native time snapshot; excluded from eligibility)\n";
+    for(const auto& row:cycleGroups)std::cout<<"CYCLE_GROUP "<<row.first<<" samples="<<row.second[0]
+        <<" matched="<<row.second[1]<<" predicted_cycles="<<row.second[2]<<" native_cycles="<<row.second[3]<<"\n";
+    std::cout<<"CYCLE_SHADOW samples="<<total.cycleSamples<<" matched="<<total.cycleMatches
+        <<" mismatches="<<total.cycleSamples-total.cycleMatches<<" (same-region subset; native pre-step wait counts)\n";
     std::cout<<std::fixed<<std::setprecision(2)<<"SUMMARY sampled="<<total.sampled
         <<" ARM="<<total.arm<<" Thumb="<<total.thumb<<" eligible="<<total.eligible
         <<" matched="<<total.matched<<" mismatches="<<total.mismatch

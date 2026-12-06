@@ -839,3 +839,75 @@ FN void clock_advance(INOUT ExtendedState REF s){
     }
     s.low.reserved+=elapsed;s.low.steps+=1u;
 }
+
+// B10 bounded register/control timing. Wait counts exclude the base bus cycle.
+// No memory transfers, multiplication, exceptions or hardware events here.
+// Return 0xffffffff for unsupported timing; bit 8 indicates pipeline refill.
+FN uint register_cycle_shape(ExtendedState s,uint op){
+    if(s.padding==1u){
+        if((op>>28)==15u)return 0xffffffffu;
+        if(!arm_executes(s,op))return 0u;
+        if((op&0x0ffffff0u)==0x012fff10u||
+            (op&0x0e000000u)==0x0a000000u)return 256u;
+        if(!arm_dp_opcode(op)||arm_mul_opcode(op)||arm_transfer_opcode(op))return 0xffffffffu;
+        uint kind=(op>>21)&15u,rd=(op>>12)&15u;
+        bool test=kind>=8u&&kind<=11u;
+        if(rd==15u&&!test&&(op&0x00100000u)!=0u)return 0xffffffffu;
+        uint internal=((op&0x02000010u)==16u)?1u:0u;
+        return internal|((rd==15u&&!test)?256u:0u);
+    }
+    if(s.padding!=0u||op>65535u)return 0xffffffffu;
+    if((op&0xff87u)==0x4700u)return 256u;
+    if((op&0xfc00u)==0x4400u){
+        uint kind=(op>>8)&3u,rd=(op&7u)|((op>>4)&8u);
+        if(kind==3u)return 0xffffffffu;
+        return ((kind==0u||kind==2u)&&rd==15u)?256u:0u;
+    }
+    if((op&0xfc00u)==0x4000u){
+        uint kind=(op>>6)&15u;
+        if(kind==13u)return 0xffffffffu;
+        return (kind==2u||kind==3u||kind==4u||kind==7u)?1u:0u;
+    }
+    if((op&0xf800u)==0xe000u||(op&0xf800u)==0xf800u)return 256u;
+    if((op&0xf000u)==0xd000u){
+        uint cond=(op>>8)&15u;
+        if(cond>=14u)return 0xffffffffu;
+        return branch_condition(cond,s.low.flags)?256u:0u;
+    }
+    if(op<0x4000u||(op&0xf000u)==0xa000u||
+        (op&0xff00u)==0xb000u||(op&0xf800u)==0xf000u)return 0u;
+    return 0xffffffffu;
+}
+FN uint register_cycle_cost(uint shape,uint currentSeq,uint targetSeq,uint targetNonseq){
+    return 1u+currentSeq+(shape&255u)+((shape&256u)!=0u?2u+targetSeq+targetNonseq:0u);
+}
+FN bool timed_register_step(INOUT ExtendedState REF s,INOUT ExtendedState REF hw,uint op,
+    uint words,uint seq16,uint nonseq16,uint seq32,uint nonseq32){
+    // Fixed primary ROM only. Clock and CPU commit together on success.
+    if(s.low.fault!=0u)return false;
+    if(seq16>32u||nonseq16>32u||seq32>32u||nonseq32>32u||
+        hw.low.fault!=0u||s.padding>1u){s.low.fault=0xfffffffdu;return false;}
+    uint shape=register_cycle_shape(s,op);
+    if(shape==0xffffffffu){s.low.fault=0xfffffffdu;return false;}
+    ExtendedState next=s,clock=hw;
+    uint seq=s.padding==1u?seq32:seq16;
+    if(s.padding==1u){
+        next.low.reserved>>=1;
+        if(arm_executes(next,op)&&(op&0x0ffffff0u)==0x012fff10u){
+            uint target=arm_reg(next,op&15u);next.low.reserved=s.low.reserved;
+            mixed_bx_target(next,target,words);
+        }else{
+            arm_step(next,op,words>>1);
+            next.low.reserved*=2u;
+        }
+    }else if((op&0xff87u)==0x4700u){
+        mixed_bx_target(next,ext_read(next,(op>>3)&15u),words);
+    }else extended_step(next,op,words);
+    if(next.low.fault!=0u){s.low.fault=next.low.fault;return false;}
+    uint targetSeq=next.padding==1u?seq32:seq16;
+    uint targetNonseq=next.padding==1u?nonseq32:nonseq16;
+    ext_write(clock,1u,register_cycle_cost(shape,seq,targetSeq,targetNonseq));
+    clock_advance(clock);
+    if(clock.low.fault!=0u){s.low.fault=clock.low.fault;return false;}
+    s=next;hw=clock;return true;
+}
