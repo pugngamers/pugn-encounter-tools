@@ -169,12 +169,15 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                 op=code[fetchIndex]&65535u;
                 if(s.padding==1)op|=(code[fetchIndex+1]&65535u)<<16;
             }
+            uint replayCost=0u;
             if(timedReplay){
-                auto a=timed_ram_access(s,op);
-                uint oldWord=(a.valid&&a.index<73728u)?mem[a.index]:0u,result=oldWord;
-                if(!replay24_step(s,op,romLength,oldWord,result,mem[74240u]))break;
-                if(a.valid&&a.index<73728u&&!a.load)mem[a.index]=result;
-                continue;
+                if(register_cycle_shape(s,op)!=0xffffffffu){
+                    uint unused=0u;
+                    if(!replay24_step(s,op,romLength,0u,unused,mem[74240u]))break;
+                    continue;
+                }
+                replayCost=replay25_memory_cost(s,op,romLength);
+                if(!replayCost||mem[74240u]>0xffffffffu-replayCost){s.low.fault=0xfffffffdu;break;}
             }
             uint dataLimit=romLength|(bios_code_region(addressPC)?biosFlag:0u)|(graphicsEnabled?0x20000000u:0u);
             if(s.padding==1){
@@ -264,6 +267,7 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                     }
                 } else extended_step(s,op,limit);
             }
+            if(timedReplay&&!s.low.fault)mem[74240u]+=replayCost;
         }
     }
     return out;
@@ -1933,6 +1937,42 @@ int main(int argc,char** argv) try {
     std::vector<uint> b21BadRam(b21Ram.begin(),b21Ram.begin()+b21Stride);
     b21BadRam[b21B+10u]=0x04000000u;
     std::cout<<"B21 CPU verification: independently counted pending timer samples, exact audio bytes, dual refills, overflow accounting and atomic invalid-source rejection matched known sequence.\n";
+    // B25: known Thumb literal + RAM blocks and ARM palette blocks +
+    // immutable ROM word. Default ROM fetch wait counts; no prefetch.
+    constexpr size_t b25Stride=74241u;
+    std::vector<uint> b25Code(32u+8192u,0u);
+    b25Code[0]=0x4803u;b25Code[1]=0xc105u;b25Code[2]=0xcb30u;b25Code[3]=0x3601u;
+    b25Code[8]=0x5678u;b25Code[9]=0x1234u;
+    const uint b25Arm[]={0xe8a10005u,0xe8b30030u,0xe5976000u,0xe2866001u};
+    for(uint i=0;i<4u;++i){b25Code[16u+2u*i]=b25Arm[i]&65535u;b25Code[17u+2u*i]=b25Arm[i]>>16;}
+    std::vector<ExtendedState> b25In(2);
+    b25In[0].low.r[1]=b25In[0].low.r[3]=0x03000000u;b25In[0].low.r[2]=0x11223344u;
+    b25In[1].padding=1u;b25In[1].low.reserved=16u;
+    b25In[1].low.r[0]=0x89abcdefu;b25In[1].low.r[1]=b25In[1].low.r[3]=0x05000000u;
+    b25In[1].low.r[2]=0x11223344u;b25In[1].low.r[7]=0x08000010u;
+    std::vector<uint> b25Ram(2u*b25Stride,0xdeadbeefu);
+    b25Ram[74240u]=b25Ram[b25Stride+74240u]=0u;
+    auto b25Expected=b25In;auto b25Mem=b25Ram;
+    auto& bt=b25Expected[0];
+    bt.low.r[0]=bt.low.r[4]=0x12345678u;bt.low.r[5]=0x11223344u;
+    bt.low.r[1]+=8u;bt.low.r[3]+=8u;bt.low.r[6]=1u;bt.low.steps=4u;bt.low.reserved=4u;
+    b25Mem[65536u]=0x12345678u;b25Mem[65537u]=0x11223344u;b25Mem[74240u]=32u;
+    auto& ba=b25Expected[1];
+    ba.low.r[1]+=8u;ba.low.r[3]+=8u;ba.low.r[4]=0x89abcdefu;ba.low.r[5]=0x11223344u;
+    ba.low.r[6]=0x12345679u;ba.low.steps=4u;ba.low.reserved=24u;
+    b25Mem[b25Stride+73728u]=0x89abcdefu;b25Mem[b25Stride+73729u]=0x11223344u;
+    b25Mem[b25Stride+74240u]=48u;
+    auto b25CpuMem=b25Ram;
+    compare(b25Expected,mixed_cpu(b25In,b25Code,4,b25CpuMem,true,true,true));
+    require(b25CpuMem==b25Mem,"B25 known timed mapped memory/cycle mismatch");
+    auto b25BadCode=b25Code;b25BadCode[0]=0xbd01u; // PC block load excluded
+    std::vector<ExtendedState> b25BadIn{b25In[0]};b25BadIn[0].sp=0x03000000u;
+    auto b25BadExpected=b25BadIn;b25BadExpected[0].low.fault=0xfffffffdu;
+    std::vector<uint> b25BadRam(b25Ram.begin(),b25Ram.begin()+b25Stride);
+    auto b25BadCpu=b25BadRam;
+    compare(b25BadExpected,mixed_cpu(b25BadIn,b25BadCode,1,b25BadCpu,true,true,true));
+    require(b25BadCpu==b25BadRam,"B25 unsupported block changed memory or elapsed cycles");
+    std::cout<<"B25 CPU verification: timed mapped literals, RAM/palette blocks, immutable ROM reads, exact 32/48-cycle totals and atomic PC block rejection matched known trace.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -2341,6 +2381,13 @@ int main(int argc,char** argv) try {
         compare(b21BadExpected,gpu.run(b21Before,b20Program,1,&b21BadActual,1,false,false,false,false,false,false,false,true,true,true,true,false,true,false,true,true,false,true,true));
         require(b21BadActual==b21BeforeMem,"B21 invalid audio changed committed hardware");
         std::cout<<"B21 GPU verification: shared CPU/DMA/IRQ clock with dual timer-driven audio queues, pending samples across dispatches, exact queue bytes and invalid refill stop matched known trace.\n";
+        auto b25Actual=b25Ram;
+        compare(b25Expected,gpu.run(b25In,b25Code,2,&b25Actual,2,false,true,false,true,true,false,true,false,false,false,false,false,false,false,false,false,false,false,false,true));
+        require(b25Actual==b25Mem,"B25 GPU timed mapped memory/cycle mismatch");
+        auto b25BadActual=b25BadRam;
+        compare(b25BadExpected,gpu.run(b25BadIn,b25BadCode,1,&b25BadActual,1,false,true,false,true,true,false,true,false,false,false,false,false,false,false,false,false,false,false,false,true));
+        require(b25BadActual==b25BadRam,"B25 GPU unsupported block changed memory or elapsed cycles");
+        std::cout<<"B25 GPU verification: timed literals, RAM/palette block transfers, ROM reads, fixed cycle totals and atomic PC block rejection matched across resident dispatches.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif

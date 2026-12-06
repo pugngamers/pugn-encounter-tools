@@ -173,14 +173,15 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
             op=program[fetchIndex]&65535u;
             if(s.padding==1u)op|=(program[fetchIndex+1u]&65535u)<<16;
         }
+        uint replayCost=0u;
         if(timedReplay){
-            TimedRamAccess a=timed_ram_access(s,op);
-            uint oldWord=0u;
-            if(a.valid!=0u&&a.index<73728u)oldWord=scratchRam[base+a.index];
-            uint result=oldWord;
-            if(!replay24_step(s,op,romLength,oldWord,result,elapsed))break;
-            if(a.valid!=0u&&a.index<73728u&&a.load==0u)scratchRam[base+a.index]=result;
-            continue;
+            if(register_cycle_shape(s,op)!=0xffffffffu){
+                uint unused=0u;
+                if(!replay24_step(s,op,romLength,0u,unused,elapsed))break;
+                continue;
+            }
+            replayCost=replay25_memory_cost(s,op,romLength);
+            if(replayCost==0u||elapsed>0xffffffffu-replayCost){s.low.fault=0xfffffffdu;break;}
         }
         // BIOS data is only visible to code currently executing inside BIOS.
         uint dataLimit=romLength|(bios_code_region(addressPC)?biosFlag:0u)|(graphicsEnabled?0x20000000u:0u);
@@ -284,6 +285,7 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
                 }
             } else extended_step(s,op,limit);
         }
+        if(timedReplay&&s.low.fault==0u)elapsed+=replayCost;
     }
     if(timedReplay)scratchRam[base+74240u]=elapsed;
     extendedOutput[id.x]=s;

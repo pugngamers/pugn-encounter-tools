@@ -1460,3 +1460,66 @@ FN bool replay24_step(INOUT ExtendedState REF s,uint op,uint words,uint oldWord,
     if(cost==0u||elapsed>0xffffffffu-cost){s.low.fault=0xfffffffdu;return false;}
     s=next;newWord=result;elapsed+=cost;return true;
 }
+
+// B25: preflight timed mapped memory instructions using existing untimed
+// bus decoders. Fixed default waits only; no prefetch, PC block loads,
+// multiply timing, dynamic wait changes, or hardware events.
+FN uint replay25_data_wait(uint region,bool word,bool nonseq){
+    if(region==5u)return word?1u:0u;
+    if(region==7u)return 0u;
+    if(region==10u||region==11u)return word?9u:4u;
+    if(region==12u)return word?(nonseq?13u:17u):(nonseq?4u:8u);
+    return replay24_wait(region,word,nonseq);
+}
+FN uint replay25_memory_cost(ExtendedState s,uint op,uint words){
+    if(s.padding>1u)return 0u;
+    uint pc=mapped_half_address(s.low.reserved),region=pc>>24;
+    uint width=s.padding==1u?4u:2u,ns=replay24_wait(region,s.padding==1u,true);
+    if(ns>32u||((pc+width)>>24)!=region||
+        !mapped_code_target(pc+width,width,words*2u|0x40000000u))return 0u;
+    uint limit=words|(bios_code_region(pc)?0x40000000u:0u)|0x20000000u;
+    uint address=0xffffffffu,count=0u,load=0u,mask=0u;
+    if(s.padding==1u){
+        if(!arm_executes(s,op))return 0u;
+        s.low.reserved>>=1;
+        if(arm_block_opcode(op)){
+            ArmBlock b=decode_arm_block_bus(s,op,limit);
+            if(b.valid==0u||(b.mask&0x8000u)!=0u)return 0u;
+            address=b.startAddress;count=b.count;load=b.load;mask=0xffffffffu;
+        }else if(arm_transfer_opcode(op)){
+            ArmTransfer t=arm_decode_bus(s,op,limit,address);
+            if(t.valid==0u)return 0u;
+            load=t.load;mask=t.mask;
+        }else return 0u;
+    }else if(block_opcode(op)){
+        BlockTransfer b=decode_block(s,op);
+        if(b.valid==0u||(b.mask&0x8000u)!=0u)return 0u;
+        address=b.startAddress;count=b.count;load=b.load;mask=0xffffffffu;
+    }else if(literal_opcode(op)){
+        address=(ext_pc(s)&~3u)+((op&255u)<<2);
+        if(!ram_code_region(address)&&!(bios_code_region(pc)&&bios_code_region(address))){
+            uint ix=literal_index(s,op);
+            if(ix>=words||words-ix<2u||rom_data_word(address,limit)==0xffffffffu)return 0u;
+        }
+        load=1u;mask=0xffffffffu;
+    }else if(extended_memory_opcode(op)){
+        MemoryAccess a=decode_extended_bus(s,op,limit,address);
+        if(a.valid==0u)return 0u;
+        load=a.load;mask=a.mask;
+    }else return 0u;
+    uint dataRegion=address>>24;
+    uint dataNs=replay25_data_wait(dataRegion,mask==0xffffffffu,true);
+    if(dataNs>32u)return 0u;
+    if(count!=0u){
+        uint dataSeq=replay25_data_wait(dataRegion,true,false);
+        if(dataSeq>32u)return 0u;
+        uint cost=block_transfer_cycles(ns,dataSeq,dataNs,count,load);
+        return cost<=128u?cost:0u;
+    }
+    return single_transfer_cycles(ns,dataNs,load);
+}
+FN uint replay25_cost(ExtendedState before,ExtendedState after,uint op,uint words){
+    if(register_cycle_shape(before,op)!=0xffffffffu)return replay24_cost(before,after,op);
+    if(before.padding!=after.padding||after.low.reserved!=before.low.reserved+(before.padding==1u?2u:1u))return 0u;
+    return replay25_memory_cost(before,op,words);
+}

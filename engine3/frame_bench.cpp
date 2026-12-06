@@ -708,13 +708,16 @@ static std::vector<uint> replay_ram(mCore* core){
     return m;
 }
 // Fixed wait eligibility; native cycle delta is measured only after stepping.
-static bool replay24_eligible(mCore* core,ExtendedState before,const Prediction& p,uint op){
+static bool replay25_eligible(mCore* core,ExtendedState before,const Prediction& p,uint op,uint words){
     auto* cpu=static_cast<ARMCore*>(core->cpu);auto* gba=static_cast<GBA*>(core->board);
     uint region=mapped_half_address(before.low.reserved)>>24;
     uint shape=register_cycle_shape(before,op);
-    if(!replay24_cost(before,p.s,op))return false;
+    uint cost=replay25_cost(before,p.s,op,words);
+    if(!cost)return false;
     bool arm=before.padding==1u;
-    if(region>=8u&&gba->memory.prefetch)return false;
+    // Register/control timing does not use the memory-stall formula.
+    // Cartridge-prefetch memory transfers are still excluded.
+    if(region>=8u&&gba->memory.prefetch&&shape==0xffffffffu)return false;
     if((uint)(arm?cpu->memory.activeSeqCycles32:cpu->memory.activeSeqCycles16)!=replay24_wait(region,arm,false)||
        (uint)(arm?cpu->memory.activeNonseqCycles32:cpu->memory.activeNonseqCycles16)!=replay24_wait(region,arm,true))return false;
     if(shape!=0xffffffffu){
@@ -722,7 +725,7 @@ static bool replay24_eligible(mCore* core,ExtendedState before,const Prediction&
         return (uint)(targetArm?cpu->memory.activeSeqCycles32:cpu->memory.activeSeqCycles16)==replay24_wait(region,targetArm,false)&&
             (uint)(targetArm?cpu->memory.activeNonseqCycles32:cpu->memory.activeNonseqCycles16)==replay24_wait(region,targetArm,true);
     }
-    return memory_cycle_probe(core,!arm,op,mapped_half_address(before.low.reserved),p)==replay24_cost(before,p.s,op);
+    return memory_cycle_probe(core,!arm,op,mapped_half_address(before.low.reserved),p)==cost;
 }
 static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::filesystem::path& output,bool self){
     replay22::Packet packet;packet.rom=rom;
@@ -755,7 +758,7 @@ static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uin
                     auto p=predict(core,rom,before.padding==0u,pc,op);
                     if(!p.eligible||p.flagMask!=15u){++reasons[p.eligible?"undefined-flags":p.group];break;}
                     if(!mapped_code_target(mapped_half_address(p.s.low.reserved),p.s.padding?4u:2u,codeBytes)){++reasons["unmapped-target"];break;}
-                    if(timed&&!replay24_eligible(core,before,p,op)){++reasons["timing-subset-or-waits"];break;}
+                    if(timed&&!replay25_eligible(core,before,p,op,(uint)rom.size()/2u)){++reasons[register_cycle_shape(before,op)==0xffffffffu?"timing-memory-or-waits":"timing-register-or-waits"];break;}
                     if(completed==0u){r.initial=before;r.before=replay_ram(core);}
                     uint cpsr=(uint)cpu->cpsr.packed,cycles=(uint)cpu->cycles;core->step(core);
                     if(timed){
