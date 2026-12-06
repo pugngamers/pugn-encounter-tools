@@ -1,4 +1,4 @@
-name: PugN 3.0 B27 native event fence
+name: PugN 3.0 B28 native state handoff
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -25,13 +25,16 @@ jobs:
       - name: Native fixture to WARP consecutive replay
         shell: pwsh
         run: |
-          $tmp = Join-Path $env:RUNNER_TEMP 'pugn-b27-fixture.bin'
+          $tmp = Join-Path $env:RUNNER_TEMP 'pugn-b28-fixture.bin'
+          $out = Join-Path $env:RUNNER_TEMP 'pugn-b28-readback.bin'
           try {
             & build-engine3/Release/pugn_frame_bench.exe --self-test --capture-replay $tmp
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & build-engine3/Release/pugn_compute_bench.exe --warp --replay $tmp
+            & build-engine3/Release/pugn_compute_bench.exe --warp --replay $tmp --handoff-output $out
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+            & build-engine3/Release/pugn_frame_bench.exe --self-test --verify-handoff $tmp --handoff-result $out
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Remove-Item -LiteralPath @($tmp,$out) -Force -ErrorAction SilentlyContinue }
       - run: python -m py_compile engine3/baseline_mgba.py
       - name: Package standalone benchmark
         shell: pwsh
@@ -42,7 +45,7 @@ jobs:
           Copy-Item engine3/frame_bench.cpp dist-engine3
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B27-Windows-ROM-replay
+          name: PugN-3.0-B28-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:
@@ -63,6 +66,8 @@ jobs:
       - name: Native fixture to CPU consecutive replay
         run: |
           tmp="$(mktemp)"
-          trap 'rm -f "$tmp"' EXIT
+          out="$(mktemp)"
+          trap 'rm -f "$tmp" "$out"' EXIT
           build-engine3/pugn_frame_bench --self-test --capture-replay "$tmp"
-          build-engine3/pugn_compute_bench --cpu-only --replay "$tmp"
+          build-engine3/pugn_compute_bench --cpu-only --replay "$tmp" --handoff-output "$out"
+          build-engine3/pugn_frame_bench --self-test --verify-handoff "$tmp" --handoff-result "$out"

@@ -15,6 +15,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -731,7 +732,7 @@ static bool replay26_eligible(mCore* core,ExtendedState before,const Prediction&
 }
 static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::filesystem::path& output,bool self){
     replay22::Packet packet;packet.rom=rom;
-    std::map<std::string,uint64_t> reasons;uint64_t candidates=0,discarded=0,biosInstructions=0;uint longest=0,biosSegments=0,timedSegments=0,fenceSegments=0;
+    std::map<std::string,uint64_t> reasons;uint64_t candidates=0,discarded=0,biosInstructions=0;uint longest=0,biosSegments=0,timedSegments=0,fenceSegments=0,handoffSegments=0;
     for(uint frame:{0u,60u,300u,1200u}){
         if(self&&frame!=0u)break;
         Instance inst(rom,-1,state);
@@ -769,6 +770,12 @@ static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uin
                             r.seq16=gba->memory.waitstatesSeq16[8];r.ns16=gba->memory.waitstatesNonseq16[8];
                             r.prefetch=gba->memory.prefetch?1u:0u;r.initialLast=gba->memory.lastPrefetchedPc;
                             if(fenced)r.deadline=(uint)cpu->nextEvent-(uint)cpu->cycles;
+                            r.handoffDeadline=(uint)cpu->nextEvent-(uint)cpu->cycles;
+                            if(r.handoffDeadline>0u&&r.handoffDeadline<=1048576u){
+                                require(core->stateSize(core)==replay22::stateBytes,"unexpected checkpoint state size");
+                                r.checkpoint.resize(replay22::stateBytes);
+                                require(core->saveState(core,r.checkpoint.data()),"handoff checkpoint save failed");
+                            }else r.handoffDeadline=0u;
                         }
                     }
                     if(fenced){
@@ -810,7 +817,17 @@ static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uin
                         require(r.seq16==(uint)gba->memory.waitstatesSeq16[8]&&r.ns16==(uint)gba->memory.waitstatesNonseq16[8]&&r.prefetch==(gba->memory.prefetch?1u:0u),"wait configuration changed inside timed replay");
                         r.expectedLast=gba->memory.lastPrefetchedPc;++timedSegments;if(fenced)++fenceSegments;
                     }
-                    r.after=replay_ram(core);if(r.biosSteps){++biosSegments;biosInstructions+=r.biosSteps;}
+                    r.after=replay_ram(core);
+                    // Only event-free, unchanged execution mode/region and RAM-only writes.
+                    uint fetchRegion=mapped_half_address(r.initial.low.reserved)>>24;
+                    bool handoff=r.handoffDeadline&&r.nativeCycles<r.handoffDeadline&&cpu->cycles<cpu->nextEvent&&
+                        (uint)cpu->nextEvent-(uint)cpu->cycles==r.handoffDeadline-r.nativeCycles&&
+                        r.initial.padding==r.expected.padding&&fetchRegion==(mapped_half_address(r.expected.low.reserved)>>24)&&
+                        std::equal(r.before.begin()+73728u,r.before.end(),r.after.begin()+73728u);
+                    if(handoff&&fetchRegion==2u)handoff=std::equal(r.before.begin(),r.before.begin()+65536u,r.after.begin());
+                    if(handoff&&fetchRegion==3u)handoff=std::equal(r.before.begin()+65536u,r.before.begin()+73728u,r.after.begin()+65536u);
+                    if(!handoff){r.handoffDeadline=0u;r.checkpoint.clear();}else ++handoffSegments;
+                    if(r.biosSteps){++biosSegments;biosInstructions+=r.biosSteps;}
                     packet.records.push_back(std::move(r));++captured;
                 }else {++discarded;if(fenced&&completed==budget)++reasons["fence-not-reached"];if(fenced&&fenceHit&&!completed)++reasons["fence-zero-step"];}
             }
@@ -818,11 +835,112 @@ static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uin
         }
     }
     for(const auto& r:reasons)std::cout<<"CAPTURE_STOP "<<r.first<<" count="<<r.second<<"\n";
-    std::cout<<"CAPTURE_SUMMARY candidates="<<candidates<<" discarded="<<discarded<<" selected="<<packet.records.size()<<" bios_segments="<<biosSegments<<" bios_instructions="<<biosInstructions<<" timed_segments="<<timedSegments<<" fence_segments="<<fenceSegments<<" longest_candidate_steps="<<longest<<"\n";
+    std::cout<<"CAPTURE_SUMMARY candidates="<<candidates<<" discarded="<<discarded<<" selected="<<packet.records.size()<<" bios_segments="<<biosSegments<<" bios_instructions="<<biosInstructions<<" timed_segments="<<timedSegments<<" fence_segments="<<fenceSegments<<" handoff_candidates="<<handoffSegments<<" longest_candidate_steps="<<longest<<"\n";
     require(!packet.records.empty(),"no eligible consecutive replay segments found");
     if(self)require(timedSegments>0u,"fixture captured no timed segments");
     replay22::write(output,packet);
     std::cout<<"PASS: native checkpoints prepared in private temporary packet; never upload it.\n";
+}
+
+
+// B28: separate disposable instances, both restored from the SAME start
+// checkpoint. One executes the prefix natively, the other receives actual
+// GPU readback. No expected native endpoint state is copied into the latter.
+static bool same_replay_state(const ExtendedState& a,const ExtendedState& b){
+    if(a.padding!=b.padding||a.low.reserved!=b.low.reserved||a.low.steps!=b.low.steps||
+       a.low.fault!=b.low.fault||a.low.flags!=b.low.flags)return false;
+    for(uint r=0;r<15u;++r)if(ext_read(a,r)!=ext_read(b,r))return false;
+    return true;
+}
+static std::vector<uint8_t> handoff_snapshot(mCore* c){
+    std::vector<uint8_t> out(c->stateSize(c),0u);
+    require(c->saveState(c,out.data()),"native handoff serialization failed");return out;
+}
+static uint handoff_fetch(mCore* c,uint address,bool thumb){
+    uint w=c->rawRead32(c,address&~3u,0);
+    return thumb?(w>>((address&2u)*8u))&65535u:w;
+}
+static int verify_handoff(const std::filesystem::path& input,const std::filesystem::path& output,bool self){
+    auto native=replay22::read(input),actual=replay22::read(output);
+    require(native.rom==actual.rom&&native.bios==actual.bios&&native.records.size()==actual.records.size(),"handoff packet identity mismatch");
+    uint selected=0,skipped=0,matched=0,failed=0,eventResumes=0;uint64_t resumedSteps=0;
+    for(size_t i=0;i<native.records.size();++i){
+        const auto& r=native.records[i];const auto& g=actual.records[i];
+        if(!r.handoffDeadline)continue;
+        ++selected;
+        require(g.checkpoint==r.checkpoint&&g.handoffDeadline==r.handoffDeadline&&g.deadline==r.deadline&&
+            g.frame==r.frame&&g.budget==r.budget&&g.before==r.before&&same_replay_state(g.initial,r.initial)&&
+            g.seq16==r.seq16&&g.ns16==r.ns16&&g.prefetch==r.prefetch&&g.initialLast==r.initialLast,
+            "handoff initial metadata mismatch");
+        require(same_replay_state(g.expected,r.expected)&&g.after==r.after&&g.nativeCycles==r.nativeCycles&&
+            g.expectedLast==r.expectedLast,"unverified GPU endpoint rejected");
+        Instance reference(native.rom,-1,r.checkpoint),hybrid(native.rom,-1,r.checkpoint);
+        auto* a=reference.core;auto* b=hybrid.core;
+        auto* ac=static_cast<ARMCore*>(a->cpu);auto* bc=static_cast<ARMCore*>(b->cpu);
+        auto* ag=static_cast<GBA*>(a->board);auto* bg=static_cast<GBA*>(b->board);
+        // Avoid dependence on native idle-loop detector history, which is
+        // not represented by the replay state or native serialization.
+        ag->idleOptimization=IDLE_LOOP_IGNORE;bg->idleOptimization=IDLE_LOOP_IGNORE;
+        auto initialOK=[&](mCore* c,ARMCore* cpu,GBA* gba){
+            return same_replay_state(replay_state(c,0),r.initial)&&replay_ram(c)==r.before&&
+                !cpu->halted&&!gba->cpuBlocked&&cpu->cycles<cpu->nextEvent&&
+                (uint)cpu->nextEvent-(uint)cpu->cycles==r.handoffDeadline&&
+                gba->memory.lastPrefetchedPc==r.initialLast&&
+                (uint)gba->memory.waitstatesSeq16[8]==r.seq16&&(uint)gba->memory.waitstatesNonseq16[8]==r.ns16&&
+                (gba->memory.prefetch?1u:0u)==r.prefetch;
+        };
+        if(!initialOK(a,ac,ag)||!initialOK(b,bc,bg)||handoff_snapshot(a)!=handoff_snapshot(b)){
+            ++skipped;std::cout<<"HANDOFF record="<<i<<" skipped=checkpoint-restore-different\n";continue;
+        }
+        int32_t startCycles=ac->cycles;
+        for(uint n=0;n<g.expected.low.steps;++n){
+            require(ac->cycles<ac->nextEvent&&!ac->halted&&!ag->cpuBlocked,"native handoff prefix crossed event");
+            a->step(a);
+        }
+        if(!same_replay_state(replay_state(a,g.expected.low.steps),g.expected)||replay_ram(a)!=g.after||
+            (uint)ac->cycles-(uint)startCycles!=g.nativeCycles||ag->memory.lastPrefetchedPc!=g.expectedLast||
+            ac->cycles>=ac->nextEvent||(uint)ac->nextEvent-(uint)ac->cycles!=r.handoffDeadline-g.nativeCycles){
+            ++failed;std::cout<<"HANDOFF record="<<i<<" mismatch=native-prefix\n";continue;
+        }
+        uint pc=mapped_half_address(g.expected.low.reserved),width=g.expected.padding?4u:2u;
+        bool thumb=width==2u;
+        if(!mapped_code_target(pc+width,width,(uint)native.rom.size()|0x40000000u)||
+            (pc>>24)!=((pc+width)>>24)||ac->prefetch[0]!=handoff_fetch(a,pc,thumb)||
+            ac->prefetch[1]!=handoff_fetch(a,pc+width,thumb)){
+            ++skipped;std::cout<<"HANDOFF record="<<i<<" skipped=pipeline-not-reconstructible\n";continue;
+        }
+        require(g.initial.padding==g.expected.padding&&
+            (mapped_half_address(g.initial.low.reserved)>>24)==(pc>>24)&&
+            std::equal(g.before.begin()+73728u,g.before.end(),g.after.begin()+73728u),"unsupported handoff state");
+        // Only changed work-RAM words; never cartridge save, MMIO or ROM.
+        for(uint w=0;w<73728u;++w)if(g.before[w]!=g.after[w])b->rawWrite32(b,ram_address(w),0,g.after[w]);
+        for(uint reg=0;reg<15u;++reg)bc->gprs[reg]=(int32_t)ext_read(g.expected,reg);
+        bc->gprs[15]=(int32_t)(pc+width);
+        bc->cpsr.packed=(bc->cpsr.packed&0x0fffffffu)|(g.expected.low.flags<<28);
+        bc->prefetch[0]=handoff_fetch(b,pc,thumb);bc->prefetch[1]=handoff_fetch(b,pc+width,thumb);
+        bc->cycles+=(int32_t)g.nativeCycles;
+        bg->memory.lastPrefetchedPc=g.expectedLast;
+        if(handoff_snapshot(a)!=handoff_snapshot(b)){
+            ++failed;std::cout<<"HANDOFF record="<<i<<" mismatch=serialized-endpoint\n";continue;
+        }
+        bool ok=true,event=false;uint steps=0;
+        // Same native engine resumes both; check serialized state after
+        // every step, including a native event when its deadline is reached.
+        for(;steps<64u;++steps){
+            if(ac->cycles>=ac->nextEvent)event=true;
+            a->step(a);b->step(b);
+            if(handoff_snapshot(a)!=handoff_snapshot(b)){ok=false;break;}
+        }
+        if(!ok){++failed;std::cout<<"HANDOFF record="<<i<<" mismatch=native-resume step="<<steps<<"\n";continue;}
+        ++matched;resumedSteps+=steps;if(event)++eventResumes;
+        std::cout<<"HANDOFF record="<<i<<" prefix="<<g.expected.low.steps<<" resumed="<<steps
+            <<" native_event="<<(event?1:0)<<" full_serialized_state=match\n";
+    }
+    std::cout<<"HANDOFF_SUMMARY selected="<<selected<<" matched="<<matched<<" skipped="<<skipped
+        <<" failed="<<failed<<" native_resume_steps="<<resumedSteps<<" event_resumes="<<eventResumes
+        <<" (disposable native cores; no live game state writes)\n";
+    if(!matched)std::cout<<"INCONCLUSIVE: no compatible handoff checkpoint completed.\n";
+    return failed||(!matched&&self)?2:0;
 }
 
 struct Sample { double wall=0,minFps=0,maxFps=0; };
@@ -878,7 +996,7 @@ static unsigned number(const std::string& s,unsigned lo,unsigned hi){
     return (unsigned)n;
 }
 int main(int argc,char** argv) try{
-    bool self=false,traceOnly=false;std::filesystem::path path,statePath,replayOutput;
+    bool self=false,traceOnly=false;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult;
     unsigned frames=12000,warmup=600,trials=3,maxWorkers=24;
     std::string video="all";
     for(int i=1;i<argc;++i){
@@ -894,11 +1012,18 @@ int main(int argc,char** argv) try{
         if(a=="--rom")path=std::filesystem::path(val);
         else if(a=="--state")statePath=std::filesystem::path(val);
         else if(a=="--capture-replay")replayOutput=std::filesystem::path(val);
+        else if(a=="--verify-handoff")handoffInput=std::filesystem::path(val);
+        else if(a=="--handoff-result")handoffResult=std::filesystem::path(val);
         else if(a=="--video"){require(val=="all"||val=="full"||val=="skip"||val=="headless","invalid video mode");video=val;}
         else if(a=="--frames")frames=number(val,120,60000);
         else if(a=="--max-workers")maxWorkers=number(val,1,32);
         else if(a=="--trials")trials=number(val,1,5);
         else throw std::runtime_error("unknown argument: "+a);
+    }
+    if(!handoffInput.empty()){
+        require(!handoffResult.empty()&&path.empty()&&statePath.empty()&&replayOutput.empty()&&!traceOnly,"invalid handoff arguments");
+        mLogger logger{};logger.log=quiet;mLogSetDefaultLogger(&logger);
+        int result=verify_handoff(handoffInput,handoffResult,self);mLogSetDefaultLogger(nullptr);return result;
     }
     require(self!=(!path.empty()),"specify either --rom PATH or --self-test");
     require(!self||statePath.empty(),"self test uses its own state");

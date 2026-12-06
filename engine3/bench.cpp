@@ -667,7 +667,7 @@ public:
 
 // B23: batch actual consecutive game and BIOS instruction segments by budget. Compare
 // independent native endpoint state and every mapped RAM/graphics word.
-static int replay_bench(const std::filesystem::path& path,const std::filesystem::path& shader,bool cpuOnly,bool warp,int adapter){
+static int replay_bench(const std::filesystem::path& path,const std::filesystem::path& shader,bool cpuOnly,bool warp,int adapter,const std::filesystem::path& handoffOutput){
     auto packet=replay22::read(path);
     std::vector<uint> code;
     code.reserve((packet.rom.size()+packet.bios.size())/2u);
@@ -685,7 +685,10 @@ static int replay_bench(const std::filesystem::path& path,const std::filesystem:
         size_t stride=replay22::stride+(timed?7u:0u);
         std::vector<ExtendedState> in,expected;
         std::vector<uint> ram,expectedRam,frames,biosSteps,cycles,prefetchFlags,deadlines;
-        for(const auto& r:packet.records)if(r.budget==budget&&(r.nativeCycles!=0u)==timed){
+        std::vector<size_t> recordIndices;
+        for(size_t ri=0;ri<packet.records.size();++ri){
+            const auto& r=packet.records[ri];if(r.budget!=budget||(r.nativeCycles!=0u)!=timed)continue;
+            recordIndices.push_back(ri);
             in.push_back(r.initial);expected.push_back(r.expected);frames.push_back(r.frame);biosSteps.push_back(r.biosSteps);
             ram.insert(ram.end(),r.before.begin(),r.before.end());expectedRam.insert(expectedRam.end(),r.after.begin(),r.after.end());
             cycles.push_back(r.nativeCycles);
@@ -724,6 +727,12 @@ static int replay_bench(const std::filesystem::path& path,const std::filesystem:
                 <<" completed="<<actual[i].low.steps<<" fault="<<(actual[i].low.fault?1:0);
             if(timed)std::cout<<" native_cycles="<<cycles[i]<<" modeled_cycles="<<actualRam[start+replay22::stride]<<" timing="<<(timing?"match":"mismatch")<<" prefetch_enabled="<<prefetchFlags[i]<<" prefetch_state="<<(cursor?"match":"mismatch")<<" event_deadline="<<deadlines[i]<<" fence="<<(fenceOk?"match":"mismatch")<<" stopped="<<actualRam[start+74246u];
             std::cout<<"\n";
+            // Store actual readback only, after comparisons; native source packet stays unchanged.
+            if(ok&&cpuOk&&!handoffOutput.empty()&&packet.records[recordIndices[i]].handoffDeadline){
+                auto& record=packet.records[recordIndices[i]];
+                record.expected=actual[i];record.after.assign(actualRam.begin()+start,actualRam.begin()+start+replay22::stride);
+                record.nativeCycles=actualRam[start+74240u];record.expectedLast=actualRam[start+74244u];
+            }
         }
     }
     std::cout<<"REPLAY_SUMMARY backend="<<(cpuOnly?"CPU":warp?"WARP":"hardware-GPU")
@@ -734,12 +743,17 @@ static int replay_bench(const std::filesystem::path& path,const std::filesystem:
         <<" Event-free segments only; no frames, encounters or hunt throughput.\n";
     std::cout<<"TIMED_REPLAY_SUMMARY selected="<<timedTotal<<" matched="<<timedMatched<<" native_cycles="<<nativeCycleTotal<<" prefetch_enabled_segments="<<prefetchTotal<<" prefetch_enabled_matched="<<prefetchMatched<<" (bounded wait/prefetch subset; no event scheduling)\n";
     std::cout<<"EVENT_FENCE_SUMMARY selected="<<fenceTotal<<" matched="<<fenceMatched<<" matched_instructions="<<fenceInstructions<<" (stop before event; no event execution)\n";
+    if(ok&&!handoffOutput.empty()){
+        require(!std::filesystem::exists(handoffOutput)||!std::filesystem::equivalent(path,handoffOutput),"handoff output equals input");
+        replay22::write(handoffOutput,packet);
+        std::cout<<"PASS: private verified readback packet prepared for native handoff; never upload it.\n";
+    }
     return ok?0:2;
 }
 
 int main(int argc,char** argv) try {
     size_t lanes=65536,length=512;bool cpuOnly=false,warp=false;int adapter=-1;
-    std::filesystem::path replayPath;
+    std::filesystem::path replayPath,handoffOutput;
     std::filesystem::path shader=std::filesystem::absolute(argv[0]).parent_path()/"thumb_compute.hlsl";
     for(int i=1;i<argc;++i) {
         std::string arg=argv[i];
@@ -751,11 +765,12 @@ int main(int argc,char** argv) try {
         else if(arg=="--adapter")adapter=std::stoi(value());
         else if(arg=="--shader")shader=value();
         else if(arg=="--replay")replayPath=value();
+        else if(arg=="--handoff-output")handoffOutput=value();
         else throw std::runtime_error("Unknown argument: "+arg);
     }
     require(lanes>=1 && lanes<=262144 && length>=1 && length<=2048 && lanes*length<=134217728,"Benchmark work limit exceeded");
     require(!(warp&&cpuOnly),"Choose one backend");
-    if(!replayPath.empty())return replay_bench(replayPath,shader,cpuOnly,warp,adapter);
+    if(!replayPath.empty())return replay_bench(replayPath,shader,cpuOnly,warp,adapter,handoffOutput);
     vectors();
     std::mt19937 rng(0x50334742);
     std::vector<State> input(lanes);
