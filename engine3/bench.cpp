@@ -173,16 +173,28 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                     mixed_bx_target(s,target,limit);continue;
                 }
                 if(arm_executes(s,op)&&arm_block_opcode(op)){
-                    auto b=decode_arm_block(s,op);
+                    auto b=decode_arm_block_bus(s,op,dataLimit);
                     if(!b.valid)s.low.fault=0xfffffffdu;
                     else{
-                        uint address=b.startAddress;
-                        for(uint r=0;r<15;++r)if(b.mask&(1u<<r)){
-                            auto index=block_index(address);
-                            if(b.load)ext_write(s,r,mem[index]);else mem[index]=arm_reg(s,r);
+                        uint address=b.startAddress,kind=arm_block_bus_kind(address,dataLimit);
+                        auto read=[&](uint a){
+                            if(kind==1u)return mem[block_index(a)];
+                            uint ix=kind==2u?romLength+(a>>1):rom_data_word(a,dataLimit)*2u;
+                            return rom_join_word(code[ix],code[ix+1u]);
+                        };
+                        uint target=0;
+                        if(b.load&&(b.mask&0x8000u)){
+                            target=read(address+4u*(b.count-1u));
+                            if(!arm_block_pc_target(target,armLimit)){
+                                s.low.fault=0xfffffffeu;s.low.reserved=pc;break;
+                            }
+                        }
+                        for(uint r=0;r<16;++r)if(b.mask&(1u<<r)){
+                            if(!b.load)mem[block_index(address)]=arm_block_store_value(s,r);
+                            else if(r!=15u)ext_write(s,r,read(address));
                             address+=4;
                         }
-                        finish_arm_block(s,b);
+                        finish_arm_block_bus(s,b,target,armLimit);
                     }
                 } else if(arm_executes(s,op)&&arm_mul_opcode(op))arm_multiply(s,op);
                 else if(arm_executes(s,op)&&arm_transfer_opcode(op)){
@@ -960,6 +972,56 @@ int main(int argc,char** argv) try {
     auto disabled=mixed_cpu({biosInput[0]},ramCodeRom,1,disabledMem);
     require(disabled[0].low.fault==0xfffffffeu,"B6 missing BIOS image accepted");
     std::cout<<"B6 CPU verification: synthetic BIOS fetch/literal, protected reads, stores and exception rejection matched.\n";
+    // B7: independently expected block bus results, one instruction each.
+    std::vector<uint> blockCode(32,0);
+    auto putBlock=[&](uint offset,uint op){blockCode[offset/2]=op&65535u;blockCode[offset/2+1]=op>>16;};
+    putBlock(0,0xe8b18005u); // LDMIA r1!,{r0,r2,pc}
+    putBlock(4,0xe8a18005u); // STMIA r1!,{r0,r2,pc}
+    putBlock(8,0xe8b10003u); // LDMIA r1!,{r0,r1}, no writeback
+    putBlock(12,0xe8f18005u); // S-bit exception return, reject
+    putBlock(16,0xe8b10005u); // LDMIA r1!,{r0,r2}
+    putBlock(24,0x11223344u);putBlock(28,0x55667788u);
+    std::vector<ExtendedState> blockIn(7);
+    std::vector<uint> blockRam(7*workramWords,0x9abcdef0u);
+    for(size_t i=0;i<blockIn.size();++i){
+        auto& s=blockIn[i];s.padding=1;s.low.r[1]=0x03001000u;
+        s.low.r[0]=0xabcdef01u;s.low.r[2]=0x12345678u;
+        auto* mem=blockRam.data()+i*workramWords;
+        uint base=block_index(s.low.r[1]);
+        mem[base]=0x11111111u;mem[base+1]=0x22222222u;mem[base+2]=0x08000010u;
+    }
+    blockIn[1].low.reserved=2;
+    blockIn[2].low.reserved=4;
+    blockIn[3].low.reserved=6;
+    blockIn[4].low.reserved=8;blockIn[4].low.r[1]=0x08000018u;
+    blockRam[5*workramWords+block_index(0x03001000u)+2]=0x04000000u;
+    blockIn[6].low.reserved=8;blockIn[6].low.r[1]=0x0800003cu; // crosses ROM end
+    auto blockExpectedMem=blockRam;
+    auto blockExpected=mixed_cpu(blockIn,blockCode,1,blockExpectedMem);
+    const auto& b0=blockExpected[0];const auto& b1=blockExpected[1];const auto& b2=blockExpected[2];
+    const auto& b4=blockExpected[4];
+    require(!b0.low.fault&&b0.low.steps==1&&b0.low.reserved==8&&b0.low.r[0]==0x11111111u&&
+        b0.low.r[2]==0x22222222u&&b0.low.r[1]==0x0300100cu,"B7 LDM PC");
+    uint base=block_index(0x03001000u);
+    require(!b1.low.fault&&b1.low.r[1]==0x0300100cu&&
+        blockExpectedMem[workramWords+base]==0xabcdef01u&&
+        blockExpectedMem[workramWords+base+1]==0x12345678u&&
+        blockExpectedMem[workramWords+base+2]==0x08000010u,"B7 STM PC+12");
+    require(!b2.low.fault&&b2.low.r[0]==0x11111111u&&b2.low.r[1]==0x22222222u,"B7 LDM base overlap");
+    require(!b4.low.fault&&b4.low.r[0]==0x11223344u&&b4.low.r[2]==0x55667788u&&
+        b4.low.r[1]==0x08000020u,"B7 ROM LDM");
+    for(uint i:{3u,5u,6u}){
+        auto expected=blockIn[i];expected.low.fault=i==5u?0xfffffffeu:0xfffffffdu;
+        require(identical(expected,blockExpected[i]),"B7 atomic block fault");
+    }
+    auto checkMem=blockRam;
+    checkMem[workramWords+base]=0xabcdef01u;checkMem[workramWords+base+1]=0x12345678u;
+    checkMem[workramWords+base+2]=0x08000010u;
+    require(checkMem==blockExpectedMem,"B7 block unexpected RAM mutation");
+    require(timer_counter_at(10,0,100,164,0)==74&&timer_counter_at(0xffff,0x8000,64,192,6)==0x8001&&
+        timer_counter_at(0xfffe,0xfffe,0xfffffff0u,0x14u,0)==0xfffeu,
+        "B7 timer arithmetic");
+    std::cout<<"B7 CPU verification: block PC loads/stores, ROM loads, writeback overlap, atomic faults and timer arithmetic matched.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -1244,6 +1306,10 @@ int main(int argc,char** argv) try {
         compare(biosExpected,gpu.run(biosInput,biosCode,1,&biosActualMem,4,false,true,false,true,true));
         require(biosActualMem==biosExpectedMem,"B6 GPU BIOS RAM mismatch");
         std::cout<<"B6 GPU verification: optional BIOS image execution, literal access, protected reads/stores and exception faults matched.\n";
+        auto blockActualMem=blockRam;
+        compare(blockExpected,gpu.run(blockIn,blockCode,1,&blockActualMem,1,false,true,false,true));
+        require(blockActualMem==blockExpectedMem,"B7 GPU block bus RAM mismatch");
+        std::cout<<"B7 GPU verification: ARM block PC loads/stores, immutable ROM loads, base overlap and atomic faults matched.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif

@@ -180,17 +180,36 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
                 continue;
             }
             if(arm_executes(s,op)&&arm_block_opcode(op)){
-                ArmBlock b=decode_arm_block(s,op);
+                ArmBlock b=decode_arm_block_bus(s,op,dataLimit);
                 if(b.valid==0u)s.low.fault=0xfffffffdu;
                 else {
-                    uint address=b.startAddress;
-                    [loop] for(uint r=0u;r<15u;++r)if((b.mask&(1u<<r))!=0u){
-                        uint index=base+block_index(address);
-                        if(b.load!=0u)ext_write(s,r,scratchRam[index]);
-                        else scratchRam[index]=arm_reg(s,r);
+                    uint address=b.startAddress,kind=arm_block_bus_kind(address,dataLimit);
+                    uint target=0u;
+                    if(b.load!=0u&&(b.mask&0x8000u)!=0u){
+                        uint a=address+4u*(b.count-1u);
+                        if(kind==1u)target=scratchRam[base+block_index(a)];
+                        else{
+                            uint ix=kind==2u?romLength+(a>>1):rom_data_word(a,dataLimit)*2u;
+                            target=rom_join_word(program[ix],program[ix+1u]);
+                        }
+                        if(!arm_block_pc_target(target,armLimit)){
+                            s.low.fault=0xfffffffeu;s.low.reserved=pc;break;
+                        }
+                    }
+                    [loop] for(uint r=0u;r<16u;++r)if((b.mask&(1u<<r))!=0u){
+                        if(b.load==0u)scratchRam[base+block_index(address)]=arm_block_store_value(s,r);
+                        else if(r!=15u){
+                            uint value=0u;
+                            if(kind==1u)value=scratchRam[base+block_index(address)];
+                            else{
+                                uint ix=kind==2u?romLength+(address>>1):rom_data_word(address,dataLimit)*2u;
+                                value=rom_join_word(program[ix],program[ix+1u]);
+                            }
+                            ext_write(s,r,value);
+                        }
                         address+=4u;
                     }
-                    finish_arm_block(s,b);
+                    finish_arm_block_bus(s,b,target,armLimit);
                 }
             } else if(arm_executes(s,op)&&arm_mul_opcode(op))arm_multiply(s,op);
             else if(arm_executes(s,op)&&arm_transfer_opcode(op)){

@@ -2,6 +2,9 @@
 #include "thumb_cpu.hpp"
 #include <mgba/core/core.h>
 #include <mgba/internal/arm/arm.h>
+#include <mgba/internal/gba/gba.h>
+#include <mgba/internal/gba/io.h>
+#include <mgba/internal/gba/timer.h>
 #include <mgba/core/blip_buf.h>
 #include <mgba/core/log.h>
 #include <mgba-util/vfs.h>
@@ -170,16 +173,35 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
             if((op&0x00900000u)==0x00100000u)p.flagMask=13u; // undefined short multiply C
         } else if(arm_block_opcode(op)){
             p.group="ARM-block-transfer";
-            auto b=decode_arm_block(s,op);
-            if(!b.valid){p.group="ARM-block-fallback";return p;}
-            uint address=b.startAddress;
-            for(uint r=0;r<15;++r)if(b.mask&(1u<<r)){
-                uint index=block_index(address);
-                if(b.load)ext_write(s,r,native_word(core,index));
-                else predicted_write(p,index,arm_reg(s,r));
+            auto b=decode_arm_block_bus(s,op,dataLimit);
+            if(!b.valid){
+                if(op&0x00400000u)p.group="ARM-block-S-fallback";
+                else if((op&65535u)==0u)p.group="ARM-block-empty-fallback";
+                else if(((op>>16)&15u)==15u)p.group="ARM-block-PC-base-fallback";
+                else if((op&0x00200000u)&&(op&(1u<<((op>>16)&15u))))p.group="ARM-block-base-overlap-fallback";
+                else p.group="ARM-block-bus-or-alignment-fallback";
+                return p;
+            }
+            uint address=b.startAddress,kind=arm_block_bus_kind(address,dataLimit);
+            auto read=[&](uint a){
+                if(kind==1u)return native_word(core,block_index(a));
+                if(kind==2u)return core->rawRead32(core,a,0);
+                return cartridge_word(rom,rom_data_word(a,dataLimit));
+            };
+            uint target=0;
+            if(b.load&&(b.mask&0x8000u)){
+                target=read(address+4u*(b.count-1u));
+                if(!arm_block_pc_target(target,armLimit)){p.group="ARM-block-PC-target-fallback";return p;}
+            }
+            if(kind==2u)p.group="ARM-block-BIOS-load";
+            else if(kind==3u)p.group="ARM-block-ROM-load";
+            else if(b.mask&0x8000u)p.group="ARM-block-PC-transfer";
+            for(uint r=0;r<16;++r)if(b.mask&(1u<<r)){
+                if(!b.load)predicted_write(p,block_index(address),arm_block_store_value(s,r));
+                else if(r!=15u)ext_write(s,r,read(address));
                 address+=4;
             }
-            finish_arm_block(s,b);
+            finish_arm_block_bus(s,b,target,armLimit);
         } else if(arm_transfer_opcode(op)){
             p.group="ARM-work-RAM-transfer";
             auto t=arm_decode_bus(s,op,dataLimit,p.dataAddress);
@@ -260,7 +282,37 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
     }
     p.eligible=!s.low.fault;return p;
 }
-struct TraceCounts {uint64_t sampled=0,eligible=0,matched=0,mismatch=0,events=0,arm=0,thumb=0,undefinedCarry=0;};
+struct TimingProbe {uint rd=0,value=0,kind=0;};
+static TimingProbe timing_probe(mCore* core,bool thumb,uint op,uint address){
+    TimingProbe p;
+    if(!thumb||(address!=0x04000006u&&address!=0x0400010cu))return p;
+    bool byte=(op&0xf800u)==0x7800u||(op&0xfe00u)==0x5c00u;
+    bool half=(op&0xf800u)==0x8800u||(op&0xfe00u)==0x5a00u;
+    if(!byte&&!half)return p;
+    auto* gba=static_cast<GBA*>(core->board);
+    p.rd=op&7u;
+    if(address==0x04000006u){
+        p.kind=1;p.value=gba->memory.io[REG_VCOUNT>>1];
+    }else if(half){
+        auto& t=gba->timers[3];
+        p.value=gba->memory.io[REG_TM3CNT_LO>>1];
+        if(GBATimerFlagsIsEnable(t.flags)&&!GBATimerFlagsIsCountUp(t.flags)){
+            uint shift=GBATimerFlagsGetPrescaleBits(t.flags);
+            if(shift!=0&&shift!=6&&shift!=8&&shift!=10)return {};
+            uint now=(uint)mTimingCurrentTime(&gba->timing)-2u;
+            uint elapsed=(now&~((1u<<shift)-1u))-(uint)t.lastEvent;
+            if(elapsed>=0x80000000u||elapsed>0x1000000u)return {};
+            p.value=timer_counter_at(p.value,t.reload,(uint)t.lastEvent,now,shift);
+        }
+        p.kind=2;
+    }
+    if(byte)p.value&=255u;
+    return p;
+}
+struct TraceCounts {
+    uint64_t sampled=0,eligible=0,matched=0,mismatch=0,events=0,arm=0,thumb=0,undefinedCarry=0;
+    uint64_t timingSamples[2]{},timingMatches[2]{};
+};
 static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
     unsigned at,unsigned steps,std::map<std::string,std::array<uint64_t,3>>& groups,
     std::map<std::string,std::array<uint64_t,3>>& fetchRegions,
@@ -305,8 +357,13 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
             auto& counts=mmio[p.dataAddress&0x00ffffffu];
             ++counts[(load?0u:3u)+(width==1u?0u:width==2u?1u:2u)];
         }
+        auto timing=timing_probe(core,thumb,op,p.dataAddress);
         uint beforeCpsr=(uint)cpu->cpsr.packed;
         core->step(core);
+        if(timing.kind){
+            ++out.timingSamples[timing.kind-1u];
+            if((uint)cpu->gprs[timing.rd]==timing.value)++out.timingMatches[timing.kind-1u];
+        }
         if(p.eligible){
             ++out.eligible;++g[1];++fetch[1];if(data)++(*data)[1];
             bool actualThumb=cpu->executionMode==MODE_THUMB;
@@ -332,12 +389,13 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     TraceCounts total;
     const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
     unsigned steps=self?4096:250000;
-    std::cout<<"B6 real ROM instruction trace: BIOS subset and MMIO access diagnostics\n"
+    std::cout<<"B7 real ROM instruction trace: ARM block bus and timing shadow\n"
              <<"No GPU dispatch, cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
     for(unsigned at:windows){
         auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio);
         total.sampled+=r.sampled;total.eligible+=r.eligible;total.matched+=r.matched;total.mismatch+=r.mismatch;
         total.events+=r.events;total.arm+=r.arm;total.thumb+=r.thumb;total.undefinedCarry+=r.undefinedCarry;
+        for(unsigned k=0;k<2;++k){total.timingSamples[k]+=r.timingSamples[k];total.timingMatches[k]+=r.timingMatches[k];}
         std::cout<<"TRACE after_frames="<<at<<" sampled="<<r.sampled<<" event_steps_excluded="<<r.events
                  <<" ARM="<<r.arm<<" Thumb="<<r.thumb<<" eligible="<<r.eligible
                  <<" matched="<<r.matched<<" mismatches="<<r.mismatch<<std::endl;
@@ -353,6 +411,10 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     for(const auto& row:mmio)std::cout<<"MMIO_REGISTER offset=0x"<<std::hex<<row.first<<std::dec
         <<" read8="<<row.second[0]<<" read16="<<row.second[1]<<" read32="<<row.second[2]
         <<" write8="<<row.second[3]<<" write16="<<row.second[4]<<" write32="<<row.second[5]<<"\n";
+    for(unsigned k=0;k<2;++k)std::cout<<"TIMING_SHADOW "<<(k==0?"VCOUNT":"TM3CNT_L")
+        <<" samples="<<total.timingSamples[k]<<" matched="<<total.timingMatches[k]
+        <<" mismatches="<<total.timingSamples[k]-total.timingMatches[k]
+        <<" (native time snapshot; excluded from eligibility)\n";
     std::cout<<std::fixed<<std::setprecision(2)<<"SUMMARY sampled="<<total.sampled
         <<" ARM="<<total.arm<<" Thumb="<<total.thumb<<" eligible="<<total.eligible
         <<" matched="<<total.matched<<" mismatches="<<total.mismatch

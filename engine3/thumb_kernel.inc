@@ -710,3 +710,57 @@ FN void finish_arm_block(INOUT ExtendedState REF s,ArmBlock b){
     if(b.wb!=0u)ext_write(s,b.rn,b.nextBase);
     s.low.steps+=1u;s.low.reserved+=1u;
 }
+
+// B7: ordinary ARM block transfers with immutable bus reads and non-S PC
+// transfers. All ranges/targets preflighted before any register or RAM change.
+FN uint arm_block_bus_kind(uint address,uint dataLimit){
+    if(ram_code_region(address))return 1u;
+    if(bios_code_region(address)&&(dataLimit&0x40000000u)!=0u)return 2u;
+    if(rom_data_word(address,dataLimit)!=0xffffffffu)return 3u;
+    return 0u;
+}
+FN ArmBlock decode_arm_block_bus(ExtendedState s,uint op,uint dataLimit){
+    ArmBlock b;
+    b.mask=op&65535u;b.rn=(op>>16)&15u;b.load=(op>>20)&1u;b.wb=(op>>21)&1u;
+    b.count=0u;b.valid=0u;b.startAddress=0u;b.nextBase=0u;
+    if(b.rn==15u||b.mask==0u||(op&0x00400000u)!=0u)return b;
+    if(b.wb!=0u&&(b.mask&(1u<<b.rn))!=0u){
+        if(b.load!=0u)b.wb=0u; // native LDM suppresses writeback with base in list
+        else if((b.mask&((1u<<b.rn)-1u))!=0u)return b; // ambiguous STM base overlap
+    }
+    for(uint r=0u;r<16u;++r)if((b.mask&(1u<<r))!=0u)b.count+=1u;
+    uint base=arm_reg(s,b.rn),bytes=b.count*4u;
+    bool up=(op&0x00800000u)!=0u,pre=(op&0x01000000u)!=0u;
+    b.startAddress=up?base+(pre?4u:0u):base-bytes+(pre?0u:4u);
+    b.nextBase=up?base+bytes:base-bytes;
+    uint last=b.startAddress+bytes-1u;
+    if((base&3u)!=0u||last<b.startAddress||(last>>24)!=(b.startAddress>>24))return b;
+    uint kind=arm_block_bus_kind(b.startAddress,dataLimit);
+    if(kind==0u||(b.load==0u&&kind!=1u))return b;
+    for(uint i=0u;i<b.count;++i)
+        if(arm_block_bus_kind(b.startAddress+4u*i,dataLimit)!=kind)return b;
+    b.valid=1u;return b;
+}
+FN bool arm_block_pc_target(uint target,uint armLimit){
+    // ARMv4T LDM without S stays ARM; exclude halfword-misaligned targets.
+    return (target&2u)==0u&&mapped_code_target(target&~3u,4u,mapped_rom_bytes(armLimit,4u));
+}
+FN uint arm_block_store_value(ExtendedState s,uint r){
+    return r==15u?arm_pc(s)+4u:arm_reg(s,r);
+}
+FN void finish_arm_block_bus(INOUT ExtendedState REF s,ArmBlock b,uint target,uint armLimit){
+    if(b.wb!=0u)ext_write(s,b.rn,b.nextBase);
+    if(b.load!=0u&&(b.mask&0x8000u)!=0u){arm_jump(s,target,armLimit);return;}
+    s.low.steps+=1u;s.low.reserved+=1u;
+}
+// Timer arithmetic between native event boundaries; not an event scheduler.
+// now and last are wrapping CPU cycle counters, prescaleShift is 0/6/8/10.
+// Caller must establish that elapsed cycles are nonnegative and no event
+// (including cascades, writes, IRQs or overflow callbacks) is being skipped.
+FN uint timer_counter_at(uint counter,uint reload,uint last,uint now,uint prescaleShift){
+    uint tickMask=(1u<<prescaleShift)-1u;
+    uint ticks=((now&~tickMask)-last)>>prescaleShift;
+    uint value=(counter&65535u)+ticks;
+    if(value>=65536u)value=(reload&65535u)+(value-65536u)%(65536u-(reload&65535u));
+    return value;
+}
