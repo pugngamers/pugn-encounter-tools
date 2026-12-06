@@ -27,3 +27,21 @@ def restore_playback_settings(emulator, settings):
     # Throttle and video setters may change frameskip, so restore it last.
     if emulator.get_render_frameskip() != skip:
         emulator.set_render_frameskip(skip)
+
+
+def fullscreen_draw_interval(speed, frameskip, draw_seconds):
+    """Keep expensive fullscreen copies from monopolizing emulation time."""
+    if speed == 1:
+        return 1 / 60
+    limit = 12 if frameskip else 15
+    # At most ~20% of time in measured presentation work, where possible.
+    # Bound the interval so an expensive frame cannot freeze the display.
+    return min(0.5, max(1 / limit, 5 * max(0, draw_seconds)))
+
+
+def fullscreen_speed_label(speed, frameskip, video, fps):
+    if speed == 0:
+        requested = "Max" if not video else "Turbo" if frameskip else "Fast"
+    else:
+        requested = f"{speed:g}x"
+    return f"{requested} selected | {fps:,} FPS ({fps / 59.727500569606:.1f}x actual)"

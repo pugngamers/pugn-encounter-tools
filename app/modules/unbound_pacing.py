@@ -27,3 +27,30 @@ class FramePacer:
 
     def delay_ms(self,now):
         return max(1,math.ceil((self.deadline-now)*1000))
+
+
+class AcceleratedFrameClock:
+    """Fixed-multiplier deadline clock for fullscreen only.
+
+    Caller still advances the emulator and every listener exactly once per frame.
+    Long stalls drop timing debt rather than skipping any emulated frames.
+    """
+    def __init__(self):
+        self.speed=None
+        self.deadline=None
+
+    def reset(self):
+        self.speed=None
+        self.deadline=None
+
+    def begin(self, speed, now):
+        if self.speed!=speed or self.deadline is None:
+            self.speed=speed
+            self.deadline=now
+
+    def delay(self, now):
+        period=1/(59.727500569606*self.speed)
+        self.deadline+=period
+        if self.deadline<now-4*period:
+            self.deadline=now
+        return max(0.0,self.deadline-now)

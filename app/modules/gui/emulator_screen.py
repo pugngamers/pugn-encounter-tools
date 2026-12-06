@@ -1,5 +1,6 @@
 from modules.gui.ally_xinput import GamepadPoller
-from modules.gui.fullscreen_layout import fit_game, playback_settings, restore_playback_settings
+from modules.gui.fullscreen_layout import (fit_game, playback_settings, restore_playback_settings,
+                                          fullscreen_draw_interval, fullscreen_speed_label)
 import os
 import time
 from collections import deque
@@ -67,6 +68,8 @@ class EmulatorScreen:
         self._windowed_layout = None
         self._fullscreen_placeholder_size = None
         self._exit_fullscreen_button = None
+        self._next_fullscreen_status = 0.0
+        self._fullscreen_pixels = None
 
     def _initialise_controls(self, debug: bool = False) -> None:
         if debug:
@@ -155,11 +158,26 @@ class EmulatorScreen:
         if now>=self._next_gui_pump:
             self._next_gui_pump=now+1/60
             self._restore_winner_scale_if_needed()
+            speed = context.emulation_speed
+            skip = context.emulator.get_render_frameskip()
+            draw_start = None
             if now>=self._next_video_draw and not self._use_opengl and context.emulator.get_video_enabled() and self.window.state()!="iconic" and self.canvas.winfo_viewable():
-                interval=1/60 if context.emulation_speed!=0 else (1/12 if context.emulator.get_render_frameskip() else 1/30)
+                draw_start = time.monotonic()
+                interval=1/60 if speed!=0 else (1/12 if skip else 1/30)
                 self._next_video_draw=now+interval
                 self._update_image(context.emulator.get_current_screen_image())
+            if self._fullscreen and now>=self._next_fullscreen_status and self._exit_fullscreen_button is not None:
+                self._next_fullscreen_status=now+1
+                label=fullscreen_speed_label(speed,skip,context.video,context.emulator.get_current_fps())
+                self._exit_fullscreen_button.configure(text='Exit fullscreen (Y) | '+label)
             self._update_window()
+            if draw_start is not None and self._fullscreen and speed!=1:
+                # Measure resize, Tk upload and the synchronous GUI redraw together.
+                # A long draw must not make the next draw immediately due.
+                finished=time.monotonic()
+                elapsed=finished-draw_start
+                interval=fullscreen_draw_interval(speed,skip,elapsed)
+                self._next_video_draw=max(draw_start+interval,finished+1/60)
             context.emulator._performance_tracker.track_render()
 
         previous_step = self._current_step
@@ -345,6 +363,9 @@ class EmulatorScreen:
             self.center_of_canvas = (self.width*self.scale//2, self.height*self.scale//2)
             self._windowed_layout = None
         self._fullscreen_placeholder_size = None
+        self._fullscreen_pixels = None
+        self._next_video_draw = 0.0
+        self._next_fullscreen_status = 0.0
         self.window.update_idletasks()
         # The regular render loop redraws video at the new dimensions.
         # Avoid a nested window.update() while handling a Tk input event.
@@ -425,6 +446,7 @@ class EmulatorScreen:
     def _generate_placeholder_image(self):
         size = self._display_size()
         self._fullscreen_placeholder_size = size
+        self._fullscreen_pixels = None
         image = generate_placeholder_image(*size)
         if self._current_canvas_image_id:
             self.canvas.delete(self._current_canvas_image_id)
@@ -435,14 +457,26 @@ class EmulatorScreen:
 
     def _update_image(self, image: PIL.Image):
         size=self._display_size()
-        resized=image.resize(size, resample=PIL.Image.Resampling.NEAREST)
         photo=self.current_canvas_image
-        if photo is not None and (photo.width(),photo.height())==size:
+        if self._fullscreen and context.emulation_speed!=1:
+            pixels=(size,image.mode,image.size,image.tobytes())
+            if pixels==self._fullscreen_pixels and self._current_canvas_image_id:
+                self.canvas.coords(self._current_canvas_image_id,*self.center_of_canvas)
+                return
+            self._fullscreen_pixels=pixels
+        else:
+            self._fullscreen_pixels=None
+        resized=image.resize(size, resample=PIL.Image.Resampling.NEAREST)
+        same_size=photo is not None and (photo.width(),photo.height())==size
+        if same_size and not self._fullscreen:
             photo.paste(resized)
         else:
+            # Pillow documents paste into a displayed PhotoImage as potentially
+            # very slow. Swap the image for fullscreen instead of mutating it.
             self.current_canvas_image=PIL.ImageTk.PhotoImage(image=resized)
         if self._current_canvas_image_id:
-            self.canvas.itemconfigure(self._current_canvas_image_id,image=self.current_canvas_image)
+            if self.current_canvas_image is not photo:
+                self.canvas.itemconfigure(self._current_canvas_image_id,image=self.current_canvas_image)
             self.canvas.coords(self._current_canvas_image_id,*self.center_of_canvas)
         else:
             self._current_canvas_image_id=self.canvas.create_image(self.center_of_canvas,image=self.current_canvas_image,state='normal')

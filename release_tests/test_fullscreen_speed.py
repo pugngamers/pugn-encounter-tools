@@ -104,3 +104,35 @@ class FullscreenSpeedTests(unittest.TestCase):
         screen._stepping_mode = True
         self.assertEqual(toggle(), "break")
         self.assertFalse(screen._fullscreen)
+
+
+class FullscreenPerformanceTests(unittest.TestCase):
+    def test_accelerated_render_budget(self):
+        self.assertAlmostEqual(layout.fullscreen_draw_interval(1,0,.05),1/60)
+        self.assertAlmostEqual(layout.fullscreen_draw_interval(8,0,.001),1/15)
+        self.assertAlmostEqual(layout.fullscreen_draw_interval(0,7,.001),1/12)
+        self.assertAlmostEqual(layout.fullscreen_draw_interval(8,0,.04),.2)
+        self.assertEqual(layout.fullscreen_draw_interval(8,0,2),.5)
+
+    def test_indicator_distinguishes_requested_and_measured_speed(self):
+        self.assertIn("8x selected | 60 FPS (1.0x actual)",layout.fullscreen_speed_label(8,0,True,60))
+        self.assertIn("Turbo selected",layout.fullscreen_speed_label(0,7,True,500))
+        self.assertIn("Max selected",layout.fullscreen_speed_label(0,7,False,500))
+
+    def test_fixed_speed_clock_does_not_accumulate_sleep_debt(self):
+        clock_spec=importlib.util.spec_from_file_location("unbound_pacing",ROOT/"app/modules/unbound_pacing.py")
+        pacing=importlib.util.module_from_spec(clock_spec)
+        clock_spec.loader.exec_module(pacing)
+        clock=pacing.AcceleratedFrameClock()
+        clock.begin(8,0)
+        period=1/(59.727500569606*8)
+        self.assertAlmostEqual(clock.delay(.001),period-.001)
+        clock.begin(8,period)
+        self.assertAlmostEqual(clock.delay(period+.001),period-.001)
+        self.assertEqual(clock.delay(100),0)
+        clock.begin(8,100)
+        self.assertAlmostEqual(clock.delay(100),period)
+        clock.begin(4,200)
+        self.assertAlmostEqual(clock.delay(200),period*2)
+        clock.reset()
+        self.assertIsNone(clock.deadline)

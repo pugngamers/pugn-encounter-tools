@@ -1,5 +1,6 @@
 import queue
 import sys
+import time
 from collections import deque
 from concurrent.futures import Future
 from typing import Generator, Callable, TypeVar
@@ -72,6 +73,11 @@ def main_loop() -> None:
 
         context.bot_listeners = get_bot_listeners(context.rom)
         previous_frame_info: FrameInfo | None = None
+        screen=getattr(context.gui,'_emulator_screen',None)
+        fullscreen_clock=None
+        if screen is not None:
+            from modules.unbound_pacing import AcceleratedFrameClock
+            fullscreen_clock=AcceleratedFrameClock()
 
         while True:
             # Process work queue, which can be used to get the main thread to access the emulator
@@ -144,7 +150,22 @@ def main_loop() -> None:
                     context.set_manual_mode()
 
             inputs_each_frame.append(context.emulator.get_inputs())
-            context.emulator.run_single_frame()
+            # Only accelerated, visible fullscreen uses a wall-clock deadline.
+            # Keep normal play, headless workers and windowed timing unchanged.
+            speed=context.emulation_speed if screen is not None and screen.fullscreen else 0
+            if speed>1:
+                fullscreen_clock.begin(speed,time.monotonic())
+                context.emulator.run_single_frame(external_pacing=True)
+                if screen.fullscreen and context.emulation_speed==speed:
+                    delay=fullscreen_clock.delay(time.monotonic())
+                    if delay>0:
+                        time.sleep(delay)
+                else:
+                    fullscreen_clock.reset()
+            else:
+                if fullscreen_clock is not None and fullscreen_clock.speed is not None:
+                    fullscreen_clock.reset()
+                context.emulator.run_single_frame()
             previous_frame_info = frame_info
             previous_frame_info.previous_frame = None
 

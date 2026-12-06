@@ -1,4 +1,4 @@
-name: 2.6.0 RC8 fullscreen speed
+name: 2.6.0 RC9 fullscreen throughput
 on:
   push:
     branches: [feature/2.6.0-unbound]
@@ -31,6 +31,6 @@ jobs:
         run: go test -count=1 ./installer
       - uses: actions/upload-artifact@v4
         with:
-          name: UNSIGNED-2.6.0-RC8-fullscreen-speed
+          name: UNSIGNED-2.6.0-RC9-fullscreen-throughput
           path: dist/*
           retention-days: 7
