@@ -53,6 +53,32 @@ int main() {
         ++edgeCount;
     }
     std::cout<<"PASS: "<<edgeCount<<" independent ALU edge comparisons against mGBA (no timing)\n";
+    // A7 direct upstream comparison for non-PC-writing upper-register,
+    // address generation, stack adjustment and BL prefix instructions.
+    uint64_t upperCount=0;
+    for(uint op=0;op<65536;++op) {
+        bool high=(op&0xfc00u)==0x4400u;
+        uint kind=(op>>8)&3u,rd=(op&7u)|((op>>4)&8u),rs=(op>>3)&15u;
+        bool highValid=high&&kind<3u&&(kind==2u||rd>=8u||rs>=8u)&&(kind==1u||rd!=15u);
+        if(!highValid&&(op&0xf000u)!=0xa000u&&(op&0xff00u)!=0xb000u&&(op&0xf800u)!=0xf000u)continue;
+        for(unsigned trial=0;trial<16;++trial) {
+            ExtendedState s{};ARMCore core{};
+            s.low.reserved=trial+1;s.low.flags=trial;
+            for(uint j=0;j<15;++j)ext_write(s,j,rng());
+            for(uint j=0;j<16;++j)core.gprs[j]=(int32_t)ext_read(s,j);
+            core.cpsr.packed=(int32_t)(trial<<28);
+            extended_step(s,op,128);
+            _thumbTable[op>>6](&core,op);
+            for(uint j=0;j<15;++j)if(ext_read(s,j)!=(uint)core.gprs[j]){
+                std::cerr<<"upper register mismatch opcode "<<std::hex<<op<<" r"<<j<<"\n";return 1;
+            }
+            if(s.low.flags!=((uint)core.cpsr.packed>>28)||s.low.fault||s.low.steps!=1||s.low.reserved!=trial+2){
+                std::cerr<<"upper flags/control mismatch opcode "<<std::hex<<op<<"\n";return 1;
+            }
+            ++upperCount;
+        }
+    }
+    std::cout<<"PASS: "<<upperCount<<" upper-register/SP/address/BL-prefix comparisons against mGBA (no timing)\n";
     // Independent upstream memory implementation, actual Thumb opcode dispatch.
     // Pass null timing pointers to the upstream bus; no event scheduling claims.
     auto gba=std::make_unique<GBA>();

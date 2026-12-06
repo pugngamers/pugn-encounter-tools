@@ -63,3 +63,26 @@ void workram_main(uint3 id : SV_DispatchThreadID) {
     }
     outputStates[id.x]=s;
 }
+
+
+StructuredBuffer<ExtendedState> extendedInitial : register(t2);
+RWStructuredBuffer<ExtendedState> extendedOutput : register(u2);
+[numthreads(128,1,1)]
+void extended_main(uint3 id : SV_DispatchThreadID) {
+    if(id.x>=lanes)return;
+    ExtendedState s=extendedInitial[id.x];
+    [loop] for(uint i=0;i<budget;++i) {
+        if(s.low.fault!=0u)break;
+        uint pc=s.low.reserved;
+        if(pc>=length){s.low.fault=0xfffffffeu;break;}
+        uint op=program[pc];
+        if(extended_memory_opcode(op)) {
+            MemoryAccess a=decode_extended_memory(s,op);
+            if(a.valid==0u){s.low.fault=0xfffffffdu;break;}
+            uint index=id.x*73728u+a.wordIndex;
+            uint value=apply_workram(s.low,a,scratchRam[index]);
+            if(a.load==0u)scratchRam[index]=value;
+        } else extended_step(s,op,length);
+    }
+    extendedOutput[id.x]=s;
+}

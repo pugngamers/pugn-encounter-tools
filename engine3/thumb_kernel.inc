@@ -261,3 +261,96 @@ FN uint apply_workram(INOUT State REF s,MemoryAccess a,uint oldWord) {
     }
     return apply_memory(s,a,oldWord);
 }
+
+
+// A7 separate architectural register state. Low.reserved is the instruction
+// index in a bounded immutable Thumb program mapped at 0x08000000.
+// PC reads have the ARM7 Thumb +4 bias; no ARM mode/pipeline timing yet.
+struct ExtendedState {
+    State low;
+    uint r8; uint r9; uint r10; uint r11;
+    uint r12; uint sp; uint lr; uint padding;
+};
+FN uint ext_pc(ExtendedState s) {return 0x08000000u+2u*s.low.reserved+4u;}
+FN uint ext_read(ExtendedState s,uint r) {
+    if(r<8u)return read_reg(s.low,r);
+    switch(r){
+        case 8u:return s.r8;case 9u:return s.r9;
+        case 10u:return s.r10;case 11u:return s.r11;
+        case 12u:return s.r12;case 13u:return s.sp;
+        case 14u:return s.lr;default:return ext_pc(s);
+    }
+}
+FN void ext_write(INOUT ExtendedState REF s,uint r,uint value) {
+    if(r<8u){write_reg(s.low,r,value);return;}
+    switch(r){
+        case 8u:s.r8=value;break;case 9u:s.r9=value;break;
+        case 10u:s.r10=value;break;case 11u:s.r11=value;break;
+        case 12u:s.r12=value;break;case 13u:s.sp=value;break;
+        case 14u:s.lr=value;break;
+        default:break; // PC writes must use the checked target path
+    }
+}
+FN bool ext_target(uint address,uint words) {
+    address&=~1u;
+    return address>=0x08000000u && ((address-0x08000000u)>>1)<words;
+}
+FN bool ext_jump(INOUT ExtendedState REF s,uint target,uint words) {
+    if(!ext_target(target,words)){s.low.fault=0xfffffffeu;return false;}
+    s.low.reserved=((target&~1u)-0x08000000u)>>1;
+    s.low.steps+=1u;return true;
+}
+FN void extended_step(INOUT ExtendedState REF s,uint op,uint words) {
+    if(s.low.fault!=0u)return;
+    if(s.low.reserved>=words){s.low.fault=0xfffffffeu;return;}
+    if(op>0xffffu){s.low.fault=0xffffffffu;return;}
+    uint pc=ext_pc(s);
+    if((op&0xfc00u)==0x4400u) {
+        uint kind=(op>>8)&3u,rd=(op&7u)|((op>>4)&8u),rs=(op>>3)&15u;
+        uint b=ext_read(s,rs),a=ext_read(s,rd);
+        if(kind==3u) {
+            // ARMv4T BX only. Even targets require ARM mode, which is not implemented.
+            if((op&0x0087u)!=0u){s.low.fault=op+1u;return;}
+            if((b&1u)==0u){s.low.fault=0xfffffffcu;return;}
+            ext_jump(s,b,words);return;
+        }
+        // Exclude the reserved low/low ADD and CMP forms; MOV low/low is supported.
+        if(kind!=2u&&rd<8u&&rs<8u){s.low.fault=op+1u;return;}
+        if(kind==1u)s.low.flags=sub_flags(a,b,a-b);
+        else {
+            uint v=kind==0u?a+b:b;
+            if(rd==15u){ext_jump(s,v,words);return;}
+            ext_write(s,rd,v);
+        }
+    } else if((op&0xf000u)==0xa000u) {
+        uint base=(op&0x0800u)!=0u?s.sp:(pc&~3u);
+        write_reg(s.low,(op>>8)&7u,base+((op&255u)<<2));
+    } else if((op&0xff00u)==0xb000u) {
+        uint delta=(op&127u)<<2;
+        s.sp=(op&128u)!=0u?s.sp-delta:s.sp+delta;
+    } else if((op&0xf800u)==0xf000u) {
+        uint imm=op&0x7ffu;
+        s.lr=pc+(((imm^0x400u)-0x400u)<<12);
+    } else if((op&0xf800u)==0xf800u) {
+        uint target=s.lr+((op&0x7ffu)<<1);
+        if(ext_jump(s,target,words))s.lr=(pc-2u)|1u;
+        return;
+    } else {
+        branch_step(s.low,op,words);return;
+    }
+    s.low.steps+=1u;s.low.reserved+=1u;
+}
+FN bool extended_memory_opcode(uint op) {
+    return workram_opcode(op)||(op<=0xffffu&&(op&0xf000u)==0x9000u);
+}
+FN MemoryAccess decode_extended_memory(ExtendedState s,uint op) {
+    if((op&0xf000u)==0x9000u) {
+        // Convert SP-relative word transfer into an equivalent mapped address
+        // decode without changing any of the architectural registers.
+        State temp=s.low;
+        temp.r[1]=s.sp+((op&255u)<<2);
+        uint equivalent=0x6008u|((op&0x0800u))|((op>>8)&7u);
+        return decode_workram(temp,equivalent);
+    }
+    return decode_workram(s.low,op);
+}

@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 #ifdef _WIN32
 #define NOMINMAX
@@ -61,6 +62,26 @@ static void memory_step(State& s,uint op,uint* ram,uint words) {
     if(!a.valid){s.fault=0xfffffffdu;return;}
     auto value=apply_memory(s,a,ram[a.wordIndex]);
     if(!a.load)ram[a.wordIndex]=value;
+}
+static std::vector<ExtendedState> extended_cpu(const std::vector<ExtendedState>& in,
+    const std::vector<uint>& code,uint budget,std::vector<uint>& ram) {
+    require(ram.size()==in.size()*workramWords,"extended RAM dimensions");
+    auto out=in;
+    for(size_t i=0;i<out.size();++i) {
+        auto& s=out[i];auto* mem=ram.data()+i*workramWords;
+        for(uint j=0;j<budget&&!s.low.fault;++j) {
+            uint pc=s.low.reserved;
+            if(pc>=code.size()){s.low.fault=0xfffffffeu;break;}
+            uint op=code[pc];
+            if(extended_memory_opcode(op)) {
+                auto a=decode_extended_memory(s,op);
+                if(!a.valid){s.low.fault=0xfffffffdu;break;}
+                auto value=apply_workram(s.low,a,mem[a.wordIndex]);
+                if(!a.load)mem[a.wordIndex]=value;
+            } else extended_step(s,op,(uint)code.size());
+        }
+    }
+    return out;
 }
 static void vectors() {
     // Verify layout round trip, padding, and tile boundary independently of D3D.
@@ -168,6 +189,35 @@ static void vectors() {
     s={};s.r[1]=0x04000000u;
     workram_step(s,0x680a,wram.data(),32);
     require(s.fault==0xfffffffdu&&!s.steps,"MMIO not implemented");
+    // A7 independently known PC/stack/subroutine values.
+    ExtendedState e{};e.sp=0x03007f00u;e.low.r[0]=0x11223344u;e.low.flags=9;
+    extended_step(e,0x4680,32); // MOV r8,r0
+    require(e.r8==0x11223344u&&e.low.flags==9,"high MOV");
+    extended_step(e,0x44c0,32); // ADD r8,r8
+    require(e.r8==0x22446688u&&e.low.flags==9,"high ADD");
+    extended_step(e,0xa101,32); // ADD r1,PC,#4 at 0x08000004
+    require(e.low.r[1]==0x0800000cu,"PC aligned address");
+    extended_step(e,0xb081,32);
+    require(e.sp==0x03007efcu,"SP subtraction");
+    extended_step(e,0xf000,32);
+    require(e.lr==0x0800000cu,"BL prefix");
+    extended_step(e,0xf802,32);
+    require(e.low.reserved==8&&e.lr==0x0800000du,"BL suffix link and target");
+    extended_step(e,0x4770,32);
+    require(e.low.reserved==6&&e.low.steps==7,"BX LR Thumb return");
+    e={};e.low.r[0]=0x08000000u;
+    extended_step(e,0x4700,32);
+    require(e.low.fault==0xfffffffcu&&!e.low.steps,"ARM mode fail closed");
+    e={};e.lr=0x09000000u;
+    extended_step(e,0xf800,32);
+    require(e.low.fault==0xfffffffeu&&e.lr==0x09000000u,"BL bad target atomic fault");
+    e={};e.low.reserved=8;
+    extended_step(e,0xf7ff,32);
+    require(e.lr==0x07fff014u,"negative BL prefix");
+    e={};e.sp=0x03007f00u;e.low.r[2]=0xabcdef01u;
+    std::vector<uint> extRam(workramWords);
+    auto ext=extended_cpu({e},{0x9201,0x9b01},2,extRam).front();
+    require(ext.low.r[3]==0xabcdef01u&&extRam[65536+0x7f04/4]==0xabcdef01u,"SP relative transfer");
 }
 static std::vector<State> cpu_run(const std::vector<State>& in,const std::vector<uint>& program,unsigned workers,uint budget=0,std::vector<uint>* ram=nullptr,bool fullRam=false) {
     auto out=in;
@@ -197,7 +247,8 @@ static std::vector<State> cpu_run(const std::vector<State>& in,const std::vector
     }
     return out;
 }
-static void compare(const std::vector<State>& a,const std::vector<State>& b) {
+template<class S>
+static void compare(const std::vector<S>& a,const std::vector<S>& b) {
     require(a.size()==b.size(),"result length mismatch");
     for(size_t i=0;i<a.size();++i)
         if(!identical(a[i],b[i]))throw std::runtime_error("state mismatch at lane "+std::to_string(i));
@@ -213,7 +264,7 @@ static void check(HRESULT hr,const char* message) {
 class DirectCompute {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader;
+    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader;
 public:
     explicit DirectCompute(const std::filesystem::path& source,bool warp,int adapterIndex) {
         ComPtr<IDXGIAdapter1> adapter;
@@ -258,8 +309,17 @@ public:
         if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
         check(hr,"Compile mapped RAM shader");
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&workramShader),"Create mapped RAM shader");
+        code.Reset();errors.Reset();
+        hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
+            "extended_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+        if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
+        check(hr,"Compile extended Thumb shader");
+        check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&extendedShader),"Create extended Thumb shader");
     }
-    std::vector<State> run(const std::vector<State>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false) {
+    template<class S>
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false) {
+        constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!ext||(fullRam&&ram&&budget),"extended mode requires mapped RAM");
         require(!fullRam||(ram&&!tiled&&in.size()<=256),"mapped RAM work limit");
         require(dispatches>=1&&dispatches<=4&&(!tiled||ram)&&
                 (dispatches==1||(ram&&budget>0)),"invalid resident compute parameters");
@@ -275,9 +335,9 @@ public:
         };
         UINT srcBind=D3D11_BIND_SHADER_RESOURCE|(dispatches>1?D3D11_BIND_UNORDERED_ACCESS:0);
         UINT dstBind=D3D11_BIND_UNORDERED_ACCESS|(dispatches>1?D3D11_BIND_SHADER_RESOURCE:0);
-        auto src=buffer((UINT)(in.size()*sizeof(State)),sizeof(State),srcBind,in.data());
+        auto src=buffer((UINT)(in.size()*sizeof(S)),sizeof(S),srcBind,in.data());
         auto code=buffer((UINT)(program.size()*sizeof(uint)),sizeof(uint),D3D11_BIND_SHADER_RESOURCE,program.data());
-        auto dst=buffer((UINT)(in.size()*sizeof(State)),sizeof(State),dstBind,nullptr);
+        auto dst=buffer((UINT)(in.size()*sizeof(S)),sizeof(S),dstBind,nullptr);
         auto srv=[&](ID3D11Buffer* b,UINT count) {
             D3D11_SHADER_RESOURCE_VIEW_DESC d{};d.Format=DXGI_FORMAT_UNKNOWN;
             d.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;d.Buffer.NumElements=count;
@@ -306,31 +366,31 @@ public:
         D3D11_BUFFER_DESC cd{};cd.ByteWidth=sizeof(params);cd.Usage=D3D11_USAGE_DEFAULT;cd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SUBRESOURCE_DATA pd{};pd.pSysMem=params;
         ComPtr<ID3D11Buffer> constants;check(device->CreateBuffer(&cd,&pd,&constants),"Create parameters");
-        ID3D11ShaderResourceView* views[]={inView.Get(),codeView.Get()};
-        ID3D11UnorderedAccessView* outputs[]={outView.Get(),ramView.Get()};
+        ID3D11ShaderResourceView* views[]={ext?nullptr:inView.Get(),codeView.Get(),ext?inView.Get():nullptr};
+        ID3D11UnorderedAccessView* outputs[]={ext?nullptr:outView.Get(),ramView.Get(),ext?outView.Get():nullptr};
         ID3D11Buffer* cb[]={constants.Get()};
-        context->CSSetShader(fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
+        context->CSSetShader(ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
         context->CSSetConstantBuffers(0,1,cb);
-        ID3D11ShaderResourceView* emptyViews[2]={};ID3D11UnorderedAccessView* emptyOut[2]={};
+        ID3D11ShaderResourceView* emptyViews[3]={};ID3D11UnorderedAccessView* emptyOut[3]={};
         // Immediate context orders the dispatches. Unbind both views between
         // dispatches before swapping the read/write state buffers. RAM stays GPU-resident.
         for(unsigned pass=0;pass<dispatches;++pass) {
-            views[0]=(pass&1)?reverseIn.Get():inView.Get();
-            outputs[0]=(pass&1)?reverseOut.Get():outView.Get();
-            context->CSSetShaderResources(0,2,views);
-            context->CSSetUnorderedAccessViews(0,ram?2:1,outputs,nullptr);
+            views[ext?2:0]=(pass&1)?reverseIn.Get():inView.Get();
+            outputs[ext?2:0]=(pass&1)?reverseOut.Get():outView.Get();
+            context->CSSetShaderResources(0,ext?3:2,views);
+            context->CSSetUnorderedAccessViews(0,ext?3:ram?2:1,outputs,nullptr);
             context->Dispatch(((UINT)in.size()+127)/128,1,1);
-            context->CSSetShaderResources(0,2,emptyViews);
-            context->CSSetUnorderedAccessViews(0,ram?2:1,emptyOut,nullptr);
+            context->CSSetShaderResources(0,ext?3:2,emptyViews);
+            context->CSSetUnorderedAccessViews(0,ext?3:ram?2:1,emptyOut,nullptr);
         }
         context->CSSetShader(nullptr,nullptr,0);
-        D3D11_BUFFER_DESC sd{};sd.ByteWidth=(UINT)(in.size()*sizeof(State));sd.Usage=D3D11_USAGE_STAGING;
+        D3D11_BUFFER_DESC sd{};sd.ByteWidth=(UINT)(in.size()*sizeof(S));sd.Usage=D3D11_USAGE_STAGING;
         sd.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Buffer> staging;check(device->CreateBuffer(&sd,nullptr,&staging),"Create readback buffer");
         context->CopyResource(staging.Get(),(dispatches&1)?dst.Get():src.Get());
-        std::vector<State> result(in.size());
+        std::vector<S> result(in.size());
         D3D11_MAPPED_SUBRESOURCE mapped{};check(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped),"GPU readback");
-        std::memcpy(result.data(),mapped.pData,result.size()*sizeof(State));context->Unmap(staging.Get(),0);
+        std::memcpy(result.data(),mapped.pData,result.size()*sizeof(S));context->Unmap(staging.Get(),0);
         if(ram) {
             staging.Reset();sd.ByteWidth=(UINT)(gpuRam->size()*sizeof(uint));
             check(device->CreateBuffer(&sd,nullptr,&staging),"Create RAM readback buffer");
@@ -434,6 +494,29 @@ int main(int argc,char** argv) try {
     std::cout<<"\nA5 mapped GBA work RAM: "<<fullLanes<<" lanes, 288 KiB each, "
              <<fullInitial.size()*sizeof(uint)/(1024.0*1024.0)<<" MiB total\n";
     std::cout<<"Mapped CPU verification: EWRAM/IWRAM and mirrors matched.\n";
+    // A7 program: high-register transfer, stack adjustment and word transfers,
+    // PC-relative address, BL into a subroutine and BX LR back, loop.
+    const std::vector<uint> extCode={
+        0x4680,0xb081,0x9000,0x9900,0xa202,0xf000,0xf803,
+        0xb001,0xe7f6,0x46c0,0x4441,0x4770};
+    const size_t extLanes=std::min<size_t>(33,lanes);
+    std::vector<ExtendedState> extInput(extLanes);
+    std::vector<uint> extInitial(extLanes*workramWords);
+    for(size_t i=0;i<extLanes;++i){
+        extInput[i].low.r[0]=rng();extInput[i].sp=0x03007f00u;extInput[i].low.flags=(uint)i&15u;
+    }
+    auto extExpectedRam=extInitial;
+    auto extExpected=extended_cpu(extInput,extCode,(uint)length*3,&extExpectedRam);
+    for(const auto& s:extExpected)require(!s.low.fault&&s.low.steps==length*3,"incomplete extended trace");
+    auto traceRam=extInitial;
+    auto trace=extended_cpu(extInput,extCode,11,traceRam);
+    for(size_t i=0;i<extLanes;++i) {
+        const auto& s=trace[i];
+        require(s.low.reserved==0&&s.sp==0x03007f00u&&s.lr==0x0800000fu&&
+            s.low.r[1]==extInput[i].low.r[0]*2u&&s.low.r[2]==0x08000014u&&
+            s.low.flags==extInput[i].low.flags,"extended subroutine known trace");
+    }
+    std::cout<<"A7 extended CPU trace: upper registers, SP-relative RAM, BL and BX return matched.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -585,10 +668,24 @@ int main(int argc,char** argv) try {
         std::cout<<"Unaligned GPU work RAM verification: rotated loads, signed loads and aligned stores matched.\n";
         std::cout<<"Mapped GPU verification: every register, PC, fault and all "<<fullActualRam.size()
                  <<" work RAM words matched across three resident dispatches.\n";
+        auto extActualRam=extInitial;
+        compare(extExpected,gpu.run(extInput,extCode,(uint)length,&extActualRam,3,false,true));
+        require(extExpectedRam==extActualRam,"extended RAM mismatch");
+        std::vector<ExtendedState> extFaults(3);
+        extFaults[0].lr=0x08000000u; // ARM switch
+        extFaults[1].lr=0x09000001u; // outside program
+        extFaults[2].lr=0x08000001u; // valid self-loop
+        std::vector<uint> extFaultRam(3*workramWords),extGpuFaultRam=extFaultRam;
+        const std::vector<uint> extFaultCode={0x4770};
+        compare(extended_cpu(extFaults,extFaultCode,9,extFaultRam),
+                gpu.run(extFaults,extFaultCode,3,&extGpuFaultRam,3,false,true));
+        require(extFaultRam==extGpuFaultRam,"extended fault RAM mismatch");
+        std::cout<<"A7 extended GPU verification: all registers, PC, SP, LR, RAM and faults matched for "
+                 <<extLanes<<" lanes across three resident dispatches.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
     }
-    std::cout<<"PASS: expanded Thumb ALU and mapped work RAM prototype; no GBA frames or encounters executed.\n";
+    std::cout<<"PASS: extended Thumb registers and mapped work RAM prototype; no GBA frames or encounters executed.\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<"FAILED: "<<e.what()<<"\n";return 1; }

@@ -1,4 +1,4 @@
-name: PugN 3.0 A6 expanded Thumb ALU
+name: PugN 3.0 A7 extended Thumb
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -24,7 +24,7 @@ jobs:
           Copy-Item build-engine3/Release/pugn_compute_bench.exe,build-engine3/Release/thumb_compute.hlsl,build-engine3/Release/thumb_kernel.inc,engine3/README.md,engine3/Run-Benchmark.cmd,engine3/baseline_mgba.py dist-engine3
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-A6-Windows-compute-benchmark
+          name: PugN-3.0-A7-Windows-compute-benchmark
           path: dist-engine3/*
           retention-days: 14
   reference:
