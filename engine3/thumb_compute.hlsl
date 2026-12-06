@@ -35,7 +35,7 @@ void memory_main(uint3 id : SV_DispatchThreadID) {
         if(memory_opcode(op)) {
             MemoryAccess a=decode_memory(s,op);
             if(a.valid==0u){s.fault=0xfffffffdu;break;}
-            uint index=id.x*64u+a.wordIndex;
+            uint index=branchMode==2u ? (id.x/128u)*8192u+a.wordIndex*128u+(id.x%128u) : id.x*64u+a.wordIndex;
             uint value=apply_memory(s,a,scratchRam[index]);
             if(a.load==0u)scratchRam[index]=value;
         } else branch_step(s,op,length);

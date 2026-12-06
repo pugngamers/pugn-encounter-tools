@@ -25,6 +25,24 @@ static double seconds(Clock::time_point start) {
 }
 static void require(bool b,const char* message) { if(!b) throw std::runtime_error(message); }
 static constexpr size_t ramWords=64;
+// Tile-local transposition keeps adjacent lanes' same-address accesses contiguous.
+static size_t tiled_index(size_t lane,size_t word) {
+    return (lane/128)*128*ramWords+word*128+lane%128;
+}
+static std::vector<uint> tile_ram(const std::vector<uint>& flat,size_t lanes) {
+    require(flat.size()==lanes*ramWords,"invalid flat RAM");
+    std::vector<uint> tiled(((lanes+127)/128)*128*ramWords,0xdeadbeefu);
+    for(size_t i=0;i<lanes;++i)for(size_t w=0;w<ramWords;++w)
+        tiled[tiled_index(i,w)]=flat[i*ramWords+w];
+    return tiled;
+}
+static void untile_ram(const std::vector<uint>& tiled,std::vector<uint>& flat,size_t lanes) {
+    require(flat.size()==lanes*ramWords&&tiled.size()==((lanes+127)/128)*128*ramWords,"invalid tiled RAM");
+    for(size_t i=0;i<lanes;++i)for(size_t w=0;w<ramWords;++w)
+        flat[i*ramWords+w]=tiled[tiled_index(i,w)];
+    for(size_t i=lanes;i<((lanes+127)/128)*128;++i)for(size_t w=0;w<ramWords;++w)
+        require(tiled[tiled_index(i,w)]==0xdeadbeefu,"GPU wrote padding lane");
+}
 static void memory_step(State& s,uint op,uint* ram,uint words) {
     if(s.fault)return;
     if(s.reserved>=words){s.fault=0xfffffffeu;return;}
@@ -35,6 +53,13 @@ static void memory_step(State& s,uint op,uint* ram,uint words) {
     if(!a.load)ram[a.wordIndex]=value;
 }
 static void vectors() {
+    // Verify layout round trip, padding, and tile boundary independently of D3D.
+    std::vector<uint> flat(129*ramWords);
+    for(size_t i=0;i<flat.size();++i)flat[i]=(uint)i;
+    auto tiled=tile_ram(flat,129);
+    require(tiled[0]==0&&tiled[1]==64&&tiled[128]==1&&tiled[8192]==8192,"tile addressing");
+    std::vector<uint> restored(flat.size());
+    untile_ram(tiled,restored,129);require(restored==flat,"tile round trip");
     State s{}; s.r[0]=0x7fffffff; step(s,0x3001);
     require(s.r[0]==0x80000000u && s.flags==9,"ADD signed overflow");
     s={}; s.r[0]=0xffffffff; step(s,0x3001);
@@ -175,7 +200,12 @@ public:
         check(hr,"Compile memory shader");
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&memoryShader),"Create memory shader");
     }
-    std::vector<State> run(const std::vector<State>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr) {
+    std::vector<State> run(const std::vector<State>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false) {
+        require(dispatches>=1&&dispatches<=4&&(!tiled||ram)&&
+                (dispatches==1||(ram&&budget>0)),"invalid resident compute parameters");
+        std::vector<uint> packedRam;
+        if(tiled)packedRam=tile_ram(*ram,in.size());
+        auto* gpuRam=tiled?&packedRam:ram;
         auto buffer=[&](UINT bytes,UINT stride,UINT bind,const void* data) {
             D3D11_BUFFER_DESC d{};d.ByteWidth=bytes;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=bind;
             d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;d.StructureByteStride=stride;
@@ -183,9 +213,11 @@ public:
             ComPtr<ID3D11Buffer> b;
             check(device->CreateBuffer(&d,data?&initial:nullptr,&b),"Create structured buffer");return b;
         };
-        auto src=buffer((UINT)(in.size()*sizeof(State)),sizeof(State),D3D11_BIND_SHADER_RESOURCE,in.data());
+        UINT srcBind=D3D11_BIND_SHADER_RESOURCE|(dispatches>1?D3D11_BIND_UNORDERED_ACCESS:0);
+        UINT dstBind=D3D11_BIND_UNORDERED_ACCESS|(dispatches>1?D3D11_BIND_SHADER_RESOURCE:0);
+        auto src=buffer((UINT)(in.size()*sizeof(State)),sizeof(State),srcBind,in.data());
         auto code=buffer((UINT)(program.size()*sizeof(uint)),sizeof(uint),D3D11_BIND_SHADER_RESOURCE,program.data());
-        auto dst=buffer((UINT)(in.size()*sizeof(State)),sizeof(State),D3D11_BIND_UNORDERED_ACCESS,nullptr);
+        auto dst=buffer((UINT)(in.size()*sizeof(State)),sizeof(State),dstBind,nullptr);
         auto srv=[&](ID3D11Buffer* b,UINT count) {
             D3D11_SHADER_RESOURCE_VIEW_DESC d{};d.Format=DXGI_FORMAT_UNKNOWN;
             d.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;d.Buffer.NumElements=count;
@@ -196,15 +228,21 @@ public:
         ud.Buffer.NumElements=(UINT)in.size();
         ComPtr<ID3D11UnorderedAccessView> outView;
         check(device->CreateUnorderedAccessView(dst.Get(),&ud,&outView),"Create UAV");
+        ComPtr<ID3D11ShaderResourceView> reverseIn;
+        ComPtr<ID3D11UnorderedAccessView> reverseOut;
+        if(dispatches>1) {
+            reverseIn=srv(dst.Get(),(UINT)in.size());
+            check(device->CreateUnorderedAccessView(src.Get(),&ud,&reverseOut),"Create reverse state UAV");
+        }
         ComPtr<ID3D11Buffer> ramBuffer;
         ComPtr<ID3D11UnorderedAccessView> ramView;
         if(ram) {
             require(ram->size()==in.size()*ramWords&&budget>0,"invalid GPU RAM dimensions");
-            ramBuffer=buffer((UINT)(ram->size()*sizeof(uint)),sizeof(uint),D3D11_BIND_UNORDERED_ACCESS,ram->data());
-            ud.Buffer.NumElements=(UINT)ram->size();
+            ramBuffer=buffer((UINT)(gpuRam->size()*sizeof(uint)),sizeof(uint),D3D11_BIND_UNORDERED_ACCESS,gpuRam->data());
+            ud.Buffer.NumElements=(UINT)gpuRam->size();
             check(device->CreateUnorderedAccessView(ramBuffer.Get(),&ud,&ramView),"Create RAM UAV");
         }
-        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),budget?1u:0u};
+        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),tiled?2u:budget?1u:0u};
         D3D11_BUFFER_DESC cd{};cd.ByteWidth=sizeof(params);cd.Usage=D3D11_USAGE_DEFAULT;cd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SUBRESOURCE_DATA pd{};pd.pSysMem=params;
         ComPtr<ID3D11Buffer> constants;check(device->CreateBuffer(&cd,&pd,&constants),"Create parameters");
@@ -212,27 +250,35 @@ public:
         ID3D11UnorderedAccessView* outputs[]={outView.Get(),ramView.Get()};
         ID3D11Buffer* cb[]={constants.Get()};
         context->CSSetShader(ram?memoryShader.Get():shader.Get(),nullptr,0);
-        context->CSSetShaderResources(0,2,views);
-        context->CSSetUnorderedAccessViews(0,ram?2:1,outputs,nullptr);
         context->CSSetConstantBuffers(0,1,cb);
-        context->Dispatch(((UINT)in.size()+127)/128,1,1);
         ID3D11ShaderResourceView* emptyViews[2]={};ID3D11UnorderedAccessView* emptyOut[2]={};
-        context->CSSetShaderResources(0,2,emptyViews);context->CSSetUnorderedAccessViews(0,ram?2:1,emptyOut,nullptr);
+        // Immediate context orders the dispatches. Unbind both views between
+        // dispatches before swapping the read/write state buffers. RAM stays GPU-resident.
+        for(unsigned pass=0;pass<dispatches;++pass) {
+            views[0]=(pass&1)?reverseIn.Get():inView.Get();
+            outputs[0]=(pass&1)?reverseOut.Get():outView.Get();
+            context->CSSetShaderResources(0,2,views);
+            context->CSSetUnorderedAccessViews(0,ram?2:1,outputs,nullptr);
+            context->Dispatch(((UINT)in.size()+127)/128,1,1);
+            context->CSSetShaderResources(0,2,emptyViews);
+            context->CSSetUnorderedAccessViews(0,ram?2:1,emptyOut,nullptr);
+        }
         context->CSSetShader(nullptr,nullptr,0);
         D3D11_BUFFER_DESC sd{};sd.ByteWidth=(UINT)(in.size()*sizeof(State));sd.Usage=D3D11_USAGE_STAGING;
         sd.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Buffer> staging;check(device->CreateBuffer(&sd,nullptr,&staging),"Create readback buffer");
-        context->CopyResource(staging.Get(),dst.Get());
+        context->CopyResource(staging.Get(),(dispatches&1)?dst.Get():src.Get());
         std::vector<State> result(in.size());
         D3D11_MAPPED_SUBRESOURCE mapped{};check(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped),"GPU readback");
         std::memcpy(result.data(),mapped.pData,result.size()*sizeof(State));context->Unmap(staging.Get(),0);
         if(ram) {
-            staging.Reset();sd.ByteWidth=(UINT)(ram->size()*sizeof(uint));
+            staging.Reset();sd.ByteWidth=(UINT)(gpuRam->size()*sizeof(uint));
             check(device->CreateBuffer(&sd,nullptr,&staging),"Create RAM readback buffer");
             context->CopyResource(staging.Get(),ramBuffer.Get());
             check(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped),"GPU RAM readback");
-            std::memcpy(ram->data(),mapped.pData,ram->size()*sizeof(uint));
+            std::memcpy(gpuRam->data(),mapped.pData,gpuRam->size()*sizeof(uint));
             context->Unmap(staging.Get(),0);
+            if(tiled)untile_ram(packedRam,*ram,in.size());
         }
         check(device->GetDeviceRemovedReason(),"Compute device removed");return result;
     }
@@ -360,10 +406,59 @@ int main(int argc,char** argv) try {
         report(warp?"Memory WARP (median of 3)":"Memory GPU (median of 3)",timings[1],lanes,length);
         std::cout<<"Memory verification: every state and every private RAM word matched.\n";
         if(!warp)std::cout<<"Memory CPU-parallel/GPU ratio: "<<memCpuSeconds/timings[1]<<"x (not game or hunt speed)\n";
+        // A4: compare the exact same instruction budget over multiple dispatches.
+        // Default 4 chunks, cap total work at the existing 134M instructions limit.
+        const unsigned chunks=(unsigned)std::min<size_t>(4,134217728/(lanes*length));
+        const uint total=(uint)(chunks*length);
+        std::cout<<"\nA4 resident RAM workload ("<<chunks<<" chunks, "<<total<<" instructions/lane)\n";
+        // Test continuation and sticky faults at odd/even dispatch counts and
+        // non-multiple-of-128 lanes, including tiled padding.
+        for(unsigned passes:{2u,3u,4u}) {
+            std::vector<uint> expectedRam(memoryProbes.size()*ramWords,0x12345678u);
+            auto expected=cpu_run(memoryProbes,memoryFaultProgram,1,9*passes,&expectedRam);
+            for(bool tile:{false,true}) {
+                std::vector<uint> actualRam(memoryProbes.size()*ramWords,0x12345678u);
+                compare(expected,gpu.run(memoryProbes,memoryFaultProgram,9,&actualRam,passes,tile));
+                require(expectedRam==actualRam,"resident fault RAM mismatch");
+            }
+        }
+        auto expectedRam=initialRam;
+        auto expected=cpu_run(memInput,memoryProgram,1,total,&expectedRam);
+        for(const auto& s:expected)require(!s.fault&&s.steps==total,"incomplete resident reference");
+        // A4 timing uses the median of three on ALL paths, not CPU single trial vs GPU best.
+        auto measure=[&](const char* label,int variant) {
+            std::vector<double> samples;
+            for(int trial=0;trial<3;++trial) {
+                auto actualRam=initialRam;
+                std::vector<State> actual;
+                auto began=Clock::now();
+                if(variant==0)actual=cpu_run(memInput,memoryProgram,threads,total,&actualRam);
+                else if(variant==1) {
+                    actual=gpu.run(memInput,memoryProgram,(uint)length,&actualRam);
+                    for(unsigned pass=1;pass<chunks;++pass)
+                        actual=gpu.run(actual,memoryProgram,(uint)length,&actualRam);
+                } else actual=gpu.run(memInput,memoryProgram,(uint)length,&actualRam,chunks,variant==3);
+                samples.push_back(seconds(began));
+                compare(expected,actual);require(expectedRam==actualRam,"A4 final RAM mismatch");
+            }
+            std::sort(samples.begin(),samples.end());
+            report(label,samples[1],lanes,total);
+            return samples[1];
+        };
+        double cpuResident=measure("Resident CPU parallel (median of 3)",0);
+        double transfers=measure("Repeated upload/readback (median of 3)",1);
+        double resident=measure("Resident lane-major (median of 3)",2);
+        double tiledResident=measure("Resident tiled RAM (median of 3)",3);
+        std::cout<<"Resident verification: every state, RAM word and padded lane matched.\n";
+        if(!warp) {
+            std::cout<<"Resident transfer amortization: "<<transfers/resident<<"x\n";
+            std::cout<<"Resident tiled vs lane-major: "<<resident/tiledResident<<"x\n";
+            std::cout<<"Resident CPU-parallel/GPU ratio (best layout): "<<cpuResident/std::min(resident,tiledResident)<<"x (not game or hunt speed)\n";
+        }
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
     }
-    std::cout<<"PASS: isolated Thumb ALU, branch and scratch RAM prototype; no GBA frames or encounters executed.\n";
+    std::cout<<"PASS: isolated Thumb ALU, branch and resident scratch RAM prototype; no GBA frames or encounters executed.\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<"FAILED: "<<e.what()<<"\n";return 1; }
