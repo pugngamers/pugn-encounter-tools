@@ -155,6 +155,60 @@ int main() {
         ++mappedCount;
     }
     if(ours!=upstream){std::cerr<<"mapped full RAM mismatch\n";return 1;}
+    // A10 independent upstream ARM single-transfer and multiplication tests.
+    uint64_t armRamCount=0;
+    const uint armRamOps[]={0xe5812000u,0xe5912000u,0xe5c12001u,0xe5d12001u,
+        0xe1c120b2u,0xe1d120b2u,0xe1d120d1u,0xe1d120f1u,
+        0xe7812103u,0xe7912103u,0xe18120b3u,0xe19120b3u,
+        0xe4812004u,0xe5312003u,0xe4d12001u,0xe1f120b2u};
+    for(uint op:armRamOps)for(uint trial=0;trial<256;++trial){
+        ExtendedState s{};s.low.flags=trial&15u;
+        s.low.r[1]=(trial&1u?0x02001000u:0x03001000u)+(rng()&1023u);
+        s.low.r[2]=rng();s.low.r[3]=rng()&63u;
+        for(uint j=0;j<16;++j)arm.gprs[j]=(int32_t)arm_reg(s,j);
+        arm.cpsr.packed=(int32_t)(s.low.flags<<28);arm.cycles=0;
+        auto t=arm_decode_transfer(s,op);
+        if(!t.valid){std::cerr<<"ARM invalid transfer fixture "<<std::hex<<op<<"\n";return 1;}
+        uint result=arm_apply_transfer(s,t,ours[t.index]);
+        if(!t.load)ours[t.index]=result;
+        _armTable[((op>>16)&0xff0u)|((op>>4)&15u)](&arm,op);
+        for(uint j=0;j<15;++j)if(arm_reg(s,j)!=(uint)arm.gprs[j]){
+            std::cerr<<"ARM transfer register mismatch opcode "<<std::hex<<op<<" r"<<j<<"\n";return 1;
+        }
+        if(s.low.flags!=((uint)arm.cpsr.packed>>28)||ours[t.index]!=upstream[t.index]){
+            std::cerr<<"ARM transfer RAM/flags mismatch "<<std::hex<<op<<"\n";return 1;
+        }
+        ++armRamCount;
+    }
+    if(ours!=upstream){std::cerr<<"ARM full RAM mismatch\n";return 1;}
+    uint64_t mulCount=0;
+    const uint mulOps[]={0xe0000392u,0xe0100392u,0xe0204392u,0xe0304392u,
+        0xe0898392u,0xe0998392u,0xe0a98392u,0xe0b98392u,
+        0xe0c98392u,0xe0d98392u,0xe0e98392u,0xe0f98392u};
+    const uint mulEdges[]={0,1,2,0xffffu,0x10000u,0x7fffffffu,0x80000000u,0xffffffffu};
+    for(uint op:mulOps)for(uint trial=0;trial<512;++trial){
+        ExtendedState s{};s.low.flags=trial&15u;
+        s.low.r[2]=trial<64?mulEdges[trial&7u]:rng();
+        s.low.r[3]=trial<64?mulEdges[(trial>>3)&7u]:rng();
+        s.low.r[4]=rng();s.r8=rng();s.r9=rng();
+        ARMCore core{};
+        core.memory.stall=[](ARMCore*,int32_t wait){return wait;};
+        for(uint j=0;j<16;++j)core.gprs[j]=(int32_t)arm_reg(s,j);
+        core.cpsr.packed=(int32_t)(s.low.flags<<28);
+        // Short multiply C is undefined; match our defined preserve-C policy
+        // by initializing the upstream shifter carry to incoming C.
+        core.shifterCarryOut=(s.low.flags>>1)&1u;
+        arm_multiply(s,op);
+        _armTable[((op>>16)&0xff0u)|((op>>4)&15u)](&core,op);
+        for(uint j=0;j<15;++j)if(arm_reg(s,j)!=(uint)core.gprs[j]){
+            std::cerr<<"ARM multiply mismatch opcode "<<std::hex<<op<<" r"<<j<<"\n";return 1;
+        }
+        if(s.low.fault||s.low.steps!=1||s.low.flags!=((uint)core.cpsr.packed>>28)){
+            std::cerr<<"ARM multiply flags mismatch opcode "<<std::hex<<op<<"\n";return 1;
+        }
+        ++mulCount;
+    }
+    std::cout<<"PASS: "<<armRamCount<<" ARM transfer and "<<mulCount<<" multiply comparisons against mGBA (no timing)\n";
     // Upstream real RAM multiple-transfer callbacks, bypassing timing.
     arm.memory.loadMultiple=[](ARMCore* c,uint32_t a,int mask,LSMDirection d,int*){
         return GBALoadMultiple(c,a,mask,d,nullptr);};

@@ -121,6 +121,26 @@ static std::vector<ExtendedState> arm_cpu(const std::vector<ExtendedState>& in,
     }
     return out;
 }
+static std::vector<ExtendedState> arm_ram_cpu(const std::vector<ExtendedState>& in,
+    const std::vector<uint>& code,uint budget,std::vector<uint>& ram){
+    require(ram.size()==in.size()*workramWords,"ARM RAM dimensions");
+    auto out=in;
+    for(size_t i=0;i<out.size();++i){
+        auto& s=out[i];auto* mem=ram.data()+i*workramWords;
+        for(uint j=0;j<budget&&!s.low.fault;++j){
+            if(s.low.reserved>=code.size()){s.low.fault=0xfffffffeu;break;}
+            uint op=code[s.low.reserved];
+            if(arm_executes(s,op)&&arm_mul_opcode(op))arm_multiply(s,op);
+            else if(arm_executes(s,op)&&arm_transfer_opcode(op)){
+                auto t=arm_decode_transfer(s,op);
+                if(!t.valid){s.low.fault=0xfffffffdu;break;}
+                auto value=arm_apply_transfer(s,t,mem[t.index]);
+                if(!t.load)mem[t.index]=value;
+            } else arm_step(s,op,(uint)code.size());
+        }
+    }
+    return out;
+}
 static void vectors() {
     // Verify layout round trip, padding, and tile boundary independently of D3D.
     std::vector<uint> flat(129*ramWords);
@@ -302,7 +322,7 @@ static void check(HRESULT hr,const char* message) {
 class DirectCompute {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader;
+    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader;
 public:
     explicit DirectCompute(const std::filesystem::path& source,bool warp,int adapterIndex) {
         ComPtr<IDXGIAdapter1> adapter;
@@ -359,11 +379,17 @@ public:
         if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
         check(hr,"Compile ARM shader");
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&armShader),"Create ARM shader");
+        code.Reset();errors.Reset();
+        hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
+            "arm_ram_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+        if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
+        check(hr,"Compile ARM RAM shader");
+        check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&armRamShader),"Create ARM RAM shader");
     }
     template<class S>
     std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
-        require(!armMode||(ext&&!ram&&budget),"ARM mode dimensions");
+        require(!armMode||(ext&&budget&&(!ram||fullRam)),"ARM mode dimensions");
         require(!ext||armMode||(fullRam&&ram&&budget),"extended mode requires mapped RAM");
         require(!fullRam||(ram&&!tiled&&in.size()<=256),"mapped RAM work limit");
         require(dispatches>=1&&dispatches<=4&&(!tiled||ram)&&
@@ -414,7 +440,7 @@ public:
         ID3D11ShaderResourceView* views[]={ext?nullptr:inView.Get(),codeView.Get(),ext?inView.Get():nullptr};
         ID3D11UnorderedAccessView* outputs[]={ext?nullptr:outView.Get(),ramView.Get(),ext?outView.Get():nullptr};
         ID3D11Buffer* cb[]={constants.Get()};
-        context->CSSetShader(armMode?armShader.Get():ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
+        context->CSSetShader(armMode?(ram?armRamShader.Get():armShader.Get()):ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
         context->CSSetConstantBuffers(0,1,cb);
         ID3D11ShaderResourceView* emptyViews[3]={};ID3D11UnorderedAccessView* emptyOut[3]={};
         // Immediate context orders the dispatches. Unbind both views between
@@ -634,6 +660,40 @@ int main(int argc,char** argv) try {
     auto armExpected=arm_cpu(armInput,armCode,armBudget*3);
     for(const auto& s:armExpected)require(!s.low.fault&&s.low.steps==armBudget*3,"ARM incomplete");
     std::cout<<"A9 CPU ARM verification: conditions, rotated operands, flags and subroutine trace matched.\n";
+    // A10: word, byte, halfword, signed and unaligned reads plus multiply.
+    // r1 points to EWRAM; r2 is data, r3 = 4. r8:r9 hold long product.
+    const std::vector<uint> armRamCode={0xe5812000u,0xe5914000u,0xe5c12001u,
+        0xe1d150b0u,0xe1d160d1u,0xe1d170f1u,0xe791a003u,0xe0010392u,
+        0xe0898392u,0xeafffff5u};
+    // A9-style repeated loop must retain base register; use MUL r0,r2,r3.
+    auto armRamProgram=armRamCode;armRamProgram[7]=0xe0000392u;
+    auto armRamInput=extInput;
+    for(size_t i=0;i<armRamInput.size();++i){
+        auto& s=armRamInput[i];
+        s.low.r[1]=0x02001000u+16u*(uint)i;s.low.r[2]=0x89abcdefu;
+        s.low.r[3]=4;s.low.flags=(uint)i&15;
+    }
+    auto armRamInitial=extInitial,armRamTraceMem=armRamInitial;
+    auto armRamTrace=arm_ram_cpu(armRamInput,armRamProgram,10,armRamTraceMem);
+    for(size_t i=0;i<armRamTrace.size();++i){
+        const auto& s=armRamTrace[i];
+        require(!s.low.fault&&s.low.steps==10&&s.low.reserved==0&&
+            s.low.r[0]==0x26af37bcu&&s.low.r[4]==0x89abcdefu&&
+            s.low.r[5]==0xefefu&&s.low.r[6]==0xffffffefu&&s.low.r[7]==0xffffffefu&&
+            s.r8==0x26af37bcu&&s.r9==2u&&s.r10==0u&&s.low.flags==armRamInput[i].low.flags,
+            "A10 known ARM RAM/multiply trace");
+        require(armRamTraceMem[i*workramWords+block_index(s.low.r[1])]==0x89abefefu,"A10 known ARM RAM");
+    }
+    // Explicit writeback, rotation and invalid/conditional accesses.
+    ExtendedState a10{};a10.low.r[1]=0x03001000u;a10.low.r[2]=0x11223344u;
+    std::vector<uint> a10mem(workramWords);
+    auto a10result=arm_ram_cpu({a10},{0xe4812004u,0xe5314003u,0xe5915000u},3,a10mem).front();
+    require(!a10result.low.fault&&a10result.low.r[1]==0x03001001u&&
+        a10result.low.r[4]==0x44112233u&&a10result.low.r[5]==0x44112233u,"ARM post/pre writeback and rotation");
+    auto armRamExpectedMem=armRamInitial;
+    auto armRamExpected=arm_ram_cpu(armRamInput,armRamProgram,armBudget*3,armRamExpectedMem);
+    for(const auto& s:armRamExpected)require(!s.low.fault&&s.low.steps==armBudget*3,"ARM RAM incomplete");
+    std::cout<<"A10 CPU verification: ARM RAM transfers, writeback and multiplication matched known traces.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -838,10 +898,47 @@ int main(int argc,char** argv) try {
         if(!warp)std::cout<<"ARM CPU-parallel/GPU ratio: "<<armCpuTimes[1]/armGpuTimes[1]<<"x (synthetic only)\n";
         std::cout<<"A9 GPU ARM verification: "<<armCases*armProbe.size()<<" isolated states and "
                  <<armLanes<<" resident subroutine lanes matched.\n";
+        auto armRamActualMem=armRamInitial;
+        compare(armRamExpected,gpu.run(armRamInput,armRamProgram,armBudget,&armRamActualMem,3,false,true,true));
+        require(armRamExpectedMem==armRamActualMem,"ARM GPU full RAM mismatch");
+        std::vector<ExtendedState> mulProbes(129);
+        for(size_t i=0;i<mulProbes.size();++i){
+            auto& s=mulProbes[i];s.low.r[2]=i%3==0?0xffffffffu:rng();
+            s.low.r[3]=i%3==1?0x80000000u:rng();s.low.r[4]=rng();
+            s.r8=rng();s.r9=rng();s.low.flags=(uint)i&15u;
+        }
+        // Keep memory allocations bounded: 9 lanes per isolated case, all
+        // product groups with/without accumulation and flag setting.
+        mulProbes.resize(9);
+        const std::vector<uint> mulOps={0xe0000392u,0xe0100392u,0xe0204392u,0xe0304392u,
+            0xe0898392u,0xe0998392u,0xe0a98392u,0xe0b98392u,
+            0xe0c98392u,0xe0d98392u,0xe0e98392u,0xe0f98392u};
+        for(uint op:mulOps){
+            std::vector<uint> mr(mulProbes.size()*workramWords),mg=mr;
+            std::vector<uint> one={op};
+            compare(arm_ram_cpu(mulProbes,one,1,mr),gpu.run(mulProbes,one,1,&mg,1,false,true,true));
+            require(mr==mg,"multiply changed RAM");
+        }
+        std::vector<ExtendedState> ramFaults(4);
+        for(auto& s:ramFaults){s.low.r[1]=0x04000000u;s.low.r[2]=0x12345678u;}
+        ramFaults[0].low.reserved=0; // MMIO store
+        ramFaults[1].low.reserved=1; // conditional EQ store skipped
+        ramFaults[2].low.reserved=2; // invalid load writeback overlap
+        ramFaults[3].low.reserved=3;ramFaults[3].low.r[1]=0x03000000u;
+        const std::vector<uint> ramFaultCode={0xe5812000u,0x05812000u,0xe5b11004u,0xe5914000u};
+        std::vector<uint> rf(4*workramWords),rg=rf;
+        auto rfExpected=arm_ram_cpu(ramFaults,ramFaultCode,1,rf);
+        require(rfExpected[0].low.fault==0xfffffffdu&&rfExpected[1].low.steps==1&&
+            !rfExpected[1].low.fault&&rfExpected[2].low.fault==0xfffffffdu&&
+            rfExpected[3].low.steps==1,"ARM fault/conditional known outcomes");
+        compare(rfExpected,gpu.run(ramFaults,ramFaultCode,1,&rg,1,false,true,true));
+        require(rf==rg,"ARM GPU invalid transfer RAM mismatch");
+        std::cout<<"A10 GPU verification: ARM mapped RAM, multiply groups, conditions and faults matched across "
+                 <<armRamInput.size()<<" resident lanes.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
     }
-    std::cout<<"PASS: Thumb and isolated ARM data processing prototype; no GBA frames or encounters executed.\n";
+    std::cout<<"PASS: Thumb and ARM mapped work RAM prototype; no GBA frames or encounters executed.\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<"FAILED: "<<e.what()<<"\n";return 1; }

@@ -121,3 +121,25 @@ void arm_main(uint3 id : SV_DispatchThreadID) {
     }
     extendedOutput[id.x]=s;
 }
+
+
+[numthreads(128,1,1)]
+void arm_ram_main(uint3 id : SV_DispatchThreadID) {
+    if(id.x>=lanes)return;
+    ExtendedState s=extendedInitial[id.x];
+    [loop] for(uint i=0;i<budget;++i){
+        if(s.low.fault!=0u)break;
+        uint pc=s.low.reserved;
+        if(pc>=length){s.low.fault=0xfffffffeu;break;}
+        uint op=program[pc];
+        if(arm_executes(s,op)&&arm_mul_opcode(op))arm_multiply(s,op);
+        else if(arm_executes(s,op)&&arm_transfer_opcode(op)){
+            ArmTransfer t=arm_decode_transfer(s,op);
+            if(t.valid==0u){s.low.fault=0xfffffffdu;break;}
+            uint index=id.x*73728u+t.index;
+            uint value=arm_apply_transfer(s,t,scratchRam[index]);
+            if(t.load==0u)scratchRam[index]=value;
+        } else arm_step(s,op,length);
+    }
+    extendedOutput[id.x]=s;
+}

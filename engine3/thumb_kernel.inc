@@ -506,3 +506,109 @@ FN void arm_step(INOUT ExtendedState REF s,uint op,uint words){
     if(setFlags||test)s.low.flags=arithmetic?f:nz(v)|(sh.carry<<1)|(s.low.flags&1u);
     s.low.reserved+=1u;s.low.steps+=1u;
 }
+
+
+// A10 ARM work-RAM accesses and multiply. Kept separate from A9 arithmetic
+// benchmark so adding memory decoding does not alter that workload.
+FN bool arm_executes(ExtendedState s,uint op){
+    uint cond=op>>28;
+    return cond==14u||(cond<14u&&branch_condition(cond,s.low.flags));
+}
+FN bool arm_mul_opcode(uint op){
+    return (op&0x0fc000f0u)==0x00000090u||(op&0x0f8000f0u)==0x00800090u;
+}
+FN void arm_multiply(INOUT ExtendedState REF s,uint op){
+    uint hi=(op>>16)&15u,lo=(op>>12)&15u,rs=(op>>8)&15u,rm=op&15u;
+    bool wide=(op&0x00800000u)!=0u,acc=(op&0x00200000u)!=0u;
+    bool set=(op&0x00100000u)!=0u;
+    // Reject architecturally unpredictable register combinations.
+    if(hi==15u||rs==15u||rm==15u||hi==rm||
+        (wide&&(lo==15u||lo==hi||lo==rm))||
+        (!wide&&((acc&&lo==15u)||(!acc&&lo!=0u)))){
+        s.low.fault=0xfffffffbu;return;
+    }
+    uint a=arm_reg(s,rm),b=arm_reg(s,rs);
+    uint low=a*b,high=0u;
+    if(wide){
+        // Exact 32x32 -> 64 using 16-bit partial products; SM5 has no uint64.
+        uint a0=a&65535u,a1=a>>16,b0=b&65535u,b1=b>>16;
+        uint p0=a0*b0,p1=a1*b0,p2=a0*b1;
+        uint middle=(p0>>16)+(p1&65535u)+(p2&65535u);
+        high=a1*b1+(p1>>16)+(p2>>16)+(middle>>16);
+        if((op&0x00400000u)!=0u){
+            if((a>>31)!=0u)high-=b;
+            if((b>>31)!=0u)high-=a;
+        }
+        if(acc){
+            uint old=low;low+=arm_reg(s,lo);
+            high+=arm_reg(s,hi)+(low<old?1u:0u);
+        }
+        ext_write(s,lo,low);ext_write(s,hi,high);
+        if(set)s.low.flags=((high>>31)<<3)|((high|low)==0u?4u:0u)|(s.low.flags&3u);
+    } else {
+        if(acc)low+=arm_reg(s,lo);
+        ext_write(s,hi,low);
+        // ARM7 short-multiply C is architecturally undefined; preserve incoming C.
+        if(set)s.low.flags=nz(low)|(s.low.flags&3u);
+    }
+    s.low.steps+=1u;s.low.reserved+=1u;
+}
+struct ArmTransfer {
+    uint rd;uint rn;uint load;uint writeback;
+    uint nextBase;uint index;uint shift;uint mask;uint rotate;uint valid;
+};
+FN bool arm_transfer_opcode(uint op){
+    return (op&0x0c000000u)==0x04000000u||
+        ((op&0x0e000090u)==0x00000090u&&(op&0x60u)!=0u);
+}
+FN ArmTransfer arm_decode_transfer(ExtendedState s,uint op){
+    ArmTransfer t;
+    t.rd=(op>>12)&15u;t.rn=(op>>16)&15u;t.load=(op>>20)&1u;
+    t.writeback=0u;t.nextBase=0u;t.index=0u;t.shift=0u;t.mask=0u;t.rotate=0u;t.valid=0u;
+    bool pre=(op&0x01000000u)!=0u,up=(op&0x00800000u)!=0u,wb=(op&0x00200000u)!=0u;
+    t.writeback=(!pre||wb)?1u:0u;
+    if(t.rn==15u||t.rd==15u||(!pre&&wb)||(t.load!=0u&&t.writeback!=0u&&t.rn==t.rd))return t;
+    uint size=4u,offset=0u;
+    if((op&0x0c000000u)==0x04000000u){
+        size=(op&0x00400000u)!=0u?1u:4u;
+        if((op&0x02000000u)!=0u){
+            uint rm=op&15u;
+            if((op&16u)!=0u||rm==15u)return t;
+            ArmShift sh=arm_shift(arm_reg(s,rm),(op>>5)&3u,(op>>7)&31u,(s.low.flags>>1)&1u,false);
+            offset=sh.value;
+        } else offset=op&4095u;
+    } else {
+        uint kind=(op>>5)&3u;
+        if(kind==0u||(t.load==0u&&kind!=1u))return t;
+        size=kind==2u?1u:2u;
+        if(kind!=1u)t.load=2u;
+        if((op&0x00400000u)!=0u)offset=((op>>4)&240u)|(op&15u);
+        else {
+            if((op&0xf00u)!=0u||(op&15u)==15u)return t;
+            offset=arm_reg(s,op&15u);
+        }
+    }
+    uint base=arm_reg(s,t.rn);
+    t.nextBase=up?base+offset:base-offset;
+    uint address=pre?t.nextBase:base;
+    uint region=address>>24;
+    if(region!=2u&&region!=3u)return t;
+    if(t.load==2u&&size==2u&&(address&1u)!=0u)size=1u;
+    if(t.load==1u)t.rotate=(address&(size-1u))*8u;
+    address&=~(size-1u);
+    t.index=block_index(address);t.shift=(address&3u)*8u;
+    t.mask=size==4u?0xffffffffu:size==2u?65535u:255u;
+    t.valid=1u;return t;
+}
+FN uint arm_apply_transfer(INOUT ExtendedState REF s,ArmTransfer t,uint oldWord){
+    uint result=oldWord;
+    if(t.load!=0u){
+        uint value=(oldWord>>t.shift)&t.mask;
+        if(t.load==2u){uint sign=(t.mask>>1)+1u;value=(value^sign)-sign;}
+        else if(t.rotate!=0u)value=(value>>t.rotate)|(value<<(32u-t.rotate));
+        ext_write(s,t.rd,value);
+    } else result=(oldWord&~(t.mask<<t.shift))|((arm_reg(s,t.rd)&t.mask)<<t.shift);
+    if(t.writeback!=0u)ext_write(s,t.rn,t.nextBase);
+    s.low.steps+=1u;s.low.reserved+=1u;
+    return result;
+}
