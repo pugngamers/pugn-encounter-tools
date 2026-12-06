@@ -188,13 +188,13 @@ int main(int argc,char** argv) try {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
         // Exercise every supported encoding in isolated blocks, including flag edges.
-        std::vector<State> small(257);
-        for(auto& s:small){ for(auto& r:s.r)r=rng();s.flags=rng()&15; }
+        std::vector<State> probeStates(257);
+        for(auto& s:probeStates){ for(auto& r:s.r)r=rng();s.flags=rng()&15; }
         std::vector<uint> faults={0x2001,0xe000,0x2000};
-        compare(cpu_run(small,faults,1),gpu.run(small,faults));
+        compare(cpu_run(probeStates,faults,1),gpu.run(probeStates,faults));
         for(size_t offset=0;offset<encodings.size();offset+=512) {
             std::vector<uint> ops(encodings.begin()+offset,encodings.begin()+std::min(encodings.size(),offset+512));
-            compare(cpu_run(small,ops,1),gpu.run(small,ops));
+            compare(cpu_run(probeStates,ops,1),gpu.run(probeStates,ops));
         }
         // Warmup and shader compilation excluded, but buffer allocation, upload,
         // dispatch and readback included in reported end-to-end duration.
