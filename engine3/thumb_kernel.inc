@@ -1312,3 +1312,57 @@ FN bool dma17_beat(INOUT ExtendedState REF d,INOUT ExtendedState REF hw,uint rom
     if(clock.low.fault!=0u)return false;
     d=next;hw=clock;return true;
 }
+
+// B19 bounded dual direct-sound queue model. Each queue is 32 bytes packed
+// in r0..7; r8=head byte, r9=occupancy, r10=DMA source byte address,
+// r11=consumed bytes, r12=underflows, SP=refill count, LR=last sample byte.
+// padding=timer selector (0 or 1), flags bit0=refill enabled.
+// One modeled sample per selected timer overflow. At <=16 bytes after
+// consumption, service four incrementing work-RAM words as one atomic burst.
+// This deliberately abstracts native word staging, audio mixing, DMA bus
+// occupancy, immediate FIFO writes, sound-control MMIO and actual scheduling.
+FN bool fifo19_valid(ExtendedState q){
+    return q.padding<2u&&q.r8<32u&&q.r9<=32u&&q.low.flags<=1u&&q.low.fault==0u;
+}
+FN void fifo19_sample(INOUT ExtendedState REF q){
+    if(q.r9!=0u){
+        uint pos=q.r8;
+        q.lr=(ext_read(q,pos>>2)>>((pos&3u)*8u))&255u;
+        q.r8=(pos+1u)&31u;--q.r9;++q.r11;
+    }else ++q.r12; // preserve last byte on empty in this model
+    ++q.low.steps;
+}
+FN bool fifo19_need(ExtendedState q,bool pulse){
+    return pulse&&q.low.flags==1u&&q.r9<=16u;
+}
+FN void fifo19_push_word(INOUT ExtendedState REF q,uint word){
+    for(uint k=0u;k<4u;++k){
+        uint pos=(q.r8+q.r9)&31u,shift=(pos&3u)*8u,mask=255u<<shift;
+        uint old=ext_read(q,pos>>2);
+        ext_write(q,pos>>2,(old&~mask)|(((word>>(8u*k))&255u)<<shift));
+        ++q.r9;
+    }
+}
+FN void fifo19_refill(INOUT ExtendedState REF q,uint w0,uint w1,uint w2,uint w3){
+    fifo19_push_word(q,w0);fifo19_push_word(q,w1);
+    fifo19_push_word(q,w2);fifo19_push_word(q,w3);
+    q.r10+=16u;++q.sp;
+}
+// Prepare both queues and one clock tick in copies before any RAM access.
+// Caller commits the copies only after successful preflight and refills.
+FN bool fifo19_tick(INOUT ExtendedState REF hw,INOUT ExtendedState REF a,
+    INOUT ExtendedState REF b,INOUT uint REF requestMask){
+    requestMask=0u;
+    if(hw.low.fault!=0u||!fifo19_valid(a)||!fifo19_valid(b))return false;
+    ExtendedState clock=hw,qa=a,qb=b;
+    ext_write(clock,1u,1u);clock_advance(clock);
+    if(clock.low.fault!=0u)return false;
+    bool pa=ext_read(clock,10u+qa.padding)!=ext_read(hw,10u+qa.padding);
+    bool pb=ext_read(clock,10u+qb.padding)!=ext_read(hw,10u+qb.padding);
+    if(pa)fifo19_sample(qa);
+    if(pb)fifo19_sample(qb);
+    uint mask=(fifo19_need(qa,pa)?1u:0u)|(fifo19_need(qb,pb)?2u:0u);
+    if(((mask&1u)!=0u&&!dma_range(qa.r10,0u,4u,4u))||
+        ((mask&2u)!=0u&&!dma_range(qb.r10,0u,4u,4u)))return false;
+    hw=clock;a=qa;b=qb;requestMask=mask;return true;
+}

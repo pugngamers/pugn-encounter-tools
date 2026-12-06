@@ -435,3 +435,38 @@ void dma_main(uint3 id : SV_DispatchThreadID){
     }
     extendedOutput[id.x]=s;
 }
+
+// B19 two private audio queues and shared timer clock per lane. Read-only
+// work RAM at words 0..73727, queue records at 73728 and 73748.
+ExtendedState fifo19_load(uint base){
+    ExtendedState q;
+    [unroll] for(uint r=0u;r<15u;++r)ext_write(q,r,scratchRam[base+r]);
+    q.low.flags=scratchRam[base+15u];q.low.reserved=scratchRam[base+16u];
+    q.low.steps=scratchRam[base+17u];q.low.fault=scratchRam[base+18u];q.padding=scratchRam[base+19u];
+    return q;
+}
+void fifo19_save(uint base,ExtendedState q){
+    [unroll] for(uint r=0u;r<15u;++r)scratchRam[base+r]=ext_read(q,r);
+    scratchRam[base+15u]=q.low.flags;scratchRam[base+16u]=q.low.reserved;
+    scratchRam[base+17u]=q.low.steps;scratchRam[base+18u]=q.low.fault;scratchRam[base+19u]=q.padding;
+}
+void fifo19_read_burst(uint base,inout ExtendedState q){
+    uint address=q.r10;
+    fifo19_refill(q,scratchRam[base+block_index(address)],scratchRam[base+block_index(address+4u)],
+        scratchRam[base+block_index(address+8u)],scratchRam[base+block_index(address+12u)]);
+}
+[numthreads(128,1,1)]
+void fifo_main(uint3 id : SV_DispatchThreadID){
+    if(id.x>=lanes)return;
+    uint base=id.x*73768u;
+    ExtendedState hw=extendedInitial[id.x],a=fifo19_load(base+73728u),b=fifo19_load(base+73748u);
+    [loop] for(uint i=0u;i<budget;++i){
+        if(hw.low.fault!=0u)break;
+        uint mask=0u;
+        if(!fifo19_tick(hw,a,b,mask)){hw.low.fault=0xfffffffdu;break;}
+        if((mask&1u)!=0u)fifo19_read_burst(base,a);
+        if((mask&2u)!=0u)fifo19_read_burst(base,b);
+    }
+    fifo19_save(base+73728u,a);fifo19_save(base+73748u,b);
+    extendedOutput[id.x]=hw;
+}

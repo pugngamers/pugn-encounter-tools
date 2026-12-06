@@ -439,7 +439,7 @@ static void check(HRESULT hr,const char* message) {
 class DirectCompute {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader,mixedShader,clockShader,timedShader,irqShader,dmaShader;
+    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader,mixedShader,clockShader,timedShader,irqShader,dmaShader,fifoShader;
 public:
     explicit DirectCompute(const std::filesystem::path& source,bool warp,int adapterIndex) {
         ComPtr<IDXGIAdapter1> adapter;
@@ -532,10 +532,17 @@ public:
         if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
         check(hr,"Compile immediate DMA shader");
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&dmaShader),"Create immediate DMA shader");
+        code.Reset();errors.Reset();
+        hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
+            "fifo_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+        if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
+        check(hr,"Compile direct sound FIFO shader");
+        check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&fifoShader),"Create direct sound FIFO shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false,bool irqMode=false,bool timedIrq=false,bool dmaMode=false,bool timedDma=false,bool romDma=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false,bool irqMode=false,bool timedIrq=false,bool dmaMode=false,bool timedDma=false,bool romDma=false,bool fifoMode=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!fifoMode||(ext&&fullRam&&ram&&budget&&!tiled&&!armMode&&!mixedMode&&!biosEnabled&&!clockMode&&!graphicsEnabled&&!timedMode&&!irqMode&&!dmaMode&&!romDma),"invalid FIFO dimensions");
         require(!romDma||timedDma,"invalid ROM DMA dimensions");
         require(!timedDma||(timedControl&&!timedIrq&&!dmaMode),"invalid timed DMA dimensions");
         require(!dmaMode||(ext&&fullRam&&ram&&budget&&!tiled&&!armMode&&!mixedMode&&!biosEnabled&&!clockMode&&!graphicsEnabled&&!timedMode&&!irqMode),"invalid DMA dimensions");
@@ -588,7 +595,7 @@ public:
         ComPtr<ID3D11Buffer> ramBuffer;
         ComPtr<ID3D11UnorderedAccessView> ramView;
         if(ram) {
-            require(ram->size()==in.size()*(timedMemory?(timedDma?98844u:workramWords+(timedIrq?26u:20u)):fullRam?workramWords+(graphicsEnabled?512u:0u):ramWords)&&budget>0,"invalid GPU RAM dimensions");
+            require(ram->size()==in.size()*(fifoMode?73768u:timedMemory?(timedDma?98844u:workramWords+(timedIrq?26u:20u)):fullRam?workramWords+(graphicsEnabled?512u:0u):ramWords)&&budget>0,"invalid GPU RAM dimensions");
             ramBuffer=buffer((UINT)(gpuRam->size()*sizeof(uint)),sizeof(uint),D3D11_BIND_UNORDERED_ACCESS,gpuRam->data());
             ud.Buffer.NumElements=(UINT)gpuRam->size();
             check(device->CreateUnorderedAccessView(ramBuffer.Get(),&ud,&ramView),"Create RAM UAV");
@@ -600,7 +607,7 @@ public:
         ID3D11ShaderResourceView* views[]={ext?nullptr:inView.Get(),codeView.Get(),ext?inView.Get():nullptr};
         ID3D11UnorderedAccessView* outputs[]={ext?nullptr:outView.Get(),ramView.Get(),ext?outView.Get():nullptr};
         ID3D11Buffer* cb[]={constants.Get()};
-        context->CSSetShader(dmaMode?dmaShader.Get():irqMode?irqShader.Get():timedMode?timedShader.Get():clockMode?clockShader.Get():mixedMode?mixedShader.Get():armMode?(ram?armRamShader.Get():armShader.Get()):ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
+        context->CSSetShader(fifoMode?fifoShader.Get():dmaMode?dmaShader.Get():irqMode?irqShader.Get():timedMode?timedShader.Get():clockMode?clockShader.Get():mixedMode?mixedShader.Get():armMode?(ram?armRamShader.Get():armShader.Get()):ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
         context->CSSetConstantBuffers(0,1,cb);
         ID3D11ShaderResourceView* emptyViews[3]={};ID3D11UnorderedAccessView* emptyOut[3]={};
         // Immediate context orders the dispatches. Unbind both views between
@@ -1624,6 +1631,82 @@ int main(int argc,char** argv) try {
     }
     require(b18Mem==b18Known,"B18 immutable ROM known destination contents");
     std::cout<<"B18 CPU verification: 1200-unit halfword/word cartridge DMA into mirrored IWRAM, fixed wait costs, CPU resume, bounds/GPIO atomic rejection matched known sequence.\n";
+    // B19: two queues, timer0 every 2 cycles and timer1 every 3 cycles,
+    // 64 ticks, independent byte-by-byte queue reference, four valid lanes
+    // and one invalid refill that must reject both queue updates and clock.
+    constexpr size_t b19Stride=73768u,b19A=73728u,b19B=73748u;
+    std::vector<ExtendedState> b19Input(5);
+    std::vector<uint> b19Ram(b19Input.size()*b19Stride,0u);
+    std::vector<ExtendedState> b19InitA(5),b19InitB(5);
+    for(size_t i=0;i<b19Input.size();++i){
+        auto& hw=b19Input[i];
+        ext_write(hw,0,280880u);ext_write(hw,2,0xfffefffeu);ext_write(hw,3,0xfffdfffdu);
+        ext_write(hw,6,0x80u);ext_write(hw,7,0x80u);
+        auto* mem=b19Ram.data()+i*b19Stride;
+        for(uint w=0;w<73728u;++w)mem[w]=0x9e3779b9u*(w+1u)+0x1020304u*(uint)i;
+        auto& a=b19InitA[i];auto& b=b19InitB[i];
+        a.r8=(uint)(i*7u)&31u;a.r9=16u;a.r10=0x03008000u;
+        a.low.flags=1u;a.padding=0u;
+        b.r8=29u;b.r9=i==0?0u:32u;b.r10=0x02040000u;
+        b.low.flags=i==1?0u:1u;b.padding=i==2?0u:1u;
+        for(uint w=0;w<8u;++w){
+            a.low.r[w]=0x04030201u+0x04040404u*w;
+            b.low.r[w]=0x84838281u+0x04040404u*w;
+        }
+        if(i==4){a.r10=0x04000000u;ext_write(hw,2,0xfffeffffu);}
+        b10Pack(a,mem+b19A);b10Pack(b,mem+b19B);
+    }
+    auto b19Expected=b19Input;auto b19ExpectedMem=b19Ram;
+    for(size_t i=0;i<b19Input.size();++i){
+        auto& hw=b19Expected[i];
+        if(i==4){hw.low.fault=0xfffffffdu;continue;}
+        auto* mem=b19ExpectedMem.data()+i*b19Stride;
+        // Reference uses byte-addressed circular storage, independent of
+        // the shared FIFO functions. Timer periods are known constants.
+        auto reference=[&](ExtendedState q){
+            uint bytes[32]{};
+            for(uint k=0;k<32u;++k)bytes[k]=(q.low.r[k/4u]>>(8u*(k%4u)))&255u;
+            uint period=q.padding==0u?2u:3u;
+            for(uint t=period;t<=64u;t+=period){
+                if(q.r9){q.lr=bytes[q.r8];q.r8=(q.r8+1u)%32u;--q.r9;++q.r11;}
+                else ++q.r12;
+                ++q.low.steps;
+                if(q.low.flags&&q.r9<=16u){
+                    for(uint k=0;k<16u;++k){
+                        uint addr=q.r10+k,off=(addr>>24)==2u?(addr&0x3ffffu):0x40000u+(addr&0x7fffu);
+                        bytes[(q.r8+q.r9)%32u]=(mem[off/4u]>>(8u*(off%4u)))&255u;++q.r9;
+                    }
+                    q.r10+=16u;++q.sp;
+                }
+            }
+            for(uint w=0;w<8u;++w)
+                q.low.r[w]=bytes[w*4u]|(bytes[w*4u+1u]<<8)|(bytes[w*4u+2u]<<16)|(bytes[w*4u+3u]<<24);
+            return q;
+        };
+        b10Pack(reference(b19InitA[i]),mem+b19A);b10Pack(reference(b19InitB[i]),mem+b19B);
+        ext_write(hw,0,48u);ext_write(hw,1,1u);ext_write(hw,3,0xfffdfffeu);
+        ext_write(hw,10,32u);ext_write(hw,11,21u);ext_write(hw,14,1u);
+        hw.low.reserved=64u;hw.low.steps=64u;
+    }
+    auto b19Cpu=b19Input;auto b19CpuMem=b19Ram;
+    for(size_t i=0;i<b19Input.size();++i){
+        auto& hw=b19Cpu[i];auto a=b19InitA[i],b=b19InitB[i];
+        auto* mem=b19CpuMem.data()+i*b19Stride;
+        auto refill=[&](ExtendedState& q){
+            uint addr=q.r10;
+            fifo19_refill(q,mem[block_index(addr)],mem[block_index(addr+4u)],
+                mem[block_index(addr+8u)],mem[block_index(addr+12u)]);
+        };
+        for(uint t=0;t<64u;++t){
+            uint mask=0u;
+            if(!fifo19_tick(hw,a,b,mask)){hw.low.fault=0xfffffffdu;break;}
+            if(mask&1u)refill(a);if(mask&2u)refill(b);
+        }
+        b10Pack(a,mem+b19A);b10Pack(b,mem+b19B);
+    }
+    compare(b19Expected,b19Cpu);
+    require(b19ExpectedMem==b19CpuMem,"B19 independent byte queue reference mismatch");
+    std::cout<<"B19 CPU verification: dual timer-selected audio FIFO queues, 32-byte ring wrapping, four-word work-RAM refills, disabled refill/underflow, and atomic bad-source rejection matched independent byte reference.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -1998,6 +2081,10 @@ int main(int argc,char** argv) try {
         compare(b18Expected,gpu.run(b18Input,b18Program,301,&b18Actual,4,false,false,false,false,false,false,false,true,true,true,true,false,false,false,true,true));
         require(b18Actual==b18Mem,"B18 GPU ROM DMA RAM/clock mismatch");
         std::cout<<"B18 GPU verification: immutable cartridge DMA, 1200-unit halfword/word copies, private RAM, fixed clock costs, CPU resume and atomic invalid-range rejection matched across four dispatches.\n";
+        auto b19Actual=b19Ram;
+        compare(b19Expected,gpu.run(b19Input,{0u},16,&b19Actual,4,false,true,false,false,false,false,false,false,false,false,false,false,false,false,false,false,true));
+        require(b19Actual==b19ExpectedMem,"B19 GPU dual FIFO queue/RAM mismatch");
+        std::cout<<"B19 GPU verification: dual private audio queues, timer-selected consumption, four-word refills, clock and atomic rejection matched byte reference across four resident dispatches.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
