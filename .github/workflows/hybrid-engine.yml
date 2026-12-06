@@ -1,4 +1,4 @@
-name: PugN 3.0 B1 native frame baseline
+name: PugN 3.0 B2 sustained frame baseline
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -32,7 +32,7 @@ jobs:
           Copy-Item engine3/frame_bench.cpp dist-engine3
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B1-Windows-frame-baseline
+          name: PugN-3.0-B2-Windows-frame-baseline
           path: dist-engine3/*
           retention-days: 14
   reference:

@@ -48,7 +48,7 @@ struct Instance {
     mCore* core=nullptr;
     bool configured=false;
     std::vector<color_t> pixels;
-    Instance(const std::vector<uint8_t>& rom,int mode){
+    Instance(const std::vector<uint8_t>& rom,int mode,const std::vector<uint8_t>& state={}){
         core=mCoreCreate(mPLATFORM_GBA);
         require(core!=nullptr,"mGBA core creation failed");
         if(!core->init(core)){std::free(core);core=nullptr;throw std::runtime_error("mGBA init failed");}
@@ -78,6 +78,16 @@ struct Instance {
                 core->setVideoBuffer(core,pixels.data(),w);
             }
             core->reset(core);
+            if(!state.empty()){
+                // Strict raw-state format, exact version, BIOS and cartridge CRC.
+                // Upstream allows different ROM revisions with a warning; we don't.
+                require(state.size()==core->stateSize(core),"state is not an exact-size native mGBA raw state");
+                std::vector<uint8_t> current(core->stateSize(core));
+                require(core->saveState(core,current.data()),"reference state serialization failed");
+                require(current.size()>=12&&std::equal(current.begin(),current.begin()+12,state.begin()),
+                    "state version, BIOS or ROM CRC mismatch");
+                require(core->loadState(core,state.data()),"native state restore failed");
+            }
             core->setKeys(core,0);
         } catch(...){close();throw;}
     }
@@ -98,9 +108,9 @@ struct Instance {
     }
 };
 struct Sample { double wall=0,minFps=0,maxFps=0; };
-static Sample run(const std::vector<uint8_t>& rom,unsigned workers,unsigned frames,unsigned warmup,int mode,bool self){
+static Sample run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,unsigned workers,unsigned frames,unsigned warmup,int mode,bool self){
     std::vector<std::unique_ptr<Instance>> instances;
-    for(unsigned i=0;i<workers;++i)instances.emplace_back(std::make_unique<Instance>(rom,mode));
+    for(unsigned i=0;i<workers;++i)instances.emplace_back(std::make_unique<Instance>(rom,mode,state));
     std::mutex m;std::condition_variable cv;
     unsigned ready=0;bool start=false,cancel=false;
     std::vector<std::thread> threads;
@@ -150,25 +160,29 @@ static unsigned number(const std::string& s,unsigned lo,unsigned hi){
     return (unsigned)n;
 }
 int main(int argc,char** argv) try{
-    bool self=false;std::filesystem::path path;
-    unsigned frames=600,warmup=120,trials=3,maxWorkers=8;
+    bool self=false;std::filesystem::path path,statePath;
+    unsigned frames=12000,warmup=600,trials=3,maxWorkers=24;
+    std::string video="all";
     for(int i=1;i<argc;++i){
         std::string a=argv[i];
         if(a=="--self-test"){self=true;continue;}
         if(a=="--help"){
-            std::cout<<"Usage: pugn_frame_bench --rom PATH [--frames 120..12000] [--max-workers 1..16] [--trials 1..5]\n";
+            std::cout<<"Usage: pugn_frame_bench --rom PATH [--state RAW_STATE] [--frames 120..60000] [--max-workers 1..32] [--trials 1..5] [--video all|full|skip|headless]\n";
             return 0;
         }
         require(i+1<argc,"missing argument value");
         std::string val=argv[++i];
         if(a=="--rom")path=std::filesystem::path(val);
-        else if(a=="--frames")frames=number(val,120,12000);
-        else if(a=="--max-workers")maxWorkers=number(val,1,16);
+        else if(a=="--state")statePath=std::filesystem::path(val);
+        else if(a=="--video"){require(val=="all"||val=="full"||val=="skip"||val=="headless","invalid video mode");video=val;}
+        else if(a=="--frames")frames=number(val,120,60000);
+        else if(a=="--max-workers")maxWorkers=number(val,1,32);
         else if(a=="--trials")trials=number(val,1,5);
         else throw std::runtime_error("unknown argument: "+a);
     }
     require(self!=(!path.empty()),"specify either --rom PATH or --self-test");
-    if(self){frames=8;warmup=2;trials=1;maxWorkers=2;}
+    require(!self||statePath.empty(),"self test uses its own state");
+    if(self){frames=8;warmup=2;trials=1;maxWorkers=2;video="all";}
     std::vector<uint8_t> rom;
     if(self)rom=fixture();
     else {
@@ -180,24 +194,53 @@ int main(int argc,char** argv) try{
         require(bool(file.read(reinterpret_cast<char*>(rom.data()),rom.size())),"ROM read failed");
     }
     mLogger logger{};logger.log=quiet;mLogSetDefaultLogger(&logger);
+    std::vector<uint8_t> state;
+    if(!statePath.empty()){
+        auto size=std::filesystem::file_size(statePath);
+        require(size==0x61000u,"select an uncompressed native mGBA raw GBA state (397312 bytes), not a battery save or PNG state");
+        std::ifstream f(statePath,std::ios::binary);
+        require(bool(f),"cannot open state read-only");
+        state.resize((size_t)size);
+        require(bool(f.read(reinterpret_cast<char*>(state.data()),state.size())),"state read failed");
+        // Fail once before creating many workers.
+        Instance validated(rom,-1,state);
+    }
+    if(self){
+        Instance original(rom,-1);
+        for(int i=0;i<4;++i)original.frame();
+        uint32_t marker=original.core->rawRead32(original.core,0x02000000,0);
+        require(marker!=0,"fixture state marker missing");
+        state.resize(original.core->stateSize(original.core));
+        require(original.core->saveState(original.core,state.data()),"fixture state save failed");
+        Instance restored(rom,-1,state);
+        require(restored.core->rawRead32(restored.core,0x02000000,0)==marker,"fixture state RAM restore mismatch");
+        auto bad=state;bad[8]^=1;
+        bool rejected=false;
+        try{Instance wrong(rom,-1,bad);}catch(const std::exception&){rejected=true;}
+        require(rejected,"mismatched ROM CRC was not rejected");
+        std::cout<<"PASS: raw state roundtrip and ROM CRC rejection\n";
+    }
     unsigned logical=std::max(1u,std::thread::hardware_concurrency());
     if(!self)maxWorkers=std::min(maxWorkers,logical);
     std::vector<unsigned> counts;
-    for(unsigned i=1;i<=maxWorkers;i*=2)counts.push_back(i);
+    for(unsigned i:{1u,2u,4u,8u,12u,16u,20u,24u,28u,32u})
+        if(i<=maxWorkers)counts.push_back(i);
     if(counts.back()!=maxWorkers)counts.push_back(maxWorkers);
-    std::cout<<"PugN 3.0 B1 native mGBA 0.10.5 frame baseline\n"
+    std::cout<<"PugN 3.0 B2 sustained native mGBA 0.10.5 frame baseline\n"
              <<"CPU logical threads: "<<logical<<"; ROM size: "<<rom.size()<<" bytes\n"
-             <<"Scope: real emulated frames from fresh boot, no input, no saves, no GPU emulation or hunt speed.\n"
+             <<"Scope: real emulated frames from "<<(state.empty()?"fresh boot":"private raw-state snapshot")
+             <<", no input, no save writes, no GPU emulation or hunt speed.\n"
              <<"Private in-memory ROM per core; skip BIOS, mute/audio drain, idle optimization detect.\n"
              <<"Frames per worker: "<<frames<<"; warmup: "<<warmup<<"; trials: "<<trials<<"\n"
              <<"Timing excludes ROM load, reset and warmup; includes synchronized dispatch/join.\n";
     for(int mode:{0,7,-1}){
+        if(video!="all"&&((mode==0&&video!="full")||(mode==7&&video!="skip")||(mode==-1&&video!="headless")))continue;
         const char* label=mode==0?"software-rendered":mode==7?"frameskip-7":"headless";
         double base=0;
         for(unsigned n:counts){
             std::vector<Sample> samples;
             std::cout<<"Testing "<<label<<", "<<n<<" worker(s)..."<<std::endl;
-            for(unsigned t=0;t<trials;++t)samples.push_back(run(rom,n,frames,warmup,mode,self));
+            for(unsigned t=0;t<trials;++t)samples.push_back(run(rom,state,n,frames,warmup,mode,self));
             std::sort(samples.begin(),samples.end(),[](const Sample& a,const Sample& b){return a.wall<b.wall;});
             auto s=samples[samples.size()/2];
             double aggregate=double(n)*frames/s.wall;
@@ -206,7 +249,9 @@ int main(int argc,char** argv) try{
                 <<"RESULT "<<label<<" workers="<<n<<" total_fps="<<aggregate
                 <<" fps_per_worker="<<aggregate/n<<" scaling="<<aggregate/base
                 <<"x min_worker_fps="<<s.minFps<<" max_worker_fps="<<s.maxFps
-                <<" wall_s="<<s.wall<<" verified_frames="<<n*frames<<std::endl;
+                <<" wall_s="<<s.wall<<" verified_frames="<<n*frames
+                <<" trial_min_fps="<<double(n)*frames/samples.back().wall
+                <<" trial_max_fps="<<double(n)*frames/samples.front().wall<<std::endl;
         }
     }
     std::cout<<"PASS: all native frame counts matched"<<(self?"; original RAM-writing ROM executed":"")<<". No encounters measured.\n";
