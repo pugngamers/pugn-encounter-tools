@@ -295,10 +295,15 @@ void timed_main(uint3 id : SV_DispatchThreadID){
     if(id.x>=lanes)return;
     ExtendedState s=extendedInitial[id.x],hw=s;
     bool ramEnabled=branchMode>=6u;
+    bool dmaEnabled=branchMode==10u;
     bool irqEnabled=branchMode==9u;
     bool ioEnabled=branchMode>=7u;
     bool controlEnabled=branchMode>=8u;
-    uint base=id.x*(irqEnabled?73754u:ramEnabled?73748u:64u),words=length-4u-(irqEnabled?8192u:0u);
+    uint base=id.x*(dmaEnabled?98844u:irqEnabled?73754u:ramEnabled?73748u:64u),words=length-4u-(irqEnabled?8192u:0u);
+    ExtendedState d=s;d.padding=3u;d.low.steps=0u;
+    if(dmaEnabled){
+        [unroll] for(uint r=0u;r<8u;++r)d.low.r[r]=scratchRam[base+98836u+r];
+    }
     IrqBank bank;
     bank.cpsr=0u;bank.userSP=0u;bank.userLR=0u;bank.irqSP=0u;bank.irqLR=0u;bank.spsr=0u;
     if(irqEnabled){
@@ -311,6 +316,22 @@ void timed_main(uint3 id : SV_DispatchThreadID){
     hw.low.steps=scratchRam[base+17u];hw.low.fault=scratchRam[base+18u];hw.padding=scratchRam[base+19u];
     [loop] for(uint i=0u;i<budget;++i){
         if(s.low.fault!=0u)break;
+        if(dmaEnabled){
+            if((d.low.r[3]&0x8000u)!=0u){
+                uint a=d.low.r[0],dst=d.low.r[1],bytes=(d.low.r[3]&1024u)!=0u?4u:2u;
+                uint count=d.low.r[2],control=d.low.r[3],sm=(control>>7)&3u,dm=(control>>5)&3u;
+                if(count==0u||count>4096u||(control&~0xc5e0u)!=0u||sm>=3u||dm>=3u||
+                    !dma_range(a,sm,bytes,count)||!dma17_destination(dst,dm,bytes,count)){
+                    s.low.fault=0xfffffffdu;break;
+                }
+                uint ix=base+20u+dma17_index(dst);
+                uint value=dma_read_unit(scratchRam[base+20u+block_index(a)],a,bytes);
+                uint result=dma_write_unit(scratchRam[ix],value,dst,bytes);
+                if(!dma17_beat(d,hw)){s.low.fault=0xfffffffdu;break;}
+                scratchRam[ix]=result;continue;
+            }
+            if(d.low.r[4]!=0u){s.low.fault=0xfffffff6u;break;}
+        }
         if(irqEnabled){
             if(!irq_state_valid(s,bank)){s.low.fault=0xfffffff6u;break;}
             if(timer_irq_pending(hw)&&(bank.cpsr&128u)==0u){
@@ -336,7 +357,9 @@ void timed_main(uint3 id : SV_DispatchThreadID){
         }
         uint op=program[4u+pc]&65535u;
         if(s.padding==1u)op|=(program[5u+pc]&65535u)<<16;
-        if(controlEnabled&&timer_control_address(s,op)!=0xffffffffu){
+        if(dmaEnabled&&dma17_mmio(s,op)!=0xffffffffu){
+            if(!dma17_program(s,hw,d,op,program[1]))break;
+        }else if(controlEnabled&&timer_control_address(s,op)!=0xffffffffu){
             if(!timed_timer_control_step(s,hw,op,program[1]))break;
         }else if(ioEnabled&&timed_io_address(s,op)!=0xffffffffu){
             if(!timed_io_step(s,hw,op,program[1]))break;
@@ -348,6 +371,9 @@ void timed_main(uint3 id : SV_DispatchThreadID){
             if(a.load==0u)scratchRam[ix]=newWord;
         }else if(!timed_register_step(s,hw,op,words,program[0],program[1],program[2],program[3]))break;
         if(irqEnabled)irq_sync_status(s,bank);
+    }
+    if(dmaEnabled){
+        [unroll] for(uint r=0u;r<8u;++r)scratchRam[base+98836u+r]=d.low.r[r];
     }
     if(irqEnabled){
         uint bi=base+73748u;

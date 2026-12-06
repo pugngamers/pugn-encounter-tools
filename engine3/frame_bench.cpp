@@ -416,7 +416,8 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
     std::map<uint,std::array<uint64_t,6>>& mmio,
     std::map<std::string,std::array<uint64_t,4>>& blockRegions,
     std::map<std::string,std::array<uint64_t,4>>& cycleGroups,
-    std::map<uint,std::array<uint64_t,8>>& dmaControls){
+    std::map<uint,std::array<uint64_t,8>>& dmaControls,
+    std::map<std::string,std::array<uint64_t,4>>& dmaRoutes){
     Instance inst(rom,-1,state);
     for(unsigned f=0;f<at;++f)inst.frame();
     auto* core=inst.core;auto* cpu=static_cast<ARMCore*>(core->cpu);
@@ -475,6 +476,16 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
                         ++dc[1];++dc[2u+((control>>12)&3u)];
                         if(control&1024u)++dc[6];
                         if(control&0x4000u)++dc[7];
+                        auto* gba=static_cast<GBA*>(core->board);
+                        uint channel=(controlOff-0xbau)/12u;
+                        const auto& cfg=gba->memory.dma[channel];
+                        uint units=width==4u?(value&65535u):(uint)cfg.count;
+                        if(!units)units=channel==3u?65536u:16384u;
+                        std::string route=std::to_string(channel)+":"+region_name(cfg.source)+"->"+region_name(cfg.dest)+
+                            (((control>>12)&3u)==0u?":immediate":":delayed");
+                        auto& stat=dmaRoutes[route];++stat[0];stat[1]+=units;
+                        stat[2]=std::max(stat[2],(uint64_t)units);
+                        if(control&1024u)++stat[3];
                     }
                 }
             }
@@ -595,13 +606,14 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     std::map<uint,std::array<uint64_t,6>> mmio;
     std::map<std::string,std::array<uint64_t,4>> blockRegions,cycleGroups;
     std::map<uint,std::array<uint64_t,8>> dmaControls;
+    std::map<std::string,std::array<uint64_t,4>> dmaRoutes;
     TraceCounts total;
     const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
     unsigned steps=self?4096:250000;
-    std::cout<<"B16 real ROM instruction trace: DMA control diagnostics\n"
+    std::cout<<"B17 real ROM instruction trace: DMA source/destination diagnostics\n"
              <<"No GPU dispatch, full cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
     for(unsigned at:windows){
-        auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio,blockRegions,cycleGroups,dmaControls);
+        auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio,blockRegions,cycleGroups,dmaControls,dmaRoutes);
         total.cycleSamples+=r.cycleSamples;total.cycleMatches+=r.cycleMatches;
         total.memoryCycleSamples+=r.memoryCycleSamples;total.memoryCycleMatches+=r.memoryCycleMatches;
         total.prefetchSamples+=r.prefetchSamples;total.prefetchMatches+=r.prefetchMatches;
@@ -631,6 +643,8 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
         <<" writes="<<row.second[0]<<" enable_writes="<<row.second[1]
         <<" immediate="<<row.second[2]<<" vblank="<<row.second[3]<<" hblank="<<row.second[4]
         <<" special="<<row.second[5]<<" word="<<row.second[6]<<" irq="<<row.second[7]<<"\n";
+    for(const auto& row:dmaRoutes)std::cout<<"DMA_ROUTE "<<row.first<<" requests="<<row.second[0]
+        <<" requested_units="<<row.second[1]<<" max_units="<<row.second[2]<<" word_requests="<<row.second[3]<<"\n";
     for(const auto& row:blockRegions)std::cout<<"BLOCK_REGION "<<row.first<<" instructions="<<row.second[0]
         <<" requested_words="<<row.second[1]<<" fallback="<<row.second[2]<<" unaligned_base="<<row.second[3]<<"\n";
     for(unsigned k=0;k<2;++k)std::cout<<"TIMING_SHADOW "<<(k==0?"VCOUNT":"TM3CNT_L")

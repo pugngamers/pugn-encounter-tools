@@ -1227,3 +1227,67 @@ FN void dma_finish_unit(INOUT ExtendedState REF s){
         if((control&0x4000u)!=0u)s.low.r[4]|=1u<<(8u+s.padding);
     }
 }
+
+// B17: one-shot immediate DMA3 triggered by a bounded Thumb MMIO store.
+// RAM sources, RAM/palette/OAM/VRAM destinations. No renderer contention,
+// cartridge source, repeat/FIFO or autonomous DMA IRQ delivery.
+FN uint dma17_index(uint address){
+    if((address>>24)==6u){
+        uint offset=address&0x1ffffu;
+        if(offset>=0x18000u)offset-=0x8000u;
+        return 74240u+(offset>>2);
+    }
+    return mixed_data_index(address);
+}
+FN bool dma17_destination(uint address,uint mode,uint bytes,uint count){
+    uint region=address>>24;
+    if(region!=2u&&region!=3u&&region!=5u&&region!=6u&&region!=7u)return false;
+    if((address&(bytes-1u))!=0u)return false;
+    uint span=(count-1u)*bytes,last=mode==0u?address+span:mode==1u?address-span:address;
+    return (last>>24)==region;
+}
+FN uint dma17_mmio(ExtendedState s,uint op){
+    if(s.padding!=0u||((op&0xf800u)!=0x6000u&&(op&0xfe00u)!=0x5000u))return 0xffffffffu;
+    uint address=0xffffffffu;
+    decode_extended_bus(s,op,0u,address);
+    return address==0x040000d4u||address==0x040000d8u||address==0x040000dcu?address:0xffffffffu;
+}
+FN bool dma17_program(INOUT ExtendedState REF s,INOUT ExtendedState REF hw,
+    INOUT ExtendedState REF d,uint op,uint fetchNonseq){
+    uint address=dma17_mmio(s,op);
+    if(s.low.fault!=0u)return false;
+    if(address==0xffffffffu||fetchNonseq>32u||(d.low.r[3]&0x8000u)!=0u){
+        s.low.fault=0xfffffffdu;return false;
+    }
+    ExtendedState next=d,clock=hw;
+    uint value=ext_read(s,op&7u);
+    if(address==0x040000d4u)next.low.r[0]=value;
+    else if(address==0x040000d8u)next.low.r[1]=value;
+    else{
+        uint count=value&65535u,control=value>>16;
+        uint bytes=(control&1024u)!=0u?4u:2u,sm=(control>>7)&3u,dm=(control>>5)&3u;
+        if((control&0x8000u)==0u||(control&~0xc5e0u)!=0u||
+            count==0u||count>4096u||sm>=3u||dm>=3u||
+            !dma_range(next.low.r[0],sm,bytes,count)||
+            !dma17_destination(next.low.r[1],dm,bytes,count)){
+            s.low.fault=0xfffffffdu;return false;
+        }
+        next.low.r[2]=count;next.low.r[3]=control;
+        next.low.r[5]=0u;next.low.r[6]=0u;
+    }
+    ext_write(clock,1u,single_transfer_cycles(fetchNonseq,0u,0u));
+    clock_advance(clock);
+    if(clock.low.fault!=0u){s.low.fault=clock.low.fault;return false;}
+    d=next;hw=clock;s.low.reserved+=1u;s.low.steps+=1u;return true;
+}
+FN bool dma17_beat(INOUT ExtendedState REF d,INOUT ExtendedState REF hw){
+    ExtendedState next=d,clock=hw;
+    uint control=d.low.r[3],bytes=(control&1024u)!=0u?4u:2u;
+    uint region=d.low.r[1]>>24;
+    uint extra=(bytes==4u&&(region==5u||region==6u))?1u:0u;
+    uint cost=2u+dma_ram_wait(d.low.r[0],bytes)+dma_ram_wait(d.low.r[1],bytes)+extra;
+    dma_finish_unit(next);next.low.r[6]+=extra;
+    ext_write(clock,1u,cost);clock_advance(clock);
+    if(clock.low.fault!=0u)return false;
+    d=next;hw=clock;return true;
+}
