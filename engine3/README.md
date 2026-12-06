@@ -1,0 +1,30 @@
+# PugN 3.0 — milestone A: verified compute research
+
+This is a standalone experiment, NOT an installer, emulator replacement, RNG predictor, or shiny hunter. RC10 remains unchanged on feature/2.6.0-unbound. No live profile or save is ever opened by this executable. No Pokémon ROM, BIOS, metadata or save is included.
+
+## Windows test (NVIDIA, AMD, Intel)
+Extract the CI artifact into its own folder, open PowerShell in that folder:
+    .\pugn_compute_bench.exe
+The tool enumerates hardware adapters and chooses the one with the most dedicated VRAM; override with --adapter N (printed DXGI index). It uses Direct3D 11 compute shader model 5.0, no CUDA Toolkit required. CPU-only test: --cpu-only. Software correctness test: --warp (not GPU). To compare smaller batches: --lanes 4096 --steps 512. Larger: --lanes 262144 --steps 512. Save output with 2>&1 | Tee-Object -FilePath result.txt. Report the selected adapter, CPU and GPU measurements, and final PASS.
+
+What it does: real encoded ARMv4T Thumb register/ALU operations (MOV/CMP/ADD/SUB immediate, register and 3-bit immediate add/sub, immediate shifts, selected logical instructions). Each lane has independent registers/NZCV and fault state. Program is shared and straight-line. Unsupported instructions stop the lane, not silently NOP. CPU and GPU use the same integer semantic source, verify every result, including unsupported-op faults and non-multiple-of-128 batches. A separate Linux test compares all supported encodings and 32 starting states each against the pinned mGBA instruction table. No PC, ARM mode, RAM, bus, timing, DMA, interrupts, timers, PPU, audio, BIOS, flash, save state, or game execution. Synthetic throughput is not emulator FPS or encounter throughput. The common-program workload is especially favorable to SIMT and not representative of diverging games. Windows WARP validates shader execution but not hardware performance.
+
+## Current installed-core baseline
+Optional: use the Python environment that launches your installed PokéBot, run baseline_mgba.py with your local ROM and --app-dir pointing to the installed app directory. Example:
+    python baseline_mgba.py "C:\Games\FireRed.gba" --app-dir "C:\Path\To\PokeBot" --workers 1 2 4 8
+The script uses temporary ROM copies, never loads a profile or saved game, reports boot-frame throughput (not actual encounters), and writes a new local JSON report. Use a new --output name if repeating. It does not upload anything. Do not compare its frame counts to synthetic instructions/s.
+
+## Source build
+    cmake -S engine3 -B build-engine3
+    cmake --build build-engine3 --config Release
+    ctest --test-dir build-engine3 -C Release --output-on-failure
+On Linux, add -DCMAKE_BUILD_TYPE=Release. Optional mGBA differential test: clone https://github.com/mgba-emu/mgba and check out exactly 26b7884bc25a5933960f3cdcd98bac1ae14d42e2 (0.10.5). Configure -DMGBA_SOURCE=/path/to/checkout; build and run tests. Upstream MPL-2.0 applies to mGBA; no upstream code vendored or changed in this commit. Current installed Python binding may differ from this reference; pin and validate its exact version before state compatibility work.
+
+## Roadmap and acceptance gates
+A: native CPU/compute prototype and differential semantics; collect real adapter results.
+B: native mGBA batching in C/C++ with per-frame hooks, independent saves, immutable shared ROM research, baseline against RC10 real eligible encounters/minute; no runtime switch until parity.
+C: ARM mode, Thumb remainder, banked registers, per-lane PC/branching, memory and cycle accounting; differential tests against mGBA, then DMA/interrupts/timers/flash and reproducible whole-core traces on legal synthetic programs. Add CUDA backend if measurements justify it. DirectCompute first for cross-vendor Windows access.
+D: disposable ROM sessions, deterministic input and same state digests on repeated runs; compare encounter identities/RNG/IVs, no game memory manipulation or fabricated encounters. GPU hits must be independently verified by replay on the CPU from an authenticated checkpoint before user-facing recovery.
+E: safe profile handoff, hybrid tuning, real eligible unique encounters per minute, memory/power/thermal bounds, fail-closed on divergence, opt-in experimental engine. Release only after actual hardware and game-by-game acceptance. Preserve CPU fallback; no assumption a GPU is faster for a serial emulator.
+
+Current gate: no full GBA emulation or hunt integration yet. Do not install over RC10. A full mGBA fork is not created yet; pinned unmodified source is used for reference first.

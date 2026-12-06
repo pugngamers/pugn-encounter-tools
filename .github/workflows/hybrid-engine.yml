@@ -1,0 +1,43 @@
+name: PugN 3.0 A1 compute prototype
+on:
+  push:
+    branches: [feature/3.0-hybrid-engine]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cmake -S engine3 -B build-engine3 -A x64 -DPUGN_WARP_TEST=ON
+      - run: cmake --build build-engine3 --config Release
+      - run: ctest --test-dir build-engine3 -C Release --output-on-failure
+      - run: python -m py_compile engine3/baseline_mgba.py
+      - name: Package standalone benchmark
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-engine3 | Out-Null
+          Copy-Item build-engine3/Release/pugn_compute_bench.exe,build-engine3/Release/thumb_compute.hlsl,build-engine3/Release/thumb_kernel.inc,engine3/README.md,engine3/Run-Benchmark.cmd,engine3/baseline_mgba.py dist-engine3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PugN-3.0-A1-Windows-compute-benchmark
+          path: dist-engine3/*
+          retention-days: 14
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mgba-emu/mgba
+          ref: 26b7884bc25a5933960f3cdcd98bac1ae14d42e2
+          path: mgba-reference
+          persist-credentials: false
+      - run: cmake -S engine3 -B build-engine3 -DCMAKE_BUILD_TYPE=Release -DMGBA_SOURCE="$PWD/mgba-reference"
+      - run: cmake --build build-engine3 --parallel 2
+      - run: ctest --test-dir build-engine3 --output-on-failure
