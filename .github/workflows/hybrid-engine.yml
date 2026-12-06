@@ -1,4 +1,4 @@
-name: PugN 3.0 A11 mixed ARM Thumb
+name: PugN 3.0 B1 native frame baseline
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -13,7 +13,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: cmake -S engine3 -B build-engine3 -A x64 -DPUGN_WARP_TEST=ON
+      - uses: actions/checkout@v4
+        with:
+          repository: mgba-emu/mgba
+          ref: 26b7884bc25a5933960f3cdcd98bac1ae14d42e2
+          path: mgba-reference
+          persist-credentials: false
+      - run: cmake -S engine3 -B build-engine3 -A x64 -DPUGN_WARP_TEST=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "-DMGBA_SOURCE=${{ github.workspace }}/mgba-reference"
       - run: cmake --build build-engine3 --config Release
       - run: ctest --test-dir build-engine3 -C Release --output-on-failure
       - run: python -m py_compile engine3/baseline_mgba.py
@@ -21,10 +27,12 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-engine3 | Out-Null
-          Copy-Item build-engine3/Release/pugn_compute_bench.exe,build-engine3/Release/thumb_compute.hlsl,build-engine3/Release/thumb_kernel.inc,engine3/README.md,engine3/Run-Benchmark.cmd,engine3/baseline_mgba.py dist-engine3
+          Copy-Item build-engine3/Release/pugn_compute_bench.exe,build-engine3/Release/thumb_compute.hlsl,build-engine3/Release/thumb_kernel.inc,engine3/README.md,engine3/Run-Benchmark.cmd,engine3/baseline_mgba.py,build-engine3/Release/pugn_frame_bench.exe,engine3/Run-Frame-Baseline.cmd dist-engine3
+          Copy-Item mgba-reference/LICENSE dist-engine3/mGBA-LICENSE.txt
+          Copy-Item engine3/frame_bench.cpp dist-engine3
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-A11-Windows-compute-benchmark
+          name: PugN-3.0-B1-Windows-frame-baseline
           path: dist-engine3/*
           retention-days: 14
   reference:
