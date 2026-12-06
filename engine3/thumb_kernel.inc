@@ -1074,3 +1074,44 @@ FN bool timed_timer_control_step(INOUT ExtendedState REF s,INOUT ExtendedState R
     if(clock.low.fault!=0u){s.low.fault=clock.low.fault;return false;}
     s=next;hw=clock;return true;
 }
+
+// B14 isolated IRQ architectural transitions. PC is the mixed mapped
+// halfword index, not the native pipeline PC. Only USER/SYSTEM <-> IRQ.
+// The active bank lives in s.sp/s.lr; inactive banks in the bank record.
+// No BIOS execution, event timing, FIQ, nested IRQ, or exception delivery
+// integrated into timed_main. A separate transition harness exercises this.
+struct IrqBank {uint cpsr;uint userSP;uint userLR;uint irqSP;uint irqLR;uint spsr;};
+FN bool irq_state_valid(ExtendedState s,IrqBank b){
+    return s.padding<=1u&&s.low.flags==(b.cpsr>>28)&&
+        s.padding==((b.cpsr&32u)!=0u?0u:1u);
+}
+FN bool irq_enter(INOUT ExtendedState REF s,INOUT IrqBank REF b){
+    if(s.low.fault!=0u)return false;
+    uint mode=b.cpsr&31u;
+    if(!irq_state_valid(s,b)||(mode!=16u&&mode!=31u)||(b.cpsr&128u)!=0u){
+        s.low.fault=0xfffffff6u;return false;
+    }
+    uint pc=mapped_half_address(s.low.reserved);
+    if((pc&(s.padding==1u?3u:1u))!=0u){
+        s.low.fault=0xfffffffeu;return false;
+    }
+    b.userSP=s.sp;b.userLR=s.lr;b.spsr=b.cpsr;
+    s.sp=b.irqSP;s.lr=pc+4u;
+    b.cpsr=(b.cpsr&~63u)|0x92u;
+    s.padding=1u;s.low.reserved=mapped_half_index(0x18u);
+    s.low.steps+=1u;return true;
+}
+FN bool irq_subs_return(INOUT ExtendedState REF s,INOUT IrqBank REF b){
+    if(s.low.fault!=0u)return false;
+    uint mode=b.spsr&31u;
+    if(!irq_state_valid(s,b)||(b.cpsr&31u)!=18u||s.padding!=1u||
+        (mode!=16u&&mode!=31u)){
+        s.low.fault=0xfffffff6u;return false;
+    }
+    uint pc=s.lr-4u,alignment=(b.spsr&32u)!=0u?1u:3u;
+    if((pc&alignment)!=0u){s.low.fault=0xfffffffeu;return false;}
+    b.irqSP=s.sp;b.irqLR=s.lr;
+    s.sp=b.userSP;s.lr=b.userLR;b.cpsr=b.spsr;
+    s.low.flags=b.cpsr>>28;s.padding=(b.cpsr&32u)!=0u?0u:1u;
+    s.low.reserved=mapped_half_index(pc);s.low.steps+=1u;return true;
+}

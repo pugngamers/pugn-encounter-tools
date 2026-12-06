@@ -327,3 +327,25 @@ void timed_main(uint3 id : SV_DispatchThreadID){
     scratchRam[base+17u]=hw.low.steps;scratchRam[base+18u]=hw.low.fault;scratchRam[base+19u]=hw.padding;
     extendedOutput[id.x]=s;
 }
+
+// Separate B14 state-transition harness: command 0=IRQ entry, 1=SUBS return.
+// One private six-word bank record per 64-word scratch lane.
+[numthreads(128,1,1)]
+void irq_main(uint3 id : SV_DispatchThreadID){
+    if(id.x>=lanes)return;
+    ExtendedState s=extendedInitial[id.x];
+    uint base=id.x*64u;
+    IrqBank b;
+    b.cpsr=scratchRam[base];b.userSP=scratchRam[base+1u];b.userLR=scratchRam[base+2u];
+    b.irqSP=scratchRam[base+3u];b.irqLR=scratchRam[base+4u];b.spsr=scratchRam[base+5u];
+    [loop] for(uint i=0u;i<budget;++i){
+        if(s.low.fault!=0u||s.low.steps>=length)break;
+        uint command=program[s.low.steps];
+        if(command==0u){if(!irq_enter(s,b))break;}
+        else if(command==1u){if(!irq_subs_return(s,b))break;}
+        else{s.low.fault=0xfffffffbu;break;}
+    }
+    scratchRam[base]=b.cpsr;scratchRam[base+1u]=b.userSP;scratchRam[base+2u]=b.userLR;
+    scratchRam[base+3u]=b.irqSP;scratchRam[base+4u]=b.irqLR;scratchRam[base+5u]=b.spsr;
+    extendedOutput[id.x]=s;
+}

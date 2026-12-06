@@ -439,7 +439,7 @@ static void check(HRESULT hr,const char* message) {
 class DirectCompute {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader,mixedShader,clockShader,timedShader;
+    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader,mixedShader,clockShader,timedShader,irqShader;
 public:
     explicit DirectCompute(const std::filesystem::path& source,bool warp,int adapterIndex) {
         ComPtr<IDXGIAdapter1> adapter;
@@ -520,10 +520,17 @@ public:
         if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
         check(hr,"Compile timed register shader");
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&timedShader),"Create timed register shader");
+        code.Reset();errors.Reset();
+        hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
+            "irq_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+        if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
+        check(hr,"Compile IRQ transition shader");
+        check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&irqShader),"Create IRQ transition shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false,bool irqMode=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!irqMode||(ext&&ram&&budget&&!fullRam&&!tiled&&!armMode&&!mixedMode&&!biosEnabled&&!clockMode&&!graphicsEnabled&&!timedMode&&!timedControl&&!timedIo&&!timedMemory),"invalid IRQ harness dimensions");
         require(!timedControl||timedIo,"invalid timed control dimensions");
         require(!timedIo||timedMemory,"invalid timed IO dimensions");
         require(!timedMemory||(timedMode&&ram&&in.size()<=256),"invalid timed memory dimensions");
@@ -533,7 +540,7 @@ public:
         require(!biosEnabled||(mixedMode&&program.size()>8192&&!tiled),"invalid BIOS image parameters");
         require(!mixedMode||(ext&&ram&&fullRam&&budget&&!armMode),"mixed mode dimensions");
         require(!armMode||(ext&&budget&&(!ram||fullRam)),"ARM mode dimensions");
-        require(!ext||armMode||clockMode||timedMode||(fullRam&&ram&&budget),"extended mode requires mapped RAM");
+        require(!ext||armMode||clockMode||timedMode||irqMode||(fullRam&&ram&&budget),"extended mode requires mapped RAM");
         require(!fullRam||(ram&&!tiled&&in.size()<=256),"mapped RAM work limit");
         require(dispatches>=1&&dispatches<=4&&(!tiled||ram)&&
                 (dispatches==1||((ram||armMode||clockMode)&&budget>0)),"invalid resident compute parameters");
@@ -583,7 +590,7 @@ public:
         ID3D11ShaderResourceView* views[]={ext?nullptr:inView.Get(),codeView.Get(),ext?inView.Get():nullptr};
         ID3D11UnorderedAccessView* outputs[]={ext?nullptr:outView.Get(),ramView.Get(),ext?outView.Get():nullptr};
         ID3D11Buffer* cb[]={constants.Get()};
-        context->CSSetShader(timedMode?timedShader.Get():clockMode?clockShader.Get():mixedMode?mixedShader.Get():armMode?(ram?armRamShader.Get():armShader.Get()):ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
+        context->CSSetShader(irqMode?irqShader.Get():timedMode?timedShader.Get():clockMode?clockShader.Get():mixedMode?mixedShader.Get():armMode?(ram?armRamShader.Get():armShader.Get()):ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
         context->CSSetConstantBuffers(0,1,cb);
         ID3D11ShaderResourceView* emptyViews[3]={};ID3D11UnorderedAccessView* emptyOut[3]={};
         // Immediate context orders the dispatches. Unbind both views between
@@ -1338,6 +1345,50 @@ int main(int argc,char** argv) try {
         ext_read(b13Clock,2)==0x12341234u&&ext_read(b13Clock,6)==0x000b0081u,
         "B13 prescale alignment/timer0 cascade mask");
     std::cout<<"B13 CPU verification: timer reload/enable/disable, IE/IF/IME, overflow acknowledgement and pending IRQ detection matched known trace.\n";
+    // B14 entry/return known state fixtures, independent expected banks.
+    const std::vector<uint> b14Commands={0,1};
+    std::vector<ExtendedState> b14Input(65);
+    std::vector<uint> b14Scratch(b14Input.size()*64u,0x13579bdfu);
+    auto b14Pack=[](IrqBank b,uint* dst){
+        dst[0]=b.cpsr;dst[1]=b.userSP;dst[2]=b.userLR;
+        dst[3]=b.irqSP;dst[4]=b.irqLR;dst[5]=b.spsr;
+    };
+    auto b14Entry=b14Input,b14Expected=b14Input;
+    auto b14EntryMem=b14Scratch,b14ExpectedMem=b14Scratch;
+    for(size_t i=0;i<b14Input.size();++i){
+        auto& s=b14Input[i];s.padding=(uint)i&1u;s.low.flags=(uint)i&15u;
+        s.low.reserved=mapped_half_index(0x08000100u+4u*(uint)i);
+        for(uint r=0;r<13;++r)ext_write(s,r,0x12340000u+16u*(uint)i+r);
+        s.sp=0x03007000u-4u*(uint)i;s.lr=0x08001000u+4u*(uint)i;
+        IrqBank b{};b.cpsr=(s.low.flags<<28)|(i&2u?16u:31u)|(s.padding==0u?32u:0u)|(i&4u?64u:0u);
+        b.irqSP=0x03007fa0u;b.irqLR=0x11111111u;b.spsr=0x22222222u;
+        b14Pack(b,b14Scratch.data()+i*64u);
+        auto next=s;auto bank=b;
+        require(irq_enter(next,bank),"B14 entry rejected");
+        auto known=s;known.padding=1;known.low.reserved=mapped_half_index(0x18u);
+        known.low.steps=1;known.sp=b.irqSP;known.lr=mapped_half_address(s.low.reserved)+4u;
+        IrqBank knownBank=b;knownBank.userSP=s.sp;knownBank.userLR=s.lr;
+        knownBank.spsr=b.cpsr;knownBank.cpsr=(b.cpsr&0xffffffc0u)|0x92u;
+        require(identical(next,known)&&bank.cpsr==knownBank.cpsr&&bank.spsr==b.cpsr&&
+            bank.userSP==s.sp&&bank.userLR==s.lr&&bank.irqSP==b.irqSP&&bank.irqLR==b.irqLR,
+            "B14 known IRQ entry");
+        b14Entry[i]=known;b14Pack(knownBank,b14EntryMem.data()+i*64u);
+        require(irq_subs_return(next,bank),"B14 return rejected");
+        auto returned=s;returned.low.steps=2;
+        knownBank.cpsr=b.cpsr;knownBank.irqLR=known.lr;
+        require(identical(next,returned)&&bank.cpsr==b.cpsr&&bank.irqLR==known.lr&&
+            bank.irqSP==b.irqSP&&bank.spsr==b.cpsr,"B14 known IRQ return");
+        b14Expected[i]=returned;b14Pack(knownBank,b14ExpectedMem.data()+i*64u);
+        auto masked=s;auto maskedBank=b;maskedBank.cpsr|=128u;
+        auto maskedExpected=masked;maskedExpected.low.fault=0xfffffff6u;
+        require(!irq_enter(masked,maskedBank)&&identical(masked,maskedExpected)&&
+            maskedBank.cpsr==(b.cpsr|128u)&&maskedBank.spsr==b.spsr,
+            "B14 masked IRQ atomic rejection");
+    }
+    auto b14Masked=b14Scratch;
+    auto b14MaskedExpected=b14Input;
+    for(size_t i=0;i<b14Input.size();++i){b14Masked[i*64u]|=128u;b14MaskedExpected[i].low.fault=0xfffffff6u;}
+    std::cout<<"B14 CPU verification: isolated USER/SYSTEM IRQ entry, banked SP/LR, SPSR restore, ARM/Thumb return and masked IRQ rejection matched known states.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -1672,6 +1723,16 @@ int main(int argc,char** argv) try {
         compare(b13PendingExpected,gpu.run(b13PendingInput,b13Program,1,&b13PendingActual,1,false,false,false,false,false,false,false,true,true,true,true));
         require(b13PendingActual==b13PendingMem,"B13 IRQ stop mutated hardware");
         std::cout<<"B13 GPU verification: timer configuration, IE/IF/IME, overflow acknowledgement and pending IRQ stop matched known trace.\n";
+        auto b14Actual=b14Scratch;
+        compare(b14Entry,gpu.run(b14Input,b14Commands,1,&b14Actual,1,false,false,false,false,false,false,false,false,false,false,false,true));
+        require(b14Actual==b14EntryMem,"B14 GPU entry banks");
+        b14Actual=b14Scratch;
+        compare(b14Expected,gpu.run(b14Input,b14Commands,1,&b14Actual,2,false,false,false,false,false,false,false,false,false,false,false,true));
+        require(b14Actual==b14ExpectedMem,"B14 GPU return banks");
+        auto b14MaskedActual=b14Masked;
+        compare(b14MaskedExpected,gpu.run(b14Input,b14Commands,1,&b14MaskedActual,1,false,false,false,false,false,false,false,false,false,false,false,true));
+        require(b14MaskedActual==b14Masked,"B14 masked IRQ altered banks");
+        std::cout<<"B14 GPU verification: isolated IRQ entry and SUBS PC,LR,#4 return, private banked SP/LR/SPSR and masked IRQ faults matched across resident dispatches.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif

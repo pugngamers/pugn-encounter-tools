@@ -407,6 +407,7 @@ struct TraceCounts {
     uint64_t cycleSamples=0,cycleMatches=0,memoryCycleSamples=0,memoryCycleMatches=0;
     uint64_t prefetchSamples=0,prefetchMatches=0,ioCycleSamples=0,ioCycleMatches=0;
     uint64_t controlWriteSamples=0,controlWriteMatches=0;
+    uint64_t irqReturnSamples=0,irqReturnMatches=0;
 };
 static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
     unsigned at,unsigned steps,std::map<std::string,std::array<uint64_t,3>>& groups,
@@ -484,7 +485,27 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
             memory_cycle_probe(core,thumb,op,pc,p,true);
         uint ioCost=timing.kind?memory_cycle_probe(core,thumb,op,pc,p,false,true):0u;
         auto controlWrite=control_write_probe(core,thumb,op,p.dataAddress);
+        ExtendedState irqPrediction{};IrqBank irqBank{};bool irqReturn=false;
+        if(!thumb&&op==0xe25ef004u&&(beforeCpsr&31u)==18u){
+            irqPrediction.padding=1;irqPrediction.low.flags=beforeCpsr>>28;
+            irqPrediction.low.reserved=mapped_half_index(pc);
+            for(uint r=0;r<15;++r)ext_write(irqPrediction,r,(uint)cpu->gprs[r]);
+            irqBank.cpsr=beforeCpsr;irqBank.spsr=(uint)cpu->spsr.packed;
+            irqBank.userSP=(uint)cpu->bankedRegisters[BANK_NONE][0];
+            irqBank.userLR=(uint)cpu->bankedRegisters[BANK_NONE][1];
+            irqReturn=irq_subs_return(irqPrediction,irqBank);
+        }
         core->step(core);
+        if(irqReturn){
+            ++out.irqReturnSamples;
+            bool same=(uint)cpu->cpsr.packed==irqBank.cpsr&&
+                (uint)cpu->gprs[15]-(irqPrediction.padding?4u:2u)==mapped_half_address(irqPrediction.low.reserved)&&
+                (uint)cpu->bankedRegisters[BANK_IRQ][0]==irqBank.irqSP&&
+                (uint)cpu->bankedRegisters[BANK_IRQ][1]==irqBank.irqLR&&
+                (uint)cpu->bankedSPSRs[BANK_IRQ]==irqBank.spsr;
+            for(uint r=0;r<15;++r)if(ext_read(irqPrediction,r)!=(uint)cpu->gprs[r])same=false;
+            if(same)++out.irqReturnMatches;
+        }
         if(controlWrite.offset!=0xffffffffu){
             ++out.controlWriteSamples;
             if(control_write_actual(core,controlWrite.offset)==controlWrite.value)++out.controlWriteMatches;
@@ -543,7 +564,7 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     TraceCounts total;
     const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
     unsigned steps=self?4096:250000;
-    std::cout<<"B13 real ROM instruction trace: timer/interrupt register write shadows\n"
+    std::cout<<"B14 real ROM instruction trace: IRQ return shadow\n"
              <<"No GPU dispatch, full cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
     for(unsigned at:windows){
         auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio,blockRegions,cycleGroups);
@@ -552,6 +573,7 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
         total.prefetchSamples+=r.prefetchSamples;total.prefetchMatches+=r.prefetchMatches;
         total.ioCycleSamples+=r.ioCycleSamples;total.ioCycleMatches+=r.ioCycleMatches;
         total.controlWriteSamples+=r.controlWriteSamples;total.controlWriteMatches+=r.controlWriteMatches;
+        total.irqReturnSamples+=r.irqReturnSamples;total.irqReturnMatches+=r.irqReturnMatches;
         total.sampled+=r.sampled;total.eligible+=r.eligible;total.matched+=r.matched;total.mismatch+=r.mismatch;
         total.events+=r.events;total.arm+=r.arm;total.thumb+=r.thumb;total.undefinedCarry+=r.undefinedCarry;
         for(unsigned k=0;k<2;++k){total.timingSamples[k]+=r.timingSamples[k];total.timingMatches[k]+=r.timingMatches[k];}
@@ -590,6 +612,9 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     std::cout<<"CONTROL_WRITE_SHADOW samples="<<total.controlWriteSamples<<" matched="<<total.controlWriteMatches
         <<" mismatches="<<total.controlWriteSamples-total.controlWriteMatches
         <<" (native register/reload metadata only; no event scheduling parity)\n";
+    std::cout<<"IRQ_RETURN_SHADOW samples="<<total.irqReturnSamples<<" matched="<<total.irqReturnMatches
+        <<" mismatches="<<total.irqReturnSamples-total.irqReturnMatches
+        <<" (isolated SUBS PC,LR,#4 from IRQ to USER/SYSTEM; excluded from eligibility)\n";
     std::cout<<std::fixed<<std::setprecision(2)<<"SUMMARY sampled="<<total.sampled
         <<" ARM="<<total.arm<<" Thumb="<<total.thumb<<" eligible="<<total.eligible
         <<" matched="<<total.matched<<" mismatches="<<total.mismatch

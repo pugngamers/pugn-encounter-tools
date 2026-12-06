@@ -337,4 +337,53 @@ int main() {
     }
     std::cout<<"PASS: 2048 literal LDR encodings against mGBA instruction address/value semantics\n";
     std::cout<<"PASS: "<<mappedCount<<" mapped Thumb memory comparisons (aligned and unaligned) against mGBA; all RAM matched (no timing)\n";
+    // B14 direct independent native IRQ entry + SUBS PC,LR,#4 return.
+    // Supply a harmless synthetic fetch page and no-op CPSR callback.
+    static uint32_t irqFetch[64]{};
+    uint64_t irqCount=0;
+    for(uint trial=0;trial<1024u;++trial){
+        ARMCore native{};
+        native.memory.setActiveRegion=[](ARMCore* cpu,uint32_t){
+            cpu->memory.activeRegion=irqFetch;cpu->memory.activeMask=0xfcu;
+        };
+        native.irqh.readCPSR=[](ARMCore*){};
+        ExtendedState s{};IrqBank b{};
+        s.padding=trial&1u;s.low.flags=trial&15u;
+        uint pc=0x08000000u+4u*trial;
+        s.low.reserved=mapped_half_index(pc);
+        b.cpsr=(s.low.flags<<28)|(trial&2u?16u:31u)|(s.padding==0u?32u:0u)|(trial&4u?64u:0u);
+        b.irqSP=0x03007fa0u;b.irqLR=rng();b.spsr=rng();
+        for(uint r=0;r<15;++r){uint v=rng();ext_write(s,r,v);native.gprs[r]=(int32_t)v;}
+        native.cpsr.packed=(int32_t)b.cpsr;
+        native.privilegeMode=(trial&2u)?MODE_USER:MODE_SYSTEM;
+        native.executionMode=s.padding?MODE_ARM:MODE_THUMB;
+        native.gprs[15]=(int32_t)(pc+(s.padding?4u:2u));
+        native.bankedRegisters[BANK_IRQ][0]=(int32_t)b.irqSP;
+        native.bankedRegisters[BANK_IRQ][1]=(int32_t)b.irqLR;
+        native.bankedSPSRs[BANK_IRQ]=(int32_t)b.spsr;
+        if(!irq_enter(s,b)){std::cerr<<"B14 rejected native entry fixture\n";return 1;}
+        ARMRaiseIRQ(&native);
+        bool same=(uint)native.cpsr.packed==b.cpsr&&(uint)native.spsr.packed==b.spsr&&
+            (uint)native.gprs[15]-4u==mapped_half_address(s.low.reserved)&&
+            (uint)native.bankedRegisters[BANK_NONE][0]==b.userSP&&
+            (uint)native.bankedRegisters[BANK_NONE][1]==b.userLR;
+        for(uint r=0;r<15;++r)if(ext_read(s,r)!=(uint)native.gprs[r])same=false;
+        if(!same){std::cerr<<"B14 native entry mismatch "<<trial<<"\n";return 1;}
+        // Handler's banked SP and NZCV can change before the return.
+        s.sp-=8u;native.gprs[13]=(int32_t)s.sp;
+        s.low.flags=(trial+1u)&15u;b.cpsr=(b.cpsr&0x0fffffffu)|(s.low.flags<<28);
+        native.cpsr.packed=(int32_t)b.cpsr;
+        if(!irq_subs_return(s,b)){std::cerr<<"B14 rejected native return fixture\n";return 1;}
+        const uint op=0xe25ef004u;
+        _armTable[((op>>16)&0xff0u)|((op>>4)&15u)](&native,op);
+        same=(uint)native.cpsr.packed==b.cpsr&&
+            (uint)native.gprs[15]-(s.padding?4u:2u)==mapped_half_address(s.low.reserved)&&
+            (uint)native.bankedRegisters[BANK_IRQ][0]==b.irqSP&&
+            (uint)native.bankedRegisters[BANK_IRQ][1]==b.irqLR&&
+            (uint)native.bankedSPSRs[BANK_IRQ]==b.spsr;
+        for(uint r=0;r<15;++r)if(ext_read(s,r)!=(uint)native.gprs[r])same=false;
+        if(!same){std::cerr<<"B14 native return mismatch "<<trial<<"\n";return 1;}
+        irqCount+=2;
+    }
+    std::cout<<"PASS: "<<irqCount<<" isolated IRQ entry/return transitions against native mGBA (no cycle/event parity)\n";
 }
