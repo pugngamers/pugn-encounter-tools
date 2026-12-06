@@ -1793,7 +1793,7 @@ int main(int argc,char** argv) try {
     std::cout<<"B20 CPU verification: combined DMA3 and timer IRQ, bus ownership until DMA completion, simultaneous IF flags, acknowledgement and CPU resume matched known 47-cycle trace.\n";
     // B21 extends B20's three lanes with preconfigured audio queues.
     // Timer0 overflows once at cycle 20; timer1 every ten cycles (four).
-    // A has 16 initial bytes, B empty. Each refills once. Audio work units
+    // A has 16 initial bytes and refills once; B starts empty and refills twice. Audio work units
     // consume no modeled cycles; 11 base units + 5 sample units = 16.
     constexpr size_t b21Stride=98890u,b21A=98850u,b21B=98870u;
     auto b21Input=b20Input,b21Expected=b20Expected;
@@ -1807,7 +1807,7 @@ int main(int argc,char** argv) try {
         original[3]=0xfff6fff6u;original[7]=0x80u;
         expected[3]=0xfff6fffdu;expected[7]=0x80u;expected[11]=4u;
         // Independent source words in IWRAM, not touched by DMA3.
-        for(uint w=0;w<8u;++w){
+        for(uint w=0;w<12u;++w){
             uint val=0x04030201u+0x04040404u*w+0x01010101u*(uint)i;
             original[20u+65536u+w]=expected[20u+65536u+w]=val;
         }
@@ -1831,15 +1831,18 @@ int main(int argc,char** argv) try {
         for(uint n=0;n<4u;++n)service(qb);
         // Check exact bytes, ring positions, consumption and refill counts.
         // A consumes initial 0x11, appends 16 bytes at indices 16..31.
-        // B underflows first, refills, then consumes three source bytes.
+        // B underflows at t=10 and refills to 16 bytes. At t=20 it
+        // consumes one byte and refills again to 31. The t=30 and t=40
+        // samples leave 29 bytes and two completed bursts.
         require(qa.r8==1u&&qa.r9==31u&&qa.r11==1u&&qa.r12==0u&&qa.lr==0x11u&&
             qa.sp==1u&&qa.r10==0x03000010u&&qa.low.reserved==1u&&qa.low.steps==1u&&
-            qb.r8==3u&&qb.r9==13u&&qb.r11==3u&&qb.r12==1u&&qb.lr==0x13u+i&&
-            qb.sp==1u&&qb.r10==0x03000020u&&qb.low.reserved==4u&&qb.low.steps==4u,
+            qb.r8==3u&&qb.r9==29u&&qb.r11==3u&&qb.r12==1u&&qb.lr==0x13u+i&&
+            qb.sp==2u&&qb.r10==0x03000030u&&qb.low.reserved==4u&&qb.low.steps==4u,
             "B21 known queue state");
         for(uint w=0;w<4u;++w){
             require(qa.low.r[w]==a.low.r[w]&&qa.low.r[w+4u]==original[20u+65536u+w]&&
-                qb.low.r[w]==original[20u+65540u+w],"B21 known queue bytes");
+                qb.low.r[w]==original[20u+65540u+w]&&
+                qb.low.r[w+4u]==original[20u+65544u+w],"B21 known queue bytes");
         }
         require(fifo21_pending(hw,qa)==0u&&fifo21_pending(hw,qb)==0u,"B21 fully drained");
         b10Pack(qa,expected+b21A);b10Pack(qb,expected+b21B);
