@@ -25,6 +25,7 @@ static double seconds(Clock::time_point start) {
 }
 static void require(bool b,const char* message) { if(!b) throw std::runtime_error(message); }
 static constexpr size_t ramWords=64;
+static constexpr size_t workramWords=73728; // 256 KiB EWRAM + 32 KiB IWRAM
 // Tile-local transposition keeps adjacent lanes' same-address accesses contiguous.
 static size_t tiled_index(size_t lane,size_t word) {
     return (lane/128)*128*ramWords+word*128+lane%128;
@@ -42,6 +43,15 @@ static void untile_ram(const std::vector<uint>& tiled,std::vector<uint>& flat,si
         flat[i*ramWords+w]=tiled[tiled_index(i,w)];
     for(size_t i=lanes;i<((lanes+127)/128)*128;++i)for(size_t w=0;w<ramWords;++w)
         require(tiled[tiled_index(i,w)]==0xdeadbeefu,"GPU wrote padding lane");
+}
+static void workram_step(State& s,uint op,uint* ram,uint words) {
+    if(s.fault)return;
+    if(s.reserved>=words){s.fault=0xfffffffeu;return;}
+    if(!workram_opcode(op)){branch_step(s,op,words);return;}
+    auto a=decode_workram(s,op);
+    if(!a.valid){s.fault=0xfffffffdu;return;}
+    auto value=apply_workram(s,a,ram[a.wordIndex]);
+    if(!a.load)ram[a.wordIndex]=value;
 }
 static void memory_step(State& s,uint op,uint* ram,uint words) {
     if(s.fault)return;
@@ -117,10 +127,32 @@ static void vectors() {
     require(ram[63]==0xabcdef01u&&!s.fault,"last word store");
     memory_step(s,0x604a,ram,32);
     require(s.fault==0xfffffffdu&&ram[63]==0xabcdef01u,"no cross-lane store");
+    std::vector<uint> wram(workramWords);
+    s={};s.r[1]=0x0203fffcu;s.r[2]=0x89abcdefu;s.flags=7;
+    workram_step(s,0x600a,wram.data(),32);
+    require(wram[65535]==0x89abcdefu&&s.flags==7,"last EWRAM word");
+    s.r[1]=0x02fffffcu;
+    workram_step(s,0x680b,wram.data(),32);
+    require(s.r[3]==0x89abcdefu,"EWRAM mirror");
+    s.r[1]=0x03007ffcu;
+    workram_step(s,0x600a,wram.data(),32);
+    require(wram.back()==0x89abcdefu,"last IWRAM word");
+    s.r[1]=0x03fffffcu;s.r[4]=0;
+    workram_step(s,0x5f0b,wram.data(),32); // LDRSH r3,[r1,r4]
+    require(s.r[3]==0xffffcdefu,"signed mirrored IWRAM halfword");
+    workram_step(s,0x570b,wram.data(),32); // LDRSB r3,[r1,r4]
+    require(s.r[3]==0xffffffefu,"signed byte");
+    s.r[4]=1;
+    workram_step(s,0x5f0b,wram.data(),32);
+    require(s.fault==0xfffffffdu,"unaligned access fail closed");
+    s={};s.r[1]=0x04000000u;
+    workram_step(s,0x680a,wram.data(),32);
+    require(s.fault==0xfffffffdu&&!s.steps,"MMIO not implemented");
 }
-static std::vector<State> cpu_run(const std::vector<State>& in,const std::vector<uint>& program,unsigned workers,uint budget=0,std::vector<uint>* ram=nullptr) {
+static std::vector<State> cpu_run(const std::vector<State>& in,const std::vector<uint>& program,unsigned workers,uint budget=0,std::vector<uint>* ram=nullptr,bool fullRam=false) {
     auto out=in;
-    if(ram)require(ram->size()==in.size()*ramWords&&budget>0,"invalid CPU RAM dimensions");
+    const size_t stride=fullRam?workramWords:ramWords;
+    if(ram)require(ram->size()==in.size()*stride&&budget>0,"invalid CPU RAM dimensions");
     workers=std::max(1u,std::min(workers,(unsigned)in.size()));
     auto work=[&](size_t first,size_t last) {
         for(size_t i=first;i<last;++i) {
@@ -130,7 +162,8 @@ static std::vector<State> cpu_run(const std::vector<State>& in,const std::vector
             } else {
                 for(uint j=0;j<budget && !s.fault;++j) {
                     if(s.reserved>=program.size()){s.fault=0xfffffffeu;break;}
-                    if(ram)memory_step(s,program[s.reserved],ram->data()+i*ramWords,(uint)program.size());
+                    if(ram&&fullRam)workram_step(s,program[s.reserved],ram->data()+i*stride,(uint)program.size());
+                    else if(ram)memory_step(s,program[s.reserved],ram->data()+i*stride,(uint)program.size());
                     else branch_step(s,program[s.reserved],(uint)program.size());
                 }
             }
@@ -160,7 +193,7 @@ static void check(HRESULT hr,const char* message) {
 class DirectCompute {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11ComputeShader> shader,memoryShader;
+    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader;
 public:
     explicit DirectCompute(const std::filesystem::path& source,bool warp,int adapterIndex) {
         ComPtr<IDXGIAdapter1> adapter;
@@ -199,8 +232,15 @@ public:
         if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
         check(hr,"Compile memory shader");
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&memoryShader),"Create memory shader");
+        code.Reset();errors.Reset();
+        hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
+            "workram_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+        if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
+        check(hr,"Compile mapped RAM shader");
+        check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&workramShader),"Create mapped RAM shader");
     }
-    std::vector<State> run(const std::vector<State>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false) {
+    std::vector<State> run(const std::vector<State>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false) {
+        require(!fullRam||(ram&&!tiled&&in.size()<=256),"mapped RAM work limit");
         require(dispatches>=1&&dispatches<=4&&(!tiled||ram)&&
                 (dispatches==1||(ram&&budget>0)),"invalid resident compute parameters");
         std::vector<uint> packedRam;
@@ -237,7 +277,7 @@ public:
         ComPtr<ID3D11Buffer> ramBuffer;
         ComPtr<ID3D11UnorderedAccessView> ramView;
         if(ram) {
-            require(ram->size()==in.size()*ramWords&&budget>0,"invalid GPU RAM dimensions");
+            require(ram->size()==in.size()*(fullRam?workramWords:ramWords)&&budget>0,"invalid GPU RAM dimensions");
             ramBuffer=buffer((UINT)(gpuRam->size()*sizeof(uint)),sizeof(uint),D3D11_BIND_UNORDERED_ACCESS,gpuRam->data());
             ud.Buffer.NumElements=(UINT)gpuRam->size();
             check(device->CreateUnorderedAccessView(ramBuffer.Get(),&ud,&ramView),"Create RAM UAV");
@@ -249,7 +289,7 @@ public:
         ID3D11ShaderResourceView* views[]={inView.Get(),codeView.Get()};
         ID3D11UnorderedAccessView* outputs[]={outView.Get(),ramView.Get()};
         ID3D11Buffer* cb[]={constants.Get()};
-        context->CSSetShader(ram?memoryShader.Get():shader.Get(),nullptr,0);
+        context->CSSetShader(fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
         context->CSSetConstantBuffers(0,1,cb);
         ID3D11ShaderResourceView* emptyViews[2]={};ID3D11UnorderedAccessView* emptyOut[2]={};
         // Immediate context orders the dispatches. Unbind both views between
@@ -347,6 +387,29 @@ int main(int argc,char** argv) try {
     report("Memory CPU (parallel)",memCpuSeconds,lanes,length);
     compare(memRef,memParallel);require(refRam==parallelRam,"CPU RAM mismatch");
     for(const auto& s:memRef)require(!s.fault&&s.steps==length,"incomplete memory result");
+    // Full work RAM allocation is intentionally bounded (129*288 KiB = 36.28 MiB).
+    // Use a different test, not a performance comparison with 65k tiny scratch lanes.
+    const size_t fullLanes=std::min<size_t>(129,lanes);
+    const uint fullSteps=(uint)std::min<size_t>(2048,length);
+    std::vector<State> fullInput(fullLanes);
+    std::vector<uint> fullInitial(fullLanes*workramWords);
+    for(auto& w:fullInitial)w=rng();
+    for(size_t i=0;i<fullLanes;++i) {
+        auto& s=fullInput[i];uint ew=(uint)(i*4093%65536)*4u;
+        uint iw=(uint)(i*1999%8192)*4u;
+        s.r[1]=0x02000000u+ew;s.r[4]=0x03000000u+iw;s.r[5]=0;
+        s.r[6]=0x02040000u+ew;s.flags=(uint)i&15u;
+    }
+    const std::vector<uint> fullProgram={0x680a,0x3201,0x600a,0x6022,0x6823,0x704a,0x5f63,0x6837,0xe7f6};
+    auto fullRefRam=fullInitial;
+    auto fullRef=cpu_run(fullInput,fullProgram,1,fullSteps*3,&fullRefRam,true);
+    for(const auto& s:fullRef)require(!s.fault&&s.steps==fullSteps*3,"incomplete mapped RAM reference");
+    auto fullParallelRam=fullInitial;
+    auto fullParallel=cpu_run(fullInput,fullProgram,threads,fullSteps*3,&fullParallelRam,true);
+    compare(fullRef,fullParallel);require(fullRefRam==fullParallelRam,"mapped CPU RAM mismatch");
+    std::cout<<"\nA5 mapped GBA work RAM: "<<fullLanes<<" lanes, 288 KiB each, "
+             <<fullInitial.size()*sizeof(uint)/(1024.0*1024.0)<<" MiB total\n";
+    std::cout<<"Mapped CPU verification: EWRAM/IWRAM and mirrors matched.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -455,10 +518,26 @@ int main(int argc,char** argv) try {
             std::cout<<"Resident tiled vs lane-major: "<<resident/tiledResident<<"x\n";
             std::cout<<"Resident CPU-parallel/GPU ratio (best layout): "<<cpuResident/std::min(resident,tiledResident)<<"x (not game or hunt speed)\n";
         }
+        // Full 288 KiB/lane, three resident chunks, exact final full RAM compare.
+        auto fullActualRam=fullInitial;
+        auto fullActual=gpu.run(fullInput,fullProgram,fullSteps,&fullActualRam,3,false,true);
+        compare(fullRef,fullActual);require(fullRefRam==fullActualRam,"mapped GPU RAM mismatch");
+        // Targeted signed load / unimplemented MMIO / alignment probes.
+        std::vector<State> mapProbes(4);
+        for(auto& s:mapProbes){s.r[2]=0x89abcdefu;s.r[4]=0;}
+        mapProbes[0].r[1]=0x02fffffcu;mapProbes[1].r[1]=0x03fffffcu;
+        mapProbes[2].r[1]=0x04000000u;mapProbes[3].r[1]=0x03000001u;
+        const std::vector<uint> mapProgram={0x600a,0x5f0b,0x570f,0xe7fe};
+        std::vector<uint> mapExpectedRam(4*workramWords,0x11223344u),mapActualRam=mapExpectedRam;
+        compare(cpu_run(mapProbes,mapProgram,1,8,&mapExpectedRam,true),
+                gpu.run(mapProbes,mapProgram,4,&mapActualRam,2,false,true));
+        require(mapExpectedRam==mapActualRam,"mapped GPU fault RAM mismatch");
+        std::cout<<"Mapped GPU verification: every register, PC, fault and all "<<fullActualRam.size()
+                 <<" work RAM words matched across three resident dispatches.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
     }
-    std::cout<<"PASS: isolated Thumb ALU, branch and resident scratch RAM prototype; no GBA frames or encounters executed.\n";
+    std::cout<<"PASS: isolated Thumb ALU, branch, scratch and mapped work RAM prototype; no GBA frames or encounters executed.\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<"FAILED: "<<e.what()<<"\n";return 1; }

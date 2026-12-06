@@ -167,3 +167,45 @@ FN uint apply_memory(INOUT State REF s,MemoryAccess a,uint oldWord) {
     else result=(oldWord&~(a.mask<<a.shift))|((read_reg(s,a.rd)&a.mask)<<a.shift);
     s.steps+=1u;s.reserved+=1u;return result;
 }
+
+
+// A5: mapped EWRAM and IWRAM with mirrors, separate from the A3 scratch decoder.
+// No BIOS, ROM bus, MMIO, timing or unaligned accesses yet.
+FN bool workram_opcode(uint op) {
+    return memory_opcode(op)||(op<=0xffffu&&(op&0xf000u)==0x5000u);
+}
+FN MemoryAccess decode_workram(State s,uint op) {
+    MemoryAccess a;
+    a.wordIndex=0u;a.shift=0u;a.mask=0u;a.rd=op&7u;a.load=0u;a.valid=0u;
+    uint size=4u, offset=0u;
+    uint base=read_reg(s,(op>>3)&7u);
+    if((op&0xf000u)==0x5000u) {
+        uint kind=(op>>9)&7u;
+        offset=read_reg(s,(op>>6)&7u);
+        // STR, STRH, STRB, LDRSB, LDR, LDRH, LDRB, LDRSH
+        size=(kind==0u||kind==4u)?4u:(kind==1u||kind==5u||kind==7u)?2u:1u;
+        a.load=kind>=3u?1u:0u;
+        if(kind==3u||kind==7u)a.load=2u; // signed load
+    } else {
+        size=(op&0xf000u)==0x8000u?2u:((op&0x1000u)!=0u?1u:4u);
+        offset=((op>>6)&31u)*size;
+        a.load=(op>>11)&1u;
+    }
+    uint address=base+offset; // ARM register address addition wraps at 32 bits
+    uint region=address>>24;
+    if((region!=2u&&region!=3u)||(address&(size-1u))!=0u)return a;
+    uint physical=region==2u?(address&0x3ffffu):0x40000u+(address&0x7fffu);
+    a.wordIndex=physical>>2;a.shift=(physical&3u)*8u;
+    a.mask=size==4u?0xffffffffu:(size==2u?0xffffu:0xffu);
+    a.valid=1u;return a;
+}
+FN uint apply_workram(INOUT State REF s,MemoryAccess a,uint oldWord) {
+    if(a.load==2u) {
+        uint value=(oldWord>>a.shift)&a.mask;
+        uint sign=(a.mask>>1)+1u;
+        write_reg(s,a.rd,(value^sign)-sign);
+        s.steps+=1u;s.reserved+=1u;
+        return oldWord;
+    }
+    return apply_memory(s,a,oldWord);
+}

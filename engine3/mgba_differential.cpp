@@ -3,7 +3,12 @@
 #include "thumb_cpu.hpp"
 #include <mgba/internal/arm/arm.h>
 #include <mgba/internal/arm/isa-thumb.h>
+#include <mgba/internal/gba/gba.h>
+#include <mgba/internal/gba/memory.h>
 #include <iostream>
+#include <algorithm>
+#include <memory>
+#include <vector>
 #include <random>
 int main() {
     std::mt19937 rng(0x61726d37);
@@ -30,4 +35,50 @@ int main() {
         }
     }
     std::cout<<"PASS: "<<count<<" instruction/state comparisons against mGBA 0.10.5 (registers and NZCV only)\n";
+    // Independent upstream memory implementation, actual Thumb opcode dispatch.
+    // Pass null timing pointers to the upstream bus; no event scheduling claims.
+    auto gba=std::make_unique<GBA>();
+    std::vector<uint> ours(73728),upstream(73728);
+    gba->memory.wram=upstream.data();
+    gba->memory.iwram=upstream.data()+65536;
+    ARMCore arm{};
+    arm.master=&gba->d;
+    arm.memory.load32=[](ARMCore* c,uint32_t a,int*){return GBALoad32(c,a,nullptr);};
+    arm.memory.load16=[](ARMCore* c,uint32_t a,int*){return GBALoad16(c,a,nullptr);};
+    arm.memory.load8=[](ARMCore* c,uint32_t a,int*){return GBALoad8(c,a,nullptr);};
+    arm.memory.store32=[](ARMCore* c,uint32_t a,int32_t v,int*){GBAStore32(c,a,v,nullptr);};
+    arm.memory.store16=[](ARMCore* c,uint32_t a,int16_t v,int*){GBAStore16(c,a,v,nullptr);};
+    arm.memory.store8=[](ARMCore* c,uint32_t a,int8_t v,int*){GBAStore8(c,a,v,nullptr);};
+    for(auto& w:ours)w=rng();
+    std::copy(ours.begin(),ours.end(),upstream.begin());
+    const uint opcodes[]={0x6008,0x6808,0x7008,0x7808,0x8008,0x8808,
+        0x5088,0x5288,0x5488,0x5688,0x5888,0x5a88,0x5c88,0x5e88};
+    uint64_t mappedCount=0;
+    for(uint region:{0x02000000u,0x03000000u})for(uint op:opcodes)for(unsigned trial=0;trial<256;++trial) {
+        State s{};
+        s.r[0]=rng();
+        s.r[1]=region|(rng()&0x00fffffcu); // aligned, includes mirrors
+        s.r[2]=(rng()&0xfcu);
+        // Prevent random register-offset addition from crossing to a different region.
+        s.r[1]&=~0x100u;
+        s.r[1]&=~0x200u;
+        s.flags=trial&15u;
+        for(int j=0;j<8;++j)arm.gprs[j]=static_cast<int32_t>(s.r[j]);
+        arm.cpsr.packed=static_cast<int32_t>(s.flags<<28);arm.cycles=0;
+        auto a=decode_workram(s,op);
+        if(!a.valid){std::cerr<<"invalid aligned mapped test\n";return 1;}
+        auto result=apply_workram(s,a,ours[a.wordIndex]);
+        if(!a.load)ours[a.wordIndex]=result;
+        _thumbTable[op>>6](&arm,op);
+        for(int j=0;j<8;++j)if(s.r[j]!=static_cast<uint>(arm.gprs[j])){
+            std::cerr<<"mapped register mismatch opcode "<<std::hex<<op<<" trial "<<trial<<"\n";return 1;
+        }
+        if(s.flags!=(static_cast<uint>(arm.cpsr.packed)>>28)||s.fault||s.steps!=1||
+           ours[a.wordIndex]!=upstream[a.wordIndex]){
+            std::cerr<<"mapped memory/flags mismatch opcode "<<std::hex<<op<<"\n";return 1;
+        }
+        ++mappedCount;
+    }
+    if(ours!=upstream){std::cerr<<"mapped full RAM mismatch\n";return 1;}
+    std::cout<<"PASS: "<<mappedCount<<" aligned mapped Thumb memory comparisons against mGBA; all RAM matched (no timing)\n";
 }
