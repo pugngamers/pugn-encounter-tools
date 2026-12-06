@@ -691,8 +691,8 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
 }
 
 
-// B22: selected consecutive native checkpoints. No BIOS/event/MMIO execution
-// in the replay; selection uses existing predictor only for eligibility.
+// B23: consecutive checkpoints including ordinary mapped BIOS instructions.
+// No event/MMIO/exception transition replay; native predictor selects eligibility.
 static ExtendedState replay_state(mCore* core,uint count){
     auto* cpu=static_cast<ARMCore*>(core->cpu);
     bool thumb=cpu->executionMode==MODE_THUMB;
@@ -709,46 +709,55 @@ static std::vector<uint> replay_ram(mCore* core){
 }
 static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::filesystem::path& output,bool self){
     replay22::Packet packet;packet.rom=rom;
-    std::map<std::string,uint64_t> reasons;uint64_t candidates=0,discarded=0;uint longest=0;
+    std::map<std::string,uint64_t> reasons;uint64_t candidates=0,discarded=0,biosInstructions=0;uint longest=0,biosSegments=0;
     for(uint frame:{0u,60u,300u,1200u}){
         if(self&&frame!=0u)break;
         Instance inst(rom,-1,state);
         for(uint f=0;f<frame;++f)inst.frame();
         auto* core=inst.core;auto* cpu=static_cast<ARMCore*>(core->cpu);
-        for(uint budget:{8u,32u,128u}){
+        // Exact private native BIOS image, normally mGBA's built-in HLE.
+        std::vector<uint8_t> bios(replay22::biosBytes);
+        for(uint off=0;off<replay22::biosBytes;off+=4u)
+            put32(bios,off,core->rawRead32(core,off,0));
+        if(packet.bios.empty())packet.bios=std::move(bios);
+        else require(packet.bios==bios,"native BIOS image differs between checkpoints");
+        uint codeBytes=(uint)rom.size()|0x40000000u;
+        for(uint budget:{8u,32u,128u,256u}){
             uint captured=0;
-            for(uint attempt=0;attempt<64u&&captured<2u;++attempt){
-                for(uint skip=0;skip<16u;++skip)core->step(core);
+            for(uint attempt=0;attempt<96u&&captured<2u;++attempt){
+                for(uint skip=0,n=7u+(attempt*13u+budget+frame)%37u;skip<n;++skip)core->step(core);
                 ++candidates;replay22::Record r;r.frame=frame;r.budget=budget;
                 uint completed=0;
                 for(;completed<budget;++completed){
                     if(cpu->halted||cpu->cycles>=cpu->nextEvent){++reasons["native-event"];break;}
                     auto before=replay_state(core,0);uint pc=mapped_half_address(before.low.reserved);
-                    if(!mapped_code_target(pc,before.padding?4u:2u,(uint)rom.size())){++reasons["BIOS-or-unmapped-fetch"];break;}
+                    if(!mapped_code_target(pc,before.padding?4u:2u,codeBytes)){++reasons["unmapped-fetch"];break;}
                     uint op=cpu->prefetch[0],fetch=core->rawRead32(core,pc&~3u,0);
                     if(!before.padding)fetch=(fetch>>((pc&2u)*8u))&65535u;
                     if(op!=fetch){++reasons["prefetch-different"];break;}
                     auto p=predict(core,rom,before.padding==0u,pc,op);
                     if(!p.eligible||p.flagMask!=15u){++reasons[p.eligible?"undefined-flags":p.group];break;}
-                    if(!mapped_code_target(mapped_half_address(p.s.low.reserved),p.s.padding?4u:2u,(uint)rom.size())){++reasons["BIOS-or-unmapped-target"];break;}
+                    if(!mapped_code_target(mapped_half_address(p.s.low.reserved),p.s.padding?4u:2u,codeBytes)){++reasons["unmapped-target"];break;}
                     if(completed==0u){r.initial=before;r.before=replay_ram(core);}
                     uint cpsr=(uint)cpu->cpsr.packed;core->step(core);
+                    if(bios_code_region(pc))++r.biosSteps;
                     if(((cpsr^(uint)cpu->cpsr.packed)&0x0fffffdfu)!=0u){++reasons["native-mode-or-control-change"];break;}
                 }
                 longest=std::max(longest,completed);
                 if(completed==budget){
                     r.expected=replay_state(core,budget);
-                    if(!mapped_code_target(mapped_half_address(r.expected.low.reserved),r.expected.padding?4u:2u,(uint)rom.size())){
+                    if(!mapped_code_target(mapped_half_address(r.expected.low.reserved),r.expected.padding?4u:2u,codeBytes)){
                         ++reasons["native-unmapped-endpoint"];++discarded;continue;
                     }
-                    r.after=replay_ram(core);packet.records.push_back(std::move(r));++captured;
+                    r.after=replay_ram(core);if(r.biosSteps){++biosSegments;biosInstructions+=r.biosSteps;}
+                    packet.records.push_back(std::move(r));++captured;
                 }else ++discarded;
             }
             std::cout<<"CAPTURE frame="<<frame<<" budget="<<budget<<" segments="<<captured<<"\n";
         }
     }
     for(const auto& r:reasons)std::cout<<"CAPTURE_STOP "<<r.first<<" count="<<r.second<<"\n";
-    std::cout<<"CAPTURE_SUMMARY candidates="<<candidates<<" discarded="<<discarded<<" selected="<<packet.records.size()<<" longest_candidate_steps="<<longest<<"\n";
+    std::cout<<"CAPTURE_SUMMARY candidates="<<candidates<<" discarded="<<discarded<<" selected="<<packet.records.size()<<" bios_segments="<<biosSegments<<" bios_instructions="<<biosInstructions<<" longest_candidate_steps="<<longest<<"\n";
     require(!packet.records.empty(),"no eligible consecutive replay segments found");
     replay22::write(output,packet);
     std::cout<<"PASS: native checkpoints prepared in private temporary packet; never upload it.\n";

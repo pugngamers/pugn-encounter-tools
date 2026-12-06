@@ -647,32 +647,34 @@ public:
 };
 #endif
 
-// B22: batch actual consecutive game instruction segments by budget. Compare
+// B23: batch actual consecutive game and BIOS instruction segments by budget. Compare
 // independent native endpoint state and every mapped RAM/graphics word.
 static int replay_bench(const std::filesystem::path& path,const std::filesystem::path& shader,bool cpuOnly,bool warp,int adapter){
     auto packet=replay22::read(path);
-    std::vector<uint> code(packet.rom.size()/2u);
-    for(size_t i=0;i<code.size();++i)code[i]=uint(packet.rom[2*i])|(uint(packet.rom[2*i+1])<<8);
+    std::vector<uint> code;
+    code.reserve((packet.rom.size()+packet.bios.size())/2u);
+    for(const auto* bytes:{&packet.rom,&packet.bios})
+        for(size_t i=0;i<bytes->size();i+=2u)code.push_back(uint((*bytes)[i])|(uint((*bytes)[i+1u])<<8));
 #ifdef _WIN32
     std::unique_ptr<DirectCompute> gpu;
-    if(!cpuOnly)gpu=std::make_unique<DirectCompute>(shader,warp,adapter);
+    if(!cpuOnly){std::cout<<"Initializing DirectCompute and compiling shaders..."<<std::endl;gpu=std::make_unique<DirectCompute>(shader,warp,adapter);}
 #else
     (void)shader;(void)warp;(void)adapter;
     require(cpuOnly,"GPU replay requires Windows");
 #endif
-    uint total=0,matched=0,cpuMatched=0,maxBudget=0;uint64_t instructions=0,wordsCompared=0;
-    for(uint budget:{8u,32u,128u}){
+    uint total=0,matched=0,cpuMatched=0,maxBudget=0;uint64_t instructions=0,wordsCompared=0,biosMatched=0;uint biosSegments=0;
+    for(uint budget:{8u,32u,128u,256u}){
         std::vector<ExtendedState> in,expected;
-        std::vector<uint> ram,expectedRam,frames;
+        std::vector<uint> ram,expectedRam,frames,biosSteps;
         for(const auto& r:packet.records)if(r.budget==budget){
-            in.push_back(r.initial);expected.push_back(r.expected);frames.push_back(r.frame);
+            in.push_back(r.initial);expected.push_back(r.expected);frames.push_back(r.frame);biosSteps.push_back(r.biosSteps);
             ram.insert(ram.end(),r.before.begin(),r.before.end());expectedRam.insert(expectedRam.end(),r.after.begin(),r.after.end());
         }
         if(in.empty())continue;
-        auto cpuRam=ram;auto cpu=mixed_cpu(in,code,budget,cpuRam,false,true);
+        auto cpuRam=ram;auto cpu=mixed_cpu(in,code,budget,cpuRam,true,true);
         auto actual=cpu;auto actualRam=cpuRam;
 #ifdef _WIN32
-        if(gpu){actualRam=ram;actual=gpu->run(in,code,budget,&actualRam,1,false,true,false,true,false,false,true);}
+        if(gpu){actualRam=ram;actual=gpu->run(in,code,budget,&actualRam,1,false,true,false,true,true,false,true);}
 #endif
         for(size_t i=0;i<in.size();++i){
             auto start=i*replay22::stride;
@@ -681,16 +683,16 @@ static int replay_bench(const std::filesystem::path& path,const std::filesystem:
             bool memory=std::equal(actualRam.begin()+start,actualRam.begin()+start+replay22::stride,expectedRam.begin()+start);
             bool ok=registers&&memory;
             ++total;if(cpuOk)++cpuMatched;
-            if(ok){++matched;instructions+=budget;maxBudget=std::max(maxBudget,budget);}
+            if(ok){++matched;instructions+=budget;maxBudget=std::max(maxBudget,budget);if(biosSteps[i]){++biosSegments;biosMatched+=biosSteps[i];}}
             wordsCompared+=replay22::stride;
-            std::cout<<"REPLAY frame="<<frames[i]<<" budget="<<budget<<" cpu="<<(cpuOk?"match":"mismatch")
+            std::cout<<"REPLAY frame="<<frames[i]<<" budget="<<budget<<" bios_steps="<<biosSteps[i]<<" cpu="<<(cpuOk?"match":"mismatch")
                 <<" registers="<<(registers?"match":"mismatch")<<" memory="<<(memory?"match":"mismatch")
                 <<" completed="<<actual[i].low.steps<<" fault="<<(actual[i].low.fault?1:0)<<"\n";
         }
     }
     std::cout<<"REPLAY_SUMMARY backend="<<(cpuOnly?"CPU":warp?"WARP":"hardware-GPU")
         <<" selected="<<total<<" cpu_matched="<<cpuMatched<<" matched="<<matched
-        <<" matched_instructions="<<instructions<<" longest_matched="<<maxBudget<<" memory_words_compared="<<wordsCompared<<"\n";
+        <<" matched_instructions="<<instructions<<" longest_matched="<<maxBudget<<" bios_segments_matched="<<biosSegments<<" bios_instructions_matched="<<biosMatched<<" memory_words_compared="<<wordsCompared<<"\n";
     bool ok=total>0&&total==matched&&total==cpuMatched;
     std::cout<<(ok?"PASS: selected consecutive instruction replay matched native endpoints.":"FAIL: replay mismatch; do not enable offload.")
         <<" Untimed, event-free segments only; no frames, encounters or hunt throughput.\n";
