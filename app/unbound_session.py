@@ -21,6 +21,7 @@ def run_unbound(gui,profile,*,audio=True):
     from tkinter import ttk,messagebox
     from PIL import Image,ImageTk
     from modules.libmgba import LibmgbaEmulator,input_map,libmgba_version_string
+    from modules.gui.gpu_display import GPUDisplay
     from turbo_common import ProfileLock
 
     verify_unbound(profile.rom.file)
@@ -42,6 +43,9 @@ def run_unbound(gui,profile,*,audio=True):
     ttk.Label(frame,text="Unbound 2.1.1.1 • hunting modes",font=("Segoe UI",13,"bold")).grid(row=0,column=0,columnspan=2,sticky="w")
     display=ttk.Label(frame,anchor="center")
     display.grid(row=1,column=0,sticky="nsew",padx=(0,10))
+    gpu=GPUDisplay(display)
+    renderer_text=tk.StringVar(value='Display: automatic GPU')
+    renderer_choice=tk.StringVar(value='auto')
     pane=ttk.Frame(frame)
     pane.grid(row=1,column=1,sticky="nsew")
     ttk.Label(pane,text="Read-only encounter monitor",font=("Segoe UI",11,"bold")).pack(anchor="w")
@@ -137,6 +141,14 @@ def run_unbound(gui,profile,*,audio=True):
     ttk.Label(controls,text="Resume checkpoint: every 60 seconds and on normal close. In-game Save remains separate.").pack(anchor="w")
     save_status=tk.StringVar(value="Resume: starting…")
     ttk.Label(controls,textvariable=save_status,wraplength=750).pack(anchor="w")
+    render_bar=ttk.Frame(controls);render_bar.pack(fill='x')
+    ttk.Label(render_bar,textvariable=renderer_text).pack(side='left')
+    render_select=ttk.Combobox(render_bar,textvariable=renderer_choice,values=('auto','gpu','cpu'),state='readonly',width=6)
+    render_select.pack(side='right')
+    def select_renderer(_=None):
+        gpu.set_mode(renderer_choice.get())
+        root.focus_set()
+    render_select.bind('<<ComboboxSelected>>',select_renderer)
     keymap={"up":"Up","down":"Down","left":"Left","right":"Right","z":"A","x":"B","return":"Start","backspace":"Select","a":"L","s":"R"}
     held=set()
     paused=False
@@ -171,22 +183,32 @@ def run_unbound(gui,profile,*,audio=True):
         def draw_screen():
             nonlocal last_render,last_draw_key
             if root.state()=="iconic" or not display.winfo_viewable():
+                gpu.hide()
                 return
             now=time.monotonic()
             mode_value=speed.get()
-            interval=1/12 if mode_value=="Turbo" else 1/30 if mode_value=="Fast" else 1/60
+            interval=gpu.interval(1 if mode_value=='1x' else 0,7 if mode_value=='Turbo' else 0) if gpu.active else (1/12 if mode_value=="Turbo" else 1/30 if mode_value=="Fast" else 1/60)
             if now-last_render<interval and not paused:
                 return
             w=max(240,display.winfo_width())
             h=max(160,display.winfo_height())
             scale=max(1,min(4,w//240,h//160))
             size=(240*scale,160*scale)
-            draw_key=(frame_number,size)
-            if draw_key==last_draw_key:
+            draw_key=(frame_number,size,renderer_choice.get(),gpu.active)
+            if draw_key==last_draw_key and not gpu.active:
+                return
+            if paused and now-last_render<interval:
                 return
             last_render=now
             last_draw_key=draw_key
-            image=emulator.get_current_screen_image().convert("RGB").resize(size,Image.Resampling.NEAREST)
+            native=emulator.get_current_screen_image()
+            if gpu.present(native):
+                if getattr(display,'image',None) is not None:
+                    display.configure(image='');display.image=None
+                if renderer_text.get()!=gpu.label:renderer_text.set(gpu.label)
+                return
+            if renderer_text.get()!=gpu.label:renderer_text.set(gpu.label)
+            image=native.convert("RGB").resize(size,Image.Resampling.NEAREST)
             photo=getattr(display,"image",None)
             if photo is None or (photo.width(),photo.height())!=size:
                 display.image=ImageTk.PhotoImage(image)
@@ -457,6 +479,7 @@ def run_unbound(gui,profile,*,audio=True):
                     return
             auto.stop("Session closed")
             closed=True
+            gpu.close()
             root.destroy()
         root.protocol("WM_DELETE_WINDOW",close)
         def tick():
@@ -539,6 +562,7 @@ def run_unbound(gui,profile,*,audio=True):
         root.after(1,tick)
         root.mainloop()
     finally:
+        gpu.close()
         # The core manages battery saves independently. Only the explicit,
         # validated Unbound checkpoint path is used for resume.
         if emulator is not None:

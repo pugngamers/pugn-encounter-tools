@@ -1,4 +1,5 @@
 from modules.gui.ally_xinput import GamepadPoller
+from modules.gui.gpu_display import GPUDisplay
 from modules.gui.fullscreen_layout import (fit_game, playback_settings, restore_playback_settings,
                                           fullscreen_draw_interval, fullscreen_speed_label)
 import os
@@ -70,6 +71,8 @@ class EmulatorScreen:
         self._exit_fullscreen_button = None
         self._next_fullscreen_status = 0.0
         self._fullscreen_pixels = None
+        self._gpu_display = None
+        self._renderer_mode = 'auto'
 
     def _initialise_controls(self, debug: bool = False) -> None:
         if debug:
@@ -131,12 +134,26 @@ class EmulatorScreen:
         self.scale = 1 if is_worker else 2 * get_integer_ui_scale()
 
     def disable(self) -> None:
+        if self._gpu_display is not None:
+            self._gpu_display.close()
+            self._gpu_display=None
         if self._fullscreen:
             self.toggle_fullscreen()
         if self.frame:
             self.frame.destroy()
         self.window.geometry(f"{scaled(540)}x{scaled(400)}")
         self.window.resizable(context.debug, True)
+
+    def set_renderer_mode(self, mode):
+        self._renderer_mode=mode
+        if self._gpu_display is not None:
+            self._gpu_display.set_mode(mode)
+        self._next_video_draw=0.0
+        self._fullscreen_pixels=None
+        context.message='Display renderer: '+mode+' (GPU falls back to CPU if unavailable)'
+
+    def renderer_status(self):
+        return self._gpu_display.label if self._gpu_display is not None else 'CPU renderer'
 
     def _set_controller_mode(self, mode):
         self._ally_gamepad.set_mode(mode, context.emulator)
@@ -166,12 +183,16 @@ class EmulatorScreen:
                 interval=1/60 if speed!=0 else (1/12 if skip else 1/30)
                 self._next_video_draw=now+interval
                 self._update_image(context.emulator.get_current_screen_image())
+                if self._gpu_display is not None and self._gpu_display.active:
+                    self._next_video_draw=now+self._gpu_display.interval(speed,skip)
+            if self._gpu_display is not None and (not context.video or self.window.state()=='iconic' or not self.canvas.winfo_viewable()):
+                self._gpu_display.hide()
             if self._fullscreen and now>=self._next_fullscreen_status and self._exit_fullscreen_button is not None:
                 self._next_fullscreen_status=now+1
                 label=fullscreen_speed_label(speed,skip,context.video,context.emulator.get_current_fps())
-                self._exit_fullscreen_button.configure(text='Exit fullscreen (Y) | '+label)
+                self._exit_fullscreen_button.configure(text='Exit fullscreen (Y) | '+label+' | '+self.renderer_status())
             self._update_window()
-            if draw_start is not None and self._fullscreen and speed!=1:
+            if draw_start is not None and self._fullscreen and speed!=1 and not (self._gpu_display is not None and self._gpu_display.active):
                 # Measure resize, Tk upload and the synchronous GUI redraw together.
                 # A long draw must not make the next draw immediately due.
                 finished=time.monotonic()
@@ -444,6 +465,8 @@ class EmulatorScreen:
             self._stepping_mode_bound_keys.clear()
 
     def _generate_placeholder_image(self):
+        if self._gpu_display is not None:
+            self._gpu_display.hide()
         size = self._display_size()
         self._fullscreen_placeholder_size = size
         self._fullscreen_pixels = None
@@ -456,6 +479,16 @@ class EmulatorScreen:
         self._current_canvas_image_id = self.canvas.create_image(self.center_of_canvas, image=self.current_canvas_image, state="normal")
 
     def _update_image(self, image: PIL.Image):
+        if not context.debug and not self._use_opengl and self._gpu_display is not None:
+            if self._gpu_display.present(image):
+                # The native viewport owns scaling. Do not allocate a large Tk image.
+                if self._current_canvas_image_id:
+                    self.canvas.delete(self._current_canvas_image_id)
+                    self._current_canvas_image_id=None
+                self.current_canvas_image=None
+                self._placeholder_image=None
+                self._fullscreen_pixels=None
+                return
         size=self._display_size()
         photo=self.current_canvas_image
         if self._fullscreen and context.emulation_speed!=1:
@@ -496,6 +529,8 @@ class EmulatorScreen:
         self.canvas = Canvas(self.window, width=self.width * self._scale, height=self.height * self._scale)
         if not self._use_opengl:
             self.canvas.grid(sticky="NW", row=0, column=0)
+            if not context.debug:
+                self._gpu_display=GPUDisplay(self.canvas,self._renderer_mode)
 
         if not self._use_opengl and not context.debug:
             self.canvas.bind("<Double-Button-1>", self.toggle_fullscreen)

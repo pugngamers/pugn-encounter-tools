@@ -62,6 +62,19 @@ class EmulatorControls:
         self.emulator_menu.add_separator()
         self.emulator_menu.add_command(label="Toggle Fullscreen", accelerator="F11",
                                        command=lambda: self.window.event_generate("<<ToggleFullscreen>>"))
+        renderer_menu=Menu(self.emulator_menu,tearoff=0)
+        for label,mode in (("Automatic (recommended)","auto"),("GPU preferred (OpenGL)","gpu"),("CPU only","cpu")):
+            renderer_menu.add_command(label=label,command=lambda m=mode:context.gui._emulator_screen.set_renderer_mode(m))
+        renderer_menu.add_separator()
+        def renderer_details():
+            from tkinter import messagebox
+            screen=context.gui._emulator_screen
+            gpu=screen._gpu_display
+            detail=screen.renderer_status()
+            if gpu is not None and gpu.error:detail+='\nFallback reason: '+gpu.error
+            messagebox.showinfo('Display renderer',detail,parent=self.window)
+        renderer_menu.add_command(label="Current renderer…",command=renderer_details)
+        self.emulator_menu.add_cascade(label="Display renderer",menu=renderer_menu)
         self.emulator_menu.add_command(label="Edit Poké Balls…",command=self._edit_balls)
         self.emulator_menu.add_command(label="Method 1 RNG forecast (experimental)…",command=self._rng_forecast)
         self.emulator_menu.add_command(label="Hunting efficiency advice…",command=self._hunt_advice)
@@ -497,6 +510,8 @@ class EmulatorControls:
 
     def _update_stats(self):
         stats = []
+        screen=getattr(context.gui,'_emulator_screen',None)
+        if screen is not None:stats.append(screen.renderer_status())
         current_fps = context.emulator.get_current_fps()
         current_load = context.emulator.get_current_time_spent_in_bot_fraction()
         if current_fps:
