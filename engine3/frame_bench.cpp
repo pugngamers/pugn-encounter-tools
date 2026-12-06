@@ -731,7 +731,7 @@ static bool replay26_eligible(mCore* core,ExtendedState before,const Prediction&
 }
 static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::filesystem::path& output,bool self){
     replay22::Packet packet;packet.rom=rom;
-    std::map<std::string,uint64_t> reasons;uint64_t candidates=0,discarded=0,biosInstructions=0;uint longest=0,biosSegments=0,timedSegments=0;
+    std::map<std::string,uint64_t> reasons;uint64_t candidates=0,discarded=0,biosInstructions=0;uint longest=0,biosSegments=0,timedSegments=0,fenceSegments=0;
     for(uint frame:{0u,60u,300u,1200u}){
         if(self&&frame!=0u)break;
         Instance inst(rom,-1,state);
@@ -744,12 +744,13 @@ static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uin
         if(packet.bios.empty())packet.bios=std::move(bios);
         else require(packet.bios==bios,"native BIOS image differs between checkpoints");
         uint codeBytes=(uint)rom.size()|0x40000000u;
-        for(bool timed:{false,true})for(uint budget:{8u,32u,128u,256u}){
+        for(uint kind:{0u,1u,2u})for(uint budget:{8u,32u,128u,256u}){
+            bool timed=kind!=0u,fenced=kind==2u;
             uint captured=0;
             for(uint attempt=0;attempt<96u&&captured<(timed?1u:2u);++attempt){
                 for(uint skip=0,n=7u+(attempt*13u+budget+frame)%37u;skip<n;++skip)core->step(core);
                 ++candidates;replay22::Record r;r.frame=frame;r.budget=budget;
-                uint completed=0,elapsed=0;
+                uint completed=0,elapsed=0;bool fenceHit=false;
                 for(;completed<budget;++completed){
                     if(cpu->halted||cpu->cycles>=cpu->nextEvent){++reasons["native-event"];break;}
                     auto before=replay_state(core,0);uint pc=mapped_half_address(before.low.reserved);
@@ -767,20 +768,39 @@ static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uin
                             auto* gba=static_cast<GBA*>(core->board);
                             r.seq16=gba->memory.waitstatesSeq16[8];r.ns16=gba->memory.waitstatesNonseq16[8];
                             r.prefetch=gba->memory.prefetch?1u:0u;r.initialLast=gba->memory.lastPrefetchedPc;
+                            if(fenced)r.deadline=(uint)cpu->nextEvent-(uint)cpu->cycles;
                         }
+                    }
+                    if(fenced){
+                        uint remaining=(uint)cpu->nextEvent-(uint)cpu->cycles;
+                        if(!r.deadline||r.deadline>1048576u||elapsed>=r.deadline||remaining!=r.deadline-elapsed){
+                            ++reasons["fence-deadline-changed"];break;
+                        }
+                        uint shape=register_cycle_shape(before,op),cost=0u;
+                        if(shape!=0xffffffffu)cost=replay26_register_cost(before,p.s,op,r.seq16,r.ns16);
+                        else{
+                            bool activePrefetch=r.prefetch!=0u&&(pc>>24)>=8u;
+                            cost=memory_cycle_probe(core,before.padding==0u,op,pc,p,activePrefetch);
+                        }
+                        if(!cost){++reasons["fence-unsupported-cost"];break;}
+                        if(cost>=remaining){fenceHit=true;break;}
                     }
                     uint cpsr=(uint)cpu->cpsr.packed,cycles=(uint)cpu->cycles;core->step(core);
                     if(timed){
                         uint delta=(uint)cpu->cycles-cycles;
                         require(delta>0u&&delta<=128u,"unexpected native timed replay cycle delta");
                         elapsed+=delta;
+                        if(fenced&&(elapsed>=r.deadline||cpu->cycles>=cpu->nextEvent||
+                            (uint)cpu->nextEvent-(uint)cpu->cycles!=r.deadline-elapsed)){
+                            ++reasons["fence-native-boundary-changed"];break;
+                        }
                     }
                     if(bios_code_region(pc))++r.biosSteps;
                     if(((cpsr^(uint)cpu->cpsr.packed)&0x0fffffdfu)!=0u){++reasons["native-mode-or-control-change"];break;}
                 }
                 longest=std::max(longest,completed);
-                if(completed==budget){
-                    r.expected=replay_state(core,budget);
+                if((!fenced&&completed==budget)||(fenced&&fenceHit&&completed>0u)){
+                    r.expected=replay_state(core,completed);
                     if(!mapped_code_target(mapped_half_address(r.expected.low.reserved),r.expected.padding?4u:2u,codeBytes)){
                         ++reasons["native-unmapped-endpoint"];++discarded;continue;
                     }
@@ -788,17 +808,17 @@ static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uin
                     if(timed){
                         auto* gba=static_cast<GBA*>(core->board);
                         require(r.seq16==(uint)gba->memory.waitstatesSeq16[8]&&r.ns16==(uint)gba->memory.waitstatesNonseq16[8]&&r.prefetch==(gba->memory.prefetch?1u:0u),"wait configuration changed inside timed replay");
-                        r.expectedLast=gba->memory.lastPrefetchedPc;++timedSegments;
+                        r.expectedLast=gba->memory.lastPrefetchedPc;++timedSegments;if(fenced)++fenceSegments;
                     }
                     r.after=replay_ram(core);if(r.biosSteps){++biosSegments;biosInstructions+=r.biosSteps;}
                     packet.records.push_back(std::move(r));++captured;
-                }else ++discarded;
+                }else {++discarded;if(fenced&&completed==budget)++reasons["fence-not-reached"];if(fenced&&fenceHit&&!completed)++reasons["fence-zero-step"];}
             }
-            std::cout<<"CAPTURE frame="<<frame<<" budget="<<budget<<" timed="<<(timed?1:0)<<" segments="<<captured<<"\n";
+            std::cout<<"CAPTURE frame="<<frame<<" budget="<<budget<<" timed="<<(timed?1:0)<<" fenced="<<(fenced?1:0)<<" segments="<<captured<<"\n";
         }
     }
     for(const auto& r:reasons)std::cout<<"CAPTURE_STOP "<<r.first<<" count="<<r.second<<"\n";
-    std::cout<<"CAPTURE_SUMMARY candidates="<<candidates<<" discarded="<<discarded<<" selected="<<packet.records.size()<<" bios_segments="<<biosSegments<<" bios_instructions="<<biosInstructions<<" timed_segments="<<timedSegments<<" longest_candidate_steps="<<longest<<"\n";
+    std::cout<<"CAPTURE_SUMMARY candidates="<<candidates<<" discarded="<<discarded<<" selected="<<packet.records.size()<<" bios_segments="<<biosSegments<<" bios_instructions="<<biosInstructions<<" timed_segments="<<timedSegments<<" fence_segments="<<fenceSegments<<" longest_candidate_steps="<<longest<<"\n";
     require(!packet.records.empty(),"no eligible consecutive replay segments found");
     if(self)require(timedSegments>0u,"fixture captured no timed segments");
     replay22::write(output,packet);

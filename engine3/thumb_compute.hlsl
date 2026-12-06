@@ -151,18 +151,20 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
     ExtendedState s=extendedInitial[id.x];
     bool timedReplay=branchMode==14u;
     bool graphicsEnabled=branchMode>=4u;
-    uint base=id.x*(timedReplay?74245u:graphicsEnabled?74240u:73728u);
+    uint base=id.x*(timedReplay?74247u:graphicsEnabled?74240u:73728u);
     bool biosEnabled=branchMode==3u||branchMode==5u||timedReplay;
-    uint elapsed=0u,seq16=2u,ns16=4u,prefetch=0u,last=0u;
+    uint elapsed=0u,seq16=2u,ns16=4u,prefetch=0u,last=0u,deadline=0u,stopped=0u;
     if(timedReplay){
         elapsed=scratchRam[base+74240u];seq16=scratchRam[base+74241u];ns16=scratchRam[base+74242u];
         prefetch=scratchRam[base+74243u];last=scratchRam[base+74244u];
-        if(!replay26_config(seq16,ns16,prefetch)){s.low.fault=0xfffffffdu;extendedOutput[id.x]=s;return;}
+        deadline=scratchRam[base+74245u];stopped=scratchRam[base+74246u];
+        if(!replay26_config(seq16,ns16,prefetch)||stopped>1u||(stopped!=0u&&deadline==0u)){s.low.fault=0xfffffffdu;extendedOutput[id.x]=s;return;}
     }
     uint romLength=biosEnabled?length-8192u:length;
     uint biosFlag=biosEnabled?0x40000000u:0u;
     [loop] for(uint i=0;i<budget;++i){
-        if(s.low.fault!=0u)break;
+        if(s.low.fault!=0u||stopped!=0u)break;
+        if(timedReplay&&deadline!=0u&&elapsed>=deadline){stopped=1u;break;}
         uint pc=s.low.reserved,addressPC=mapped_half_address(pc);
         uint limit=romLength|0x80000000u|biosFlag,armLimit=(romLength>>1)|0x80000000u|biosFlag;
         if(s.padding>1u||!mapped_code_target(addressPC,s.padding==1u?4u:2u,romLength*2u|biosFlag)){
@@ -180,11 +182,12 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
         uint replayCost=0u,nextLast=last;
         if(timedReplay){
             if(register_cycle_shape(s,op)!=0xffffffffu){
-                if(!replay26_register_step(s,op,romLength,seq16,ns16,elapsed,last))break;
+                if(!replay26_register_step(s,op,romLength,seq16,ns16,elapsed,last,deadline,stopped))break;
                 continue;
             }
             replayCost=replay26_memory_cost(s,op,romLength,seq16,ns16,prefetch,nextLast);
             if(replayCost==0u||elapsed>0xffffffffu-replayCost){s.low.fault=0xfffffffdu;break;}
+            if(replay27_blocked(elapsed,replayCost,deadline)){stopped=1u;break;}
         }
         // BIOS data is only visible to code currently executing inside BIOS.
         uint dataLimit=romLength|(bios_code_region(addressPC)?biosFlag:0u)|(graphicsEnabled?0x20000000u:0u);
@@ -290,7 +293,7 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
         }
         if(timedReplay&&s.low.fault==0u){elapsed+=replayCost;last=nextLast;}
     }
-    if(timedReplay){scratchRam[base+74240u]=elapsed;scratchRam[base+74244u]=last;}
+    if(timedReplay){scratchRam[base+74240u]=elapsed;scratchRam[base+74244u]=last;scratchRam[base+74246u]=stopped;}
     extendedOutput[id.x]=s;
 }
 

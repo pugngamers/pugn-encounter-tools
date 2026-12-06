@@ -1559,8 +1559,13 @@ FN uint replay26_register_cost(ExtendedState before,ExtendedState after,uint op,
     if(seq>32u||targetSeq>32u||targetNs>32u)return 0u;
     return register_cycle_cost(shape,seq,targetSeq,targetNs);
 }
+// B27: exclusive cycle fence. Zero disables the fence. A blocked
+// instruction must not update any architectural or timing state.
+FN bool replay27_blocked(uint elapsed,uint cost,uint deadline){
+    return deadline!=0u&&(elapsed>=deadline||cost>=deadline-elapsed);
+}
 FN bool replay26_register_step(INOUT ExtendedState REF s,uint op,uint words,uint seq16,uint ns16,
-    INOUT uint REF elapsed,INOUT uint REF last){
+    INOUT uint REF elapsed,INOUT uint REF last,uint deadline,INOUT uint REF stopped){
     ExtendedState next=s;
     uint limit=words|0xc0000000u,armLimit=(words>>1)|0xc0000000u;
     if(s.padding==1u){
@@ -1574,6 +1579,7 @@ FN bool replay26_register_step(INOUT ExtendedState REF s,uint op,uint words,uint
     if(next.low.fault!=0u){s.low.fault=next.low.fault;return false;}
     uint cost=replay26_register_cost(s,next,op,seq16,ns16);
     if(cost==0u||elapsed>0xffffffffu-cost){s.low.fault=0xfffffffdu;return false;}
+    if(replay27_blocked(elapsed,cost,deadline)){stopped=1u;return false;}
     if((register_cycle_shape(s,op)&256u)!=0u)last=0u;
     s=next;elapsed+=cost;return true;
 }
