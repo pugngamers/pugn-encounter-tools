@@ -481,8 +481,14 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
                         const auto& cfg=gba->memory.dma[channel];
                         uint units=width==4u?(value&65535u):(uint)cfg.count;
                         if(!units)units=channel==3u?65536u:16384u;
-                        std::string route=std::to_string(channel)+":"+region_name(cfg.source)+"->"+region_name(cfg.dest)+
-                            (((control>>12)&3u)==0u?":immediate":":delayed");
+                        uint start=(control>>12)&3u;
+                        bool fifo=(channel==1u||channel==2u)&&(cfg.dest==0x040000a0u||cfg.dest==0x040000a4u);
+                        std::string route=std::to_string(channel)+":"+region_name(cfg.source)+"->"+
+                            (fifo?(cfg.dest==0x040000a0u?"FIFO-A":"FIFO-B"):region_name(cfg.dest))+
+                            (start==0u?":immediate":start==3u?":special":start==1u?":vblank":":hblank");
+                        // Special audio FIFO DMA services four words per request.
+                        // The programmed count is not the service length.
+                        if(fifo&&start==3u)units=4u;
                         auto& stat=dmaRoutes[route];++stat[0];stat[1]+=units;
                         stat[2]=std::max(stat[2],(uint64_t)units);
                         if(control&1024u)++stat[3];
@@ -610,7 +616,7 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     TraceCounts total;
     const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
     unsigned steps=self?4096:250000;
-    std::cout<<"B17 real ROM instruction trace: DMA source/destination diagnostics\n"
+    std::cout<<"B18 real ROM instruction trace: DMA routes and FIFO service lengths\n"
              <<"No GPU dispatch, full cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
     for(unsigned at:windows){
         auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio,blockRegions,cycleGroups,dmaControls,dmaRoutes);

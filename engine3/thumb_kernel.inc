@@ -1252,8 +1252,21 @@ FN uint dma17_mmio(ExtendedState s,uint op){
     decode_extended_bus(s,op,0u,address);
     return address==0x040000d4u||address==0x040000d8u||address==0x040000dcu?address:0xffffffffu;
 }
+// B18 bounded immutable primary cartridge source. Only incrementing
+// ROM transfers, aligned, entirely inside supplied image, excluding GPIO.
+FN bool dma18_rom_source(uint address,uint mode,uint bytes,uint count,uint words){
+    if(words==0u||words>0x1000000u||count==0u||count>4096u||mode!=0u||
+        address<0x08000000u||address>=0x0a000000u||(address&(bytes-1u))!=0u)return false;
+    uint off=address-0x08000000u,size=count*bytes,limit=words*2u;
+    if(off>=limit||size>limit-off)return false;
+    if(off<0xccu&&off+size>0xc4u)return false;
+    return true;
+}
+FN bool dma18_source(uint address,uint mode,uint bytes,uint count,uint words){
+    return dma_range(address,mode,bytes,count)||dma18_rom_source(address,mode,bytes,count,words);
+}
 FN bool dma17_program(INOUT ExtendedState REF s,INOUT ExtendedState REF hw,
-    INOUT ExtendedState REF d,uint op,uint fetchNonseq){
+    INOUT ExtendedState REF d,uint op,uint fetchNonseq,uint romWords){
     uint address=dma17_mmio(s,op);
     if(s.low.fault!=0u)return false;
     if(address==0xffffffffu||fetchNonseq>32u||(d.low.r[3]&0x8000u)!=0u){
@@ -1268,7 +1281,7 @@ FN bool dma17_program(INOUT ExtendedState REF s,INOUT ExtendedState REF hw,
         uint bytes=(control&1024u)!=0u?4u:2u,sm=(control>>7)&3u,dm=(control>>5)&3u;
         if((control&0x8000u)==0u||(control&~0xc5e0u)!=0u||
             count==0u||count>4096u||sm>=3u||dm>=3u||
-            !dma_range(next.low.r[0],sm,bytes,count)||
+            !dma18_source(next.low.r[0],sm,bytes,count,romWords)||
             !dma17_destination(next.low.r[1],dm,bytes,count)){
             s.low.fault=0xfffffffdu;return false;
         }
@@ -1280,11 +1293,19 @@ FN bool dma17_program(INOUT ExtendedState REF s,INOUT ExtendedState REF hw,
     if(clock.low.fault!=0u){s.low.fault=clock.low.fault;return false;}
     d=next;hw=clock;s.low.reserved+=1u;s.low.steps+=1u;return true;
 }
-FN bool dma17_beat(INOUT ExtendedState REF d,INOUT ExtendedState REF hw){
+FN bool dma17_beat(INOUT ExtendedState REF d,INOUT ExtendedState REF hw,uint romSeq16,uint romNonseq16,uint romSeq32,uint romNonseq32){
     ExtendedState next=d,clock=hw;
     uint control=d.low.r[3],bytes=(control&1024u)!=0u?4u:2u;
     uint region=d.low.r[1]>>24;
     uint extra=(bytes==4u&&(region==5u||region==6u))?1u:0u;
+    // Explicit fixed ROM waits, first beat nonsequential; next beats
+    // sequential except at 128 KiB boundaries. No native timing parity claim.
+    if(d.low.r[0]>=0x08000000u&&d.low.r[0]<0x0a000000u){
+        bool first=d.low.r[5]==0u||(d.low.r[0]&0x1ffffu)==0u;
+        uint wait=bytes==4u?(first?romNonseq32:romSeq32):(first?romNonseq16:romSeq16);
+        if(wait>32u)return false;
+        extra+=wait;
+    }
     uint cost=2u+dma_ram_wait(d.low.r[0],bytes)+dma_ram_wait(d.low.r[1],bytes)+extra;
     dma_finish_unit(next);next.low.r[6]+=extra;
     ext_write(clock,1u,cost);clock_advance(clock);

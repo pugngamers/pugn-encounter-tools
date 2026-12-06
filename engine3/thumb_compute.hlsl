@@ -295,7 +295,8 @@ void timed_main(uint3 id : SV_DispatchThreadID){
     if(id.x>=lanes)return;
     ExtendedState s=extendedInitial[id.x],hw=s;
     bool ramEnabled=branchMode>=6u;
-    bool dmaEnabled=branchMode==10u;
+    bool dmaEnabled=branchMode==10u||branchMode==11u;
+    bool romDmaEnabled=branchMode==11u;
     bool irqEnabled=branchMode==9u;
     bool ioEnabled=branchMode>=7u;
     bool controlEnabled=branchMode>=8u;
@@ -321,13 +322,18 @@ void timed_main(uint3 id : SV_DispatchThreadID){
                 uint a=d.low.r[0],dst=d.low.r[1],bytes=(d.low.r[3]&1024u)!=0u?4u:2u;
                 uint count=d.low.r[2],control=d.low.r[3],sm=(control>>7)&3u,dm=(control>>5)&3u;
                 if(count==0u||count>4096u||(control&~0xc5e0u)!=0u||sm>=3u||dm>=3u||
-                    !dma_range(a,sm,bytes,count)||!dma17_destination(dst,dm,bytes,count)){
+                    !dma18_source(a,sm,bytes,count,romDmaEnabled?words:0u)||!dma17_destination(dst,dm,bytes,count)){
                     s.low.fault=0xfffffffdu;break;
                 }
                 uint ix=base+20u+dma17_index(dst);
-                uint value=dma_read_unit(scratchRam[base+20u+block_index(a)],a,bytes);
+                uint value=0u;
+                if(a>=0x08000000u&&a<0x0a000000u){
+                    uint ri=4u+((a-0x08000000u)>>1);
+                    value=program[ri]&65535u;
+                    if(bytes==4u)value|=(program[ri+1u]&65535u)<<16;
+                }else value=dma_read_unit(scratchRam[base+20u+block_index(a)],a,bytes);
                 uint result=dma_write_unit(scratchRam[ix],value,dst,bytes);
-                if(!dma17_beat(d,hw)){s.low.fault=0xfffffffdu;break;}
+                if(!dma17_beat(d,hw,program[0],program[1],program[2],program[3])){s.low.fault=0xfffffffdu;break;}
                 scratchRam[ix]=result;continue;
             }
             if(d.low.r[4]!=0u){s.low.fault=0xfffffff6u;break;}
@@ -358,7 +364,7 @@ void timed_main(uint3 id : SV_DispatchThreadID){
         uint op=program[4u+pc]&65535u;
         if(s.padding==1u)op|=(program[5u+pc]&65535u)<<16;
         if(dmaEnabled&&dma17_mmio(s,op)!=0xffffffffu){
-            if(!dma17_program(s,hw,d,op,program[1]))break;
+            if(!dma17_program(s,hw,d,op,program[1],romDmaEnabled?words:0u))break;
         }else if(controlEnabled&&timer_control_address(s,op)!=0xffffffffu){
             if(!timed_timer_control_step(s,hw,op,program[1]))break;
         }else if(ioEnabled&&timed_io_address(s,op)!=0xffffffffu){

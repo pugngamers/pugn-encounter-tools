@@ -534,8 +534,9 @@ public:
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&dmaShader),"Create immediate DMA shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false,bool irqMode=false,bool timedIrq=false,bool dmaMode=false,bool timedDma=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false,bool irqMode=false,bool timedIrq=false,bool dmaMode=false,bool timedDma=false,bool romDma=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!romDma||timedDma,"invalid ROM DMA dimensions");
         require(!timedDma||(timedControl&&!timedIrq&&!dmaMode),"invalid timed DMA dimensions");
         require(!dmaMode||(ext&&fullRam&&ram&&budget&&!tiled&&!armMode&&!mixedMode&&!biosEnabled&&!clockMode&&!graphicsEnabled&&!timedMode&&!irqMode),"invalid DMA dimensions");
         require(!timedIrq||(timedControl&&program.size()>8196u&&((program.size()-8196u)&1u)==0u),"invalid timed IRQ dimensions");
@@ -592,7 +593,7 @@ public:
             ud.Buffer.NumElements=(UINT)gpuRam->size();
             check(device->CreateUnorderedAccessView(ramBuffer.Get(),&ud,&ramView),"Create RAM UAV");
         }
-        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),timedDma?10u:timedIrq?9u:timedControl?8u:timedIo?7u:timedMemory?6u:graphicsEnabled?(biosEnabled?5u:4u):biosEnabled?3u:tiled?2u:budget?1u:0u};
+        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),romDma?11u:timedDma?10u:timedIrq?9u:timedControl?8u:timedIo?7u:timedMemory?6u:graphicsEnabled?(biosEnabled?5u:4u):biosEnabled?3u:tiled?2u:budget?1u:0u};
         D3D11_BUFFER_DESC cd{};cd.ByteWidth=sizeof(params);cd.Usage=D3D11_USAGE_DEFAULT;cd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SUBRESOURCE_DATA pd{};pd.pSysMem=params;
         ComPtr<ID3D11Buffer> constants;check(device->CreateBuffer(&cd,&pd,&constants),"Create parameters");
@@ -1530,14 +1531,14 @@ int main(int argc,char** argv) try {
     for(size_t i=0;i<b17In.size();++i){
         auto& s=b17Expected[i];ExtendedState hw{},d{};d.padding=3u;
         for(uint op:{0x6018u,0x6059u,0x609au})
-            require(dma17_program(s,hw,d,op,4),"B17 MMIO setup");
+            require(dma17_program(s,hw,d,op,4,0u),"B17 MMIO setup");
         uint bytes=i==1?4u:2u;
         auto* mem=b17Mem.data()+i*b17Stride;
         for(uint n=0;n<3u;++n){
             uint a=d.low.r[0],dst=d.low.r[1],ix=20u+dma17_index(dst);
             uint value=dma_read_unit(mem[20u+block_index(a)],a,bytes);
             uint result=dma_write_unit(mem[ix],value,dst,bytes);
-            require(dma17_beat(d,hw),"B17 DMA beat");mem[ix]=result;
+            require(dma17_beat(d,hw,2,4,5,7),"B17 DMA beat");mem[ix]=result;
         }
         if(i==3){require(d.low.r[4]==0x800u,"B17 IRQ latch");s.low.fault=0xfffffff6u;}
         else require(timed_register_step(s,hw,0x3401u,4,2,4,5,7),"B17 resumed CPU");
@@ -1557,11 +1558,72 @@ int main(int argc,char** argv) try {
         auto before=s;before.low.fault=0;before.low.reserved=2;
         before.low.r[2]=0x90000003u;
         auto stopped=before;auto prior=d;auto priorClock=hw;
-        require(!dma17_program(stopped,hw,d,0x609au,4)&&stopped.low.fault==0xfffffffdu&&
+        require(!dma17_program(stopped,hw,d,0x609au,4,0u)&&stopped.low.fault==0xfffffffdu&&
             identical(prior,d)&&identical(priorClock,hw),"B17 unsupported delayed DMA atomic stop");
     }
     require(b17Mem==b17Known,"B17 known graphics/VRAM mirror contents");
     std::cout<<"B17 CPU verification: DMA3 MMIO setup, CPU stall, mirrored palette/OAM/VRAM writes, clock advancement, resume and completion IRQ stop matched known sequence.\n";
+    // B18: FireRed-sized 1200-unit ROM-to-IWRAM copies in both widths.
+    // Source at 0x08020000 exercises initial nonseq and immutable ROM bounds.
+    std::vector<uint> b18Program={2,4,5,7,0x6018u,0x6059u,0x609au,0x3401u};
+    constexpr uint b18Offset=0x20000u,b18Count=1200u;
+    constexpr uint b18Words=b18Offset/2u+b18Count*2u;
+    b18Program.resize(4u+b18Words,0u);
+    for(uint j=0;j<b18Count*2u;++j)b18Program[4u+b18Offset/2u+j]=(j*73u+0x1234u)&65535u;
+    std::vector<ExtendedState> b18Input(4);
+    std::vector<uint> b18Ram(b18Input.size()*b17Stride,0xdeadbeefu);
+    auto b18Expected=b18Input;auto b18Mem=b18Ram;auto b18Known=b18Ram;
+    for(size_t i=0;i<b18Input.size();++i){
+        auto& s=b18Input[i];s.low.r[0]=0x08000000u+b18Offset;
+        s.low.r[1]=0x03008000u;
+        s.low.r[2]=(i==0?0x80000000u:0x84000000u)|b18Count;
+        s.low.r[3]=0x040000d4u;
+        if(i==2)s.low.r[0]+=4u; // 32-bit copy crosses end.
+        if(i==3)s.low.r[0]=0x080000c4u; // GPIO, must reject.
+        ExtendedState hw{},d{};d.padding=3;
+        auto* original=b18Ram.data()+i*b17Stride;
+        b10Pack(hw,original);std::fill(original+b17Desc,original+b17Desc+8,0u);
+        auto* mem=b18Mem.data()+i*b17Stride;
+        auto* known=b18Known.data()+i*b17Stride;
+        std::copy(original,original+b17Stride,mem);std::copy(original,original+b17Stride,known);
+        auto next=s;
+        require(dma17_program(next,hw,d,0x6018u,4,b18Words)&&
+            dma17_program(next,hw,d,0x6059u,4,b18Words),"B18 address setup");
+        auto before=hw,prior=d;
+        bool started=dma17_program(next,hw,d,0x609au,4,b18Words);
+        if(i>=2){
+            require(!started&&next.low.fault==0xfffffffdu&&identical(hw,before)&&identical(d,prior),
+                "B18 ROM preflight atomic stop");
+        }else{
+            require(started,"B18 valid ROM setup");
+            uint bytes=i==0?2u:4u;
+            for(uint j=0;j<b18Count;++j){
+                uint ri=4u+((d.low.r[0]-0x08000000u)>>1);
+                uint value=b18Program[ri];
+                if(bytes==4u)value|=b18Program[ri+1u]<<16;
+                uint ix=20u+dma17_index(d.low.r[1]);
+                mem[ix]=dma_write_unit(mem[ix],value,d.low.r[1],bytes);
+                require(dma17_beat(d,hw,2,4,5,7),"B18 ROM beat");
+            }
+            // Independent known destination words, no shared address decoder.
+            uint words=i==0?b18Count/2u:b18Count;
+            for(uint w=0;w<words;++w){
+                uint lo=(2u*w*73u+0x1234u)&65535u;
+                uint hi=((2u*w+1u)*73u+0x1234u)&65535u;
+                known[20u+65536u+w]=lo|(hi<<16);
+            }
+            require(timed_register_step(next,hw,0x3401u,b18Words,2,4,5,7),"B18 resume");
+            uint elapsed=18u+3u+(i==0?4802u:8402u);
+            require(hw.low.reserved==elapsed&&ext_read(hw,0)==elapsed&&
+                d.low.r[6]==elapsed-21u&&d.low.r[5]==b18Count&&d.low.r[2]==0u&&
+                d.low.r[7]==1u&&next.low.steps==4u&&next.low.r[4]==1u,
+                "B18 known ROM transfer cycles");
+        }
+        b18Expected[i]=next;b10Pack(hw,mem);b10Pack(hw,known);
+        for(uint r=0;r<8;++r)mem[b17Desc+r]=known[b17Desc+r]=d.low.r[r];
+    }
+    require(b18Mem==b18Known,"B18 immutable ROM known destination contents");
+    std::cout<<"B18 CPU verification: 1200-unit halfword/word cartridge DMA into mirrored IWRAM, fixed wait costs, CPU resume, bounds/GPIO atomic rejection matched known sequence.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -1931,6 +1993,11 @@ int main(int argc,char** argv) try {
         compare(b17Expected,gpu.run(b17Partial,b17Program,1,&b17Actual,1,false,false,false,false,false,false,false,true,true,true,true,false,false,false,true));
         require(b17Actual==b17Mem,"B17 GPU partitioned DMA state mismatch");
         std::cout<<"B17 GPU verification: timed DMA3 MMIO activation, CPU stall, graphics/VRAM memory, clock and completion boundary matched known sequence.\n";
+        auto b18Actual=b18Ram;
+        // 3 setup + 1200 beats + 1 resumed instruction = 1204.
+        compare(b18Expected,gpu.run(b18Input,b18Program,301,&b18Actual,4,false,false,false,false,false,false,false,true,true,true,true,false,false,false,true,true));
+        require(b18Actual==b18Mem,"B18 GPU ROM DMA RAM/clock mismatch");
+        std::cout<<"B18 GPU verification: immutable cartridge DMA, 1200-unit halfword/word copies, private RAM, fixed clock costs, CPU resume and atomic invalid-range rejection matched across four dispatches.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
