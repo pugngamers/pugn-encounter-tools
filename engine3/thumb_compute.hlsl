@@ -439,14 +439,44 @@ void dma_main(uint3 id : SV_DispatchThreadID){
 // B19 two private audio queues and shared timer clock per lane. Read-only
 // work RAM at words 0..73727, queue records at 73728 and 73748.
 ExtendedState fifo19_load(uint base){
+    // FXC requires a fully initialized inout struct. Load every member
+    // directly rather than forcing an unroll of dynamic register setters.
     ExtendedState q;
-    [unroll] for(uint r=0u;r<15u;++r)ext_write(q,r,scratchRam[base+r]);
+    q.low.r[0]=scratchRam[base+0u];
+    q.low.r[1]=scratchRam[base+1u];
+    q.low.r[2]=scratchRam[base+2u];
+    q.low.r[3]=scratchRam[base+3u];
+    q.low.r[4]=scratchRam[base+4u];
+    q.low.r[5]=scratchRam[base+5u];
+    q.low.r[6]=scratchRam[base+6u];
+    q.low.r[7]=scratchRam[base+7u];
+    q.r8=scratchRam[base+8u];
+    q.r9=scratchRam[base+9u];
+    q.r10=scratchRam[base+10u];
+    q.r11=scratchRam[base+11u];
+    q.r12=scratchRam[base+12u];
+    q.sp=scratchRam[base+13u];
+    q.lr=scratchRam[base+14u];
     q.low.flags=scratchRam[base+15u];q.low.reserved=scratchRam[base+16u];
     q.low.steps=scratchRam[base+17u];q.low.fault=scratchRam[base+18u];q.padding=scratchRam[base+19u];
     return q;
 }
 void fifo19_save(uint base,ExtendedState q){
-    [unroll] for(uint r=0u;r<15u;++r)scratchRam[base+r]=ext_read(q,r);
+    scratchRam[base+0u]=q.low.r[0];
+    scratchRam[base+1u]=q.low.r[1];
+    scratchRam[base+2u]=q.low.r[2];
+    scratchRam[base+3u]=q.low.r[3];
+    scratchRam[base+4u]=q.low.r[4];
+    scratchRam[base+5u]=q.low.r[5];
+    scratchRam[base+6u]=q.low.r[6];
+    scratchRam[base+7u]=q.low.r[7];
+    scratchRam[base+8u]=q.r8;
+    scratchRam[base+9u]=q.r9;
+    scratchRam[base+10u]=q.r10;
+    scratchRam[base+11u]=q.r11;
+    scratchRam[base+12u]=q.r12;
+    scratchRam[base+13u]=q.sp;
+    scratchRam[base+14u]=q.lr;
     scratchRam[base+15u]=q.low.flags;scratchRam[base+16u]=q.low.reserved;
     scratchRam[base+17u]=q.low.steps;scratchRam[base+18u]=q.low.fault;scratchRam[base+19u]=q.padding;
 }
