@@ -5,7 +5,7 @@ struct State {
     uint flags; // NZCV = bits 3..0
     uint steps;
     uint fault; // zero, or unsupported opcode + 1
-    uint reserved;
+    uint reserved; // A2 branch mode: halfword program-counter index
 };
 
 FN uint nz(uint v) { return ((v >> 31) << 3) | (v == 0u ? 4u : 0u); }
@@ -88,4 +88,44 @@ FN void step(INOUT State REF s, uint op) {
         }
     }
     s.steps += 1u;
+}
+
+
+// Thumb conditional branch truth table, using NZCV in bits 3..0.
+FN bool branch_condition(uint condition, uint flags) {
+    bool n=(flags&8u)!=0u, z=(flags&4u)!=0u, c=(flags&2u)!=0u, v=(flags&1u)!=0u;
+    switch(condition) {
+        case 0u: return z; case 1u: return !z;
+        case 2u: return c; case 3u: return !c;
+        case 4u: return n; case 5u: return !n;
+        case 6u: return v; case 7u: return !v;
+        case 8u: return c && !z; case 9u: return !c || z;
+        case 10u: return n==v; case 11u: return n!=v;
+        case 12u: return !z && n==v; case 13u: return z || n!=v;
+        default: return false;
+    }
+}
+FN void branch_step(INOUT State REF s, uint op, uint words) {
+    if(s.fault!=0u)return;
+    uint pc=s.reserved;
+    if(pc>=words) {s.fault=0xfffffffeu;return;}
+    uint next=pc+1u;
+    if(op<=0xffffu && ((op&0xf800u)==0xe000u ||
+       ((op&0xf000u)==0xd000u && ((op>>8)&15u)<14u))) {
+        bool unconditional=(op&0xf800u)==0xe000u;
+        if(unconditional || branch_condition((op>>8)&15u,s.flags)) {
+            uint mask=unconditional?0x7ffu:0xffu;
+            uint sign=unconditional?0x400u:0x80u;
+            uint offset=op&mask;
+            // Sign extend in unsigned arithmetic. PC+2 halfwords is the
+            // architectural Thumb PC+4 byte base. Wrapped negative targets fail.
+            next=pc+2u+((offset^sign)-sign);
+        }
+        if(next>=words) {s.fault=0xfffffffeu;return;}
+        s.steps+=1u;
+    } else {
+        step(s,op);
+        if(s.fault!=0u)return;
+    }
+    s.reserved=next;
 }

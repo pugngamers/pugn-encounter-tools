@@ -41,13 +41,40 @@ static void vectors() {
     s={}; s.r[0]=7; step(s,0x2807); require(s.r[0]==7 && s.flags==6,"CMP no write");
     auto before=s; step(s,0xe000); require(s.fault==0xe001 && s.steps==before.steps,"unsupported stops");
     auto stopped=s; step(s,0x2000); require(identical(s,stopped),"fault is sticky");
+    // Independent truth-table masks indexed by the NZCV nibble.
+    const uint masks[]={0xf0f0,0x0f0f,0xcccc,0x3333,0xff00,0x00ff,0xaaaa,0x5555,
+                        0x0c0c,0xf3f3,0xaa55,0x55aa,0x0a05,0xf5fa};
+    for(uint cond=0;cond<14;++cond)for(uint flags=0;flags<16;++flags) {
+        s={};s.flags=flags;s.reserved=10;
+        branch_step(s,0xd000u|(cond<<8)|3u,64);
+        require(s.reserved==((masks[cond]&(1u<<flags))?15u:11u)&&s.flags==flags&&s.steps==1&&!s.fault,"conditional branch");
+    }
+    s={};s.reserved=4;branch_step(s,0xe7fa,8);
+    require(s.reserved==0&&s.steps==1&&!s.fault,"negative branch");
+    s={};branch_step(s,0xe7fc,8);
+    require(s.fault==0xfffffffeu&&s.steps==0,"negative out-of-range branch");
+    s={};branch_step(s,0xdf00,8);
+    require(s.fault==0xdf01u&&s.steps==0,"SWI unsupported");
+    s={};s.reserved=7;branch_step(s,0x2000,8);
+    require(s.reserved==8&&s.steps==1&&!s.fault,"next PC");
+    branch_step(s,0x2000,8);
+    require(s.fault==0xfffffffeu&&s.steps==1,"fetch bounds");
 }
-static std::vector<State> cpu_run(const std::vector<State>& in,const std::vector<uint>& program,unsigned workers) {
+static std::vector<State> cpu_run(const std::vector<State>& in,const std::vector<uint>& program,unsigned workers,uint budget=0) {
     auto out=in;
     workers=std::max(1u,std::min(workers,(unsigned)in.size()));
     auto work=[&](size_t first,size_t last) {
-        for(size_t i=first;i<last;++i)
-            for(uint op:program) { step(out[i],op); if(out[i].fault)break; }
+        for(size_t i=first;i<last;++i) {
+            auto& s=out[i];
+            if(budget==0) {
+                for(uint op:program) {step(s,op);if(s.fault)break;}
+            } else {
+                for(uint j=0;j<budget && !s.fault;++j) {
+                    if(s.reserved>=program.size()){s.fault=0xfffffffeu;break;}
+                    branch_step(s,program[s.reserved],(uint)program.size());
+                }
+            }
+        }
     };
     if(workers==1)work(0,in.size());
     else {
@@ -107,7 +134,7 @@ public:
         check(hr,"Compile compute shader");
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader),"Create compute shader");
     }
-    std::vector<State> run(const std::vector<State>& in,const std::vector<uint>& program) {
+    std::vector<State> run(const std::vector<State>& in,const std::vector<uint>& program,uint budget=0) {
         auto buffer=[&](UINT bytes,UINT stride,UINT bind,const void* data) {
             D3D11_BUFFER_DESC d{};d.ByteWidth=bytes;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=bind;
             d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;d.StructureByteStride=stride;
@@ -128,7 +155,7 @@ public:
         ud.Buffer.NumElements=(UINT)in.size();
         ComPtr<ID3D11UnorderedAccessView> outView;
         check(device->CreateUnorderedAccessView(dst.Get(),&ud,&outView),"Create UAV");
-        uint params[4]={(uint)in.size(),(uint)program.size(),0,0};
+        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),budget?1u:0u};
         D3D11_BUFFER_DESC cd{};cd.ByteWidth=sizeof(params);cd.Usage=D3D11_USAGE_DEFAULT;cd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SUBRESOURCE_DATA pd{};pd.pSysMem=params;
         ComPtr<ID3D11Buffer> constants;check(device->CreateBuffer(&cd,&pd,&constants),"Create parameters");
@@ -184,6 +211,23 @@ int main(int argc,char** argv) try {
     double parallelSeconds=seconds(start);report("Native CPU (parallel)",parallelSeconds,lanes,length);compare(reference,parallel);
     for(const auto& s:reference)require(s.fault==0&&s.steps==length,"incomplete CPU result");
     std::cout<<"CPU verification: "<<lanes<<" identical independent states\n";
+    // Same instruction stream, independent control flow: lanes begin with
+    // different loop counts then enter a second loop at different phases.
+    const std::vector<uint> branchProgram={0x2800,0xd002,0x3201,0x3801,0xe7fa,0x4063,0x3503,0xe7fc};
+    auto branchInput=input;
+    for(size_t i=0;i<branchInput.size();++i)branchInput[i].r[0]=(uint)(i%32);
+    std::cout<<"\nA2 divergent branch workload ("<<length<<" instructions per lane)\n";
+    start=Clock::now();auto branchRef=cpu_run(branchInput,branchProgram,1,(uint)length);
+    report("Branch CPU (one thread)",seconds(start),lanes,length);
+    start=Clock::now();auto branchParallel=cpu_run(branchInput,branchProgram,threads,(uint)length);
+    double branchCpuSeconds=seconds(start);
+    report("Branch CPU (parallel)",branchCpuSeconds,lanes,length);
+    compare(branchRef,branchParallel);
+    for(const auto& s:branchRef)require(s.fault==0&&s.steps==length&&s.reserved<branchProgram.size(),"incomplete branch result");
+    // Known program results independent of the shared CPU/shader semantics.
+    State known{};known.r[0]=1;
+    auto knownResult=cpu_run({known},branchProgram,1,7).front();
+    require(knownResult.r[0]==0&&knownResult.r[2]==1&&knownResult.reserved==5&&knownResult.steps==7&&!knownResult.fault,"branch program trace");
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -206,10 +250,26 @@ int main(int argc,char** argv) try {
         report(warp?"WARP software (best of 3)":"Hardware GPU (best of 3)",best,lanes,length);
         std::cout<<"Compute verification: every register, flag, step count and fault matched.\n";
         if(!warp)std::cout<<"Synthetic CPU-parallel/GPU ratio: "<<parallelSeconds/best<<"x (not game or hunt speed)\n";
+        std::vector<State> branchFaults(257);
+        for(size_t i=0;i<branchFaults.size();++i) {
+            branchFaults[i].reserved=(uint)(i%4);
+            branchFaults[i].flags=(uint)i&15;
+        }
+        const std::vector<uint> faultProgram={0xe7fc,0xdf00,0x2000,0xe7fe};
+        compare(cpu_run(branchFaults,faultProgram,1,9),gpu.run(branchFaults,faultProgram,9));
+        std::vector<double> timings;
+        for(int trial=0;trial<3;++trial) {
+            start=Clock::now();auto actual=gpu.run(branchInput,branchProgram,(uint)length);
+            double elapsed=seconds(start);compare(branchRef,actual);timings.push_back(elapsed);
+        }
+        std::sort(timings.begin(),timings.end());
+        report(warp?"Branch WARP (median of 3)":"Branch GPU (median of 3)",timings[1],lanes,length);
+        std::cout<<"Branch verification: every register, NZCV, PC, step count and fault matched.\n";
+        if(!warp)std::cout<<"Branch CPU-parallel/GPU ratio: "<<branchCpuSeconds/timings[1]<<"x (not game or hunt speed)\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
     }
-    std::cout<<"PASS: isolated Thumb ALU prototype; no GBA frames or encounters executed.\n";
+    std::cout<<"PASS: isolated Thumb ALU and branch prototype; no GBA frames or encounters executed.\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<"FAILED: "<<e.what()<<"\n";return 1; }

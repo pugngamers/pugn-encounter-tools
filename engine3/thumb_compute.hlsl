@@ -5,15 +5,18 @@
 StructuredBuffer<State> initial : register(t0);
 StructuredBuffer<uint> program : register(t1);
 RWStructuredBuffer<State> outputStates : register(u0);
-cbuffer Params : register(b0) { uint lanes; uint length; uint unused0; uint unused1; };
+cbuffer Params : register(b0) { uint lanes; uint length; uint budget; uint branchMode; };
 [numthreads(128,1,1)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= lanes) return;
     State s = initial[id.x];
     // Runtime loop; the shared register accessors use constant indices.
-    [loop] for (uint i=0; i<length; ++i) {
-        step(s,program[i]);
-        if (s.fault!=0u) break;
+    [loop] for (uint i=0; i<budget; ++i) {
+        uint pc=branchMode!=0u?s.reserved:i;
+        if(pc>=length) {s.fault=0xfffffffeu;break;}
+        if(branchMode!=0u)branch_step(s,program[pc],length);
+        else step(s,program[pc]);
+        if(s.fault!=0u) break;
     }
     outputStates[id.x] = s;
 }
