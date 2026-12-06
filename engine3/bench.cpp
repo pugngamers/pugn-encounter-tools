@@ -877,7 +877,7 @@ int main(int argc,char** argv) try {
         auto* mem=ramCodeInitial.data()+i*workramWords;
         auto base=block_index(address);
         mem[base]=0xe0004802u; // LDR r0,[PC,#8]; B +0 -> offset 6
-        mem[base+1]=0x473646c0u; // NOP; BX r6
+        mem[base+1]=0x473046c0u; // NOP; BX r6 (0x4700 | (6 << 3))
         mem[base+3]=0x12345678u+(uint)i; // literal
         mem[base+4]=0xe2800001u; // ADD
         mem[base+5]=0xe12fff1eu; // BX LR
@@ -886,6 +886,12 @@ int main(int argc,char** argv) try {
     auto ramCodeExpected=mixed_cpu(ramCodeInput,ramCodeRom,6,ramCodeExpectedMem);
     for(size_t i=0;i<ramCodeExpected.size();++i){
         auto& s=ramCodeExpected[i];
+        if(s.low.fault||s.low.steps!=6||s.padding!=1||s.low.reserved!=0||
+            s.low.r[0]!=0x12345679u+(uint)i){
+            std::cerr<<"B5 RAM-code lane "<<i<<" steps="<<s.low.steps<<" mode="<<s.padding
+                <<" pc=0x"<<std::hex<<mapped_half_address(s.low.reserved)
+                <<" r0=0x"<<s.low.r[0]<<" fault=0x"<<s.low.fault<<std::dec<<"\n";
+        }
         require(!s.low.fault&&s.low.steps==6&&s.padding==1&&s.low.reserved==0&&
             s.low.r[0]==0x12345679u+(uint)i,"B5 RAM-code known trace");
     }
