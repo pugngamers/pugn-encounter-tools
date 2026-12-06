@@ -1471,10 +1471,33 @@ FN uint replay25_data_wait(uint region,bool word,bool nonseq){
     if(region==12u)return word?(nonseq?13u:17u):(nonseq?4u:8u);
     return replay24_wait(region,word,nonseq);
 }
-FN uint replay25_memory_cost(ExtendedState s,uint op,uint words){
+// B26 configurable primary cartridge wait counts and persistent prefetch
+// cursor. The cursor is the pinned mGBA model's last prefetched PC, not
+// a physical FIFO implementation. Configuration is immutable per segment.
+FN bool replay26_config(uint seq16,uint ns16,uint enabled){
+    return (seq16==1u||seq16==2u)&&(ns16==2u||ns16==3u||ns16==4u||ns16==8u)&&enabled<=1u;
+}
+FN uint replay26_wait(uint region,bool word,bool nonseq,uint seq16,uint ns16){
+    if(region==8u||region==9u){
+        if(word)return nonseq?ns16+1u+seq16:2u*seq16+1u;
+        return nonseq?ns16:seq16;
+    }
+    return replay25_data_wait(region,word,nonseq);
+}
+FN uint replay26_stall(uint seq16,uint ns16,uint fetchNs,uint dataNs,uint load,
+    uint pipelinePC,INOUT uint REF last){
+    uint distance=last-pipelinePC,prior=distance<16u?distance>>1:0u;
+    uint capacity=8u-prior,stall=seq16+1u,loads=1u;
+    uint wait=dataNs+(load!=0u?2u:1u);
+    for(uint i=0u;i<7u&&stall<wait&&loads<capacity;++i){stall+=seq16;++loads;}
+    uint cost=prefetch_single_cycles(seq16,ns16,fetchNs,dataNs,load,pipelinePC,last);
+    last=pipelinePC+2u*(loads+prior-1u);return cost;
+}
+FN uint replay26_memory_cost(ExtendedState s,uint op,uint words,uint seq16,uint ns16,uint enabled,
+    INOUT uint REF last){
     if(s.padding>1u)return 0u;
     uint pc=mapped_half_address(s.low.reserved),region=pc>>24;
-    uint width=s.padding==1u?4u:2u,ns=replay24_wait(region,s.padding==1u,true);
+    uint width=s.padding==1u?4u:2u,ns=replay26_wait(region,s.padding==1u,true,seq16,ns16);
     if(ns>32u||((pc+width)>>24)!=region||
         !mapped_code_target(pc+width,width,words*2u|0x40000000u))return 0u;
     uint limit=words|(bios_code_region(pc)?0x40000000u:0u)|0x20000000u;
@@ -1508,18 +1531,49 @@ FN uint replay25_memory_cost(ExtendedState s,uint op,uint words){
         load=a.load;mask=a.mask;
     }else return 0u;
     uint dataRegion=address>>24;
-    uint dataNs=replay25_data_wait(dataRegion,mask==0xffffffffu,true);
+    uint dataNs=replay26_wait(dataRegion,mask==0xffffffffu,true,seq16,ns16);
     if(dataNs>32u)return 0u;
     if(count!=0u){
-        uint dataSeq=replay25_data_wait(dataRegion,true,false);
+        if(enabled!=0u&&region>=8u)return 0u; // block stalls not modeled
+        uint dataSeq=replay26_wait(dataRegion,true,false,seq16,ns16);
         if(dataSeq>32u)return 0u;
         uint cost=block_transfer_cycles(ns,dataSeq,dataNs,count,load);
         return cost<=128u?cost:0u;
     }
+    if(enabled!=0u&&region>=8u&&dataRegion<8u){
+        // Only ordinary Thumb single transfers in prefetch mode. The
+        // pipeline PC at the bus callback is architectural PC+4.
+        if(s.padding!=0u)return 0u;
+        return replay26_stall(seq16,ns16,ns,dataNs,load,pc+4u,last);
+    }
     return single_transfer_cycles(ns,dataNs,load);
 }
-FN uint replay25_cost(ExtendedState before,ExtendedState after,uint op,uint words){
-    if(register_cycle_shape(before,op)!=0xffffffffu)return replay24_cost(before,after,op);
-    if(before.padding!=after.padding||after.low.reserved!=before.low.reserved+(before.padding==1u?2u:1u))return 0u;
-    return replay25_memory_cost(before,op,words);
+FN uint replay26_register_cost(ExtendedState before,ExtendedState after,uint op,uint seq16,uint ns16){
+    uint region=mapped_half_address(before.low.reserved)>>24;
+    if(region!=(mapped_half_address(after.low.reserved)>>24))return 0u;
+    uint shape=register_cycle_shape(before,op);
+    if(shape==0xffffffffu)return 0u;
+    uint seq=replay26_wait(region,before.padding==1u,false,seq16,ns16);
+    uint targetSeq=replay26_wait(region,after.padding==1u,false,seq16,ns16);
+    uint targetNs=replay26_wait(region,after.padding==1u,true,seq16,ns16);
+    if(seq>32u||targetSeq>32u||targetNs>32u)return 0u;
+    return register_cycle_cost(shape,seq,targetSeq,targetNs);
+}
+FN bool replay26_register_step(INOUT ExtendedState REF s,uint op,uint words,uint seq16,uint ns16,
+    INOUT uint REF elapsed,INOUT uint REF last){
+    ExtendedState next=s;
+    uint limit=words|0xc0000000u,armLimit=(words>>1)|0xc0000000u;
+    if(s.padding==1u){
+        next.low.reserved>>=1;
+        if(arm_executes(next,op)&&(op&0x0ffffff0u)==0x012fff10u){
+            uint target=arm_reg(next,op&15u);next.low.reserved=s.low.reserved;
+            mixed_bx_target(next,target,limit);
+        }else{arm_step(next,op,armLimit);next.low.reserved*=2u;}
+    }else if((op&0xff87u)==0x4700u)mixed_bx_target(next,ext_read(next,(op>>3)&15u),limit);
+    else extended_step(next,op,limit);
+    if(next.low.fault!=0u){s.low.fault=next.low.fault;return false;}
+    uint cost=replay26_register_cost(s,next,op,seq16,ns16);
+    if(cost==0u||elapsed>0xffffffffu-cost){s.low.fault=0xfffffffdu;return false;}
+    if((register_cycle_shape(s,op)&256u)!=0u)last=0u;
+    s=next;elapsed+=cost;return true;
 }

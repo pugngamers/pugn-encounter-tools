@@ -146,7 +146,7 @@ static std::vector<ExtendedState> arm_ram_cpu(const std::vector<ExtendedState>& 
 static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in,
     const std::vector<uint>& code,uint budget,std::vector<uint>& ram,bool biosEnabled=false,bool graphicsEnabled=false,bool timedReplay=false){
     require(!timedReplay||(biosEnabled&&graphicsEnabled),"timed replay mode");
-    size_t stride=workramWords+(graphicsEnabled?512u:0u)+(timedReplay?1u:0u);
+    size_t stride=workramWords+(graphicsEnabled?512u:0u)+(timedReplay?5u:0u);
     require(ram.size()==in.size()*stride,"mixed RAM dimensions");
     require(!biosEnabled||code.size()>8192,"missing BIOS image");
     const uint romLength=(uint)code.size()-(biosEnabled?8192u:0u);
@@ -154,6 +154,7 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
     auto out=in;
     for(size_t i=0;i<out.size();++i){
         auto& s=out[i];auto* mem=ram.data()+i*stride;
+        if(timedReplay&&!replay26_config(mem[74241u],mem[74242u],mem[74243u])){s.low.fault=0xfffffffdu;continue;}
         for(uint j=0;j<budget&&!s.low.fault;++j){
             uint pc=s.low.reserved,words=romLength,addressPC=mapped_half_address(pc);
             uint limit=words|0x80000000u|biosFlag,armLimit=(words>>1)|0x80000000u|biosFlag;
@@ -169,14 +170,13 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                 op=code[fetchIndex]&65535u;
                 if(s.padding==1)op|=(code[fetchIndex+1]&65535u)<<16;
             }
-            uint replayCost=0u;
+            uint replayCost=0u,nextLast=timedReplay?mem[74244u]:0u;
             if(timedReplay){
                 if(register_cycle_shape(s,op)!=0xffffffffu){
-                    uint unused=0u;
-                    if(!replay24_step(s,op,romLength,0u,unused,mem[74240u]))break;
+                    if(!replay26_register_step(s,op,romLength,mem[74241u],mem[74242u],mem[74240u],mem[74244u]))break;
                     continue;
                 }
-                replayCost=replay25_memory_cost(s,op,romLength);
+                replayCost=replay26_memory_cost(s,op,romLength,mem[74241u],mem[74242u],mem[74243u],nextLast);
                 if(!replayCost||mem[74240u]>0xffffffffu-replayCost){s.low.fault=0xfffffffdu;break;}
             }
             uint dataLimit=romLength|(bios_code_region(addressPC)?biosFlag:0u)|(graphicsEnabled?0x20000000u:0u);
@@ -267,7 +267,7 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                     }
                 } else extended_step(s,op,limit);
             }
-            if(timedReplay&&!s.low.fault)mem[74240u]+=replayCost;
+            if(timedReplay&&!s.low.fault){mem[74240u]+=replayCost;mem[74244u]=nextLast;}
         }
     }
     return out;
@@ -612,7 +612,7 @@ public:
         ComPtr<ID3D11Buffer> ramBuffer;
         ComPtr<ID3D11UnorderedAccessView> ramView;
         if(ram) {
-            require(ram->size()==in.size()*(fifoMode?73768u:timedMemory?(timedDma?(unifiedMode?(integratedAudio?98890u:98850u):98844u):workramWords+(timedIrq?26u:20u)):fullRam?workramWords+(graphicsEnabled?512u:0u)+(timedReplay?1u:0u):ramWords)&&budget>0,"invalid GPU RAM dimensions");
+            require(ram->size()==in.size()*(fifoMode?73768u:timedMemory?(timedDma?(unifiedMode?(integratedAudio?98890u:98850u):98844u):workramWords+(timedIrq?26u:20u)):fullRam?workramWords+(graphicsEnabled?512u:0u)+(timedReplay?5u:0u):ramWords)&&budget>0,"invalid GPU RAM dimensions");
             ramBuffer=buffer((UINT)(gpuRam->size()*sizeof(uint)),sizeof(uint),D3D11_BIND_UNORDERED_ACCESS,gpuRam->data());
             ud.Buffer.NumElements=(UINT)gpuRam->size();
             check(device->CreateUnorderedAccessView(ramBuffer.Get(),&ud,&ramView),"Create RAM UAV");
@@ -675,16 +675,20 @@ static int replay_bench(const std::filesystem::path& path,const std::filesystem:
     (void)shader;(void)warp;(void)adapter;
     require(cpuOnly,"GPU replay requires Windows");
 #endif
-    uint total=0,matched=0,cpuMatched=0,maxBudget=0;uint64_t instructions=0,wordsCompared=0,biosMatched=0;uint biosSegments=0,timedTotal=0,timedMatched=0;uint64_t nativeCycleTotal=0;
+    uint total=0,matched=0,cpuMatched=0,maxBudget=0;uint64_t instructions=0,wordsCompared=0,biosMatched=0;uint biosSegments=0,timedTotal=0,timedMatched=0;uint64_t nativeCycleTotal=0;uint prefetchTotal=0,prefetchMatched=0;
     for(bool timed:{false,true})for(uint budget:{8u,32u,128u,256u}){
-        size_t stride=replay22::stride+(timed?1u:0u);
+        size_t stride=replay22::stride+(timed?5u:0u);
         std::vector<ExtendedState> in,expected;
-        std::vector<uint> ram,expectedRam,frames,biosSteps,cycles;
+        std::vector<uint> ram,expectedRam,frames,biosSteps,cycles,prefetchFlags;
         for(const auto& r:packet.records)if(r.budget==budget&&(r.nativeCycles!=0u)==timed){
             in.push_back(r.initial);expected.push_back(r.expected);frames.push_back(r.frame);biosSteps.push_back(r.biosSteps);
             ram.insert(ram.end(),r.before.begin(),r.before.end());expectedRam.insert(expectedRam.end(),r.after.begin(),r.after.end());
             cycles.push_back(r.nativeCycles);
-            if(timed){ram.push_back(0u);expectedRam.push_back(r.nativeCycles);}
+            if(timed){
+                ram.insert(ram.end(),{0u,r.seq16,r.ns16,r.prefetch,r.initialLast});
+                expectedRam.insert(expectedRam.end(),{r.nativeCycles,r.seq16,r.ns16,r.prefetch,r.expectedLast});
+                prefetchFlags.push_back(r.prefetch);
+            }
         }
         if(in.empty())continue;
         auto cpuRam=ram;auto cpu=mixed_cpu(in,code,budget,cpuRam,true,true,timed);
@@ -701,15 +705,17 @@ static int replay_bench(const std::filesystem::path& path,const std::filesystem:
             bool registers=identical(actual[i],expected[i]);
             bool memory=std::equal(actualRam.begin()+start,actualRam.begin()+start+replay22::stride,expectedRam.begin()+start);
             bool timing=!timed||actualRam[start+replay22::stride]==cycles[i];
-            bool ok=registers&&memory&&timing;
-            if(timed){++timedTotal;nativeCycleTotal+=cycles[i];if(ok&&cpuOk)++timedMatched;}
+            bool cursor=!timed||std::equal(actualRam.begin()+start+replay22::stride+1u,actualRam.begin()+start+stride,expectedRam.begin()+start+replay22::stride+1u);
+            bool ok=registers&&memory&&timing&&cursor;
+            if(timed){++timedTotal;nativeCycleTotal+=cycles[i];if(ok&&cpuOk)++timedMatched;
+                if(prefetchFlags[i]){++prefetchTotal;if(ok&&cpuOk)++prefetchMatched;}}
             ++total;if(cpuOk)++cpuMatched;
             if(ok){++matched;instructions+=budget;maxBudget=std::max(maxBudget,budget);if(biosSteps[i]){++biosSegments;biosMatched+=biosSteps[i];}}
             wordsCompared+=replay22::stride;
             std::cout<<"REPLAY frame="<<frames[i]<<" budget="<<budget<<" bios_steps="<<biosSteps[i]<<" cpu="<<(cpuOk?"match":"mismatch")
                 <<" registers="<<(registers?"match":"mismatch")<<" memory="<<(memory?"match":"mismatch")
                 <<" completed="<<actual[i].low.steps<<" fault="<<(actual[i].low.fault?1:0);
-            if(timed)std::cout<<" native_cycles="<<cycles[i]<<" modeled_cycles="<<actualRam[start+replay22::stride]<<" timing="<<(timing?"match":"mismatch");
+            if(timed)std::cout<<" native_cycles="<<cycles[i]<<" modeled_cycles="<<actualRam[start+replay22::stride]<<" timing="<<(timing?"match":"mismatch")<<" prefetch_enabled="<<prefetchFlags[i]<<" prefetch_state="<<(cursor?"match":"mismatch");
             std::cout<<"\n";
         }
     }
@@ -719,7 +725,7 @@ static int replay_bench(const std::filesystem::path& path,const std::filesystem:
     bool ok=total>0&&total==matched&&total==cpuMatched;
     std::cout<<(ok?"PASS: selected consecutive instruction replay matched native endpoints.":"FAIL: replay mismatch; do not enable offload.")
         <<" Event-free segments only; no frames, encounters or hunt throughput.\n";
-    std::cout<<"TIMED_REPLAY_SUMMARY selected="<<timedTotal<<" matched="<<timedMatched<<" native_cycles="<<nativeCycleTotal<<" (fixed-wait subset; no event scheduling)\n";
+    std::cout<<"TIMED_REPLAY_SUMMARY selected="<<timedTotal<<" matched="<<timedMatched<<" native_cycles="<<nativeCycleTotal<<" prefetch_enabled_segments="<<prefetchTotal<<" prefetch_enabled_matched="<<prefetchMatched<<" (bounded wait/prefetch subset; no event scheduling)\n";
     return ok?0:2;
 }
 
@@ -1939,7 +1945,7 @@ int main(int argc,char** argv) try {
     std::cout<<"B21 CPU verification: independently counted pending timer samples, exact audio bytes, dual refills, overflow accounting and atomic invalid-source rejection matched known sequence.\n";
     // B25: known Thumb literal + RAM blocks and ARM palette blocks +
     // immutable ROM word. Default ROM fetch wait counts; no prefetch.
-    constexpr size_t b25Stride=74241u;
+    constexpr size_t b25Stride=74245u;
     std::vector<uint> b25Code(32u+8192u,0u);
     b25Code[0]=0x4803u;b25Code[1]=0xc105u;b25Code[2]=0xcb30u;b25Code[3]=0x3601u;
     b25Code[8]=0x5678u;b25Code[9]=0x1234u;
@@ -1951,7 +1957,10 @@ int main(int argc,char** argv) try {
     b25In[1].low.r[0]=0x89abcdefu;b25In[1].low.r[1]=b25In[1].low.r[3]=0x05000000u;
     b25In[1].low.r[2]=0x11223344u;b25In[1].low.r[7]=0x08000010u;
     std::vector<uint> b25Ram(2u*b25Stride,0xdeadbeefu);
-    b25Ram[74240u]=b25Ram[b25Stride+74240u]=0u;
+    for(size_t i=0;i<2u;++i){
+        auto at=i*b25Stride+74240u;
+        b25Ram[at]=0u;b25Ram[at+1u]=2u;b25Ram[at+2u]=4u;b25Ram[at+3u]=0u;b25Ram[at+4u]=0u;
+    }
     auto b25Expected=b25In;auto b25Mem=b25Ram;
     auto& bt=b25Expected[0];
     bt.low.r[0]=bt.low.r[4]=0x12345678u;bt.low.r[5]=0x11223344u;
@@ -1973,6 +1982,34 @@ int main(int argc,char** argv) try {
     compare(b25BadExpected,mixed_cpu(b25BadIn,b25BadCode,1,b25BadCpu,true,true,true));
     require(b25BadCpu==b25BadRam,"B25 unsupported block changed memory or elapsed cycles");
     std::cout<<"B25 CPU verification: timed mapped literals, RAM/palette blocks, immutable ROM reads, exact 32/48-cycle totals and atomic PC block rejection matched known trace.\n";
+    std::vector<uint> b26Code(16u+8192u,0u);
+    b26Code[0]=0x6808u;b26Code[1]=0x681au;b26Code[2]=0xe000u;b26Code[4]=0x3401u;
+    std::vector<ExtendedState> b26In(2);
+    std::vector<uint> b26Ram(2u*b25Stride,0u);
+    for(size_t i=0;i<2u;++i){
+        b26In[i].low.r[1]=0x03000000u;b26In[i].low.r[3]=0x02000000u;
+        auto base=i*b25Stride;
+        b26Ram[base]=0x12345678u;b26Ram[base+65536u]=0xabcdef01u;
+        b26Ram[base+74241u]=i?2u:1u;b26Ram[base+74242u]=i?4u:3u;b26Ram[base+74243u]=1u;
+    }
+    auto b26Mid=b26In;auto b26MidRam=b26Ram;
+    for(size_t i=0;i<2u;++i){
+        b26Mid[i].low.r[0]=0xabcdef01u;b26Mid[i].low.r[2]=0x12345678u;
+        b26Mid[i].low.reserved=2u;b26Mid[i].low.steps=2u;
+        b26MidRam[i*b25Stride+74240u]=i?6u:4u;
+        b26MidRam[i*b25Stride+74244u]=i?0x0800000au:0x08000010u;
+    }
+    auto b26Expected=b26Mid;auto b26Mem=b26MidRam;
+    for(size_t i=0;i<2u;++i){
+        b26Expected[i].low.r[4]=1u;b26Expected[i].low.reserved=5u;b26Expected[i].low.steps=4u;
+        b26Mem[i*b25Stride+74240u]=i?20u:14u;b26Mem[i*b25Stride+74244u]=0u;
+    }
+    auto b26CpuMem=b26Ram;
+    compare(b26Mid,mixed_cpu(b26In,b26Code,2,b26CpuMem,true,true,true));
+    require(b26CpuMem==b26MidRam,"B26 persistent prefetch cursor/cycles");
+    compare(b26Expected,mixed_cpu(b26Mid,b26Code,2,b26CpuMem,true,true,true));
+    require(b26CpuMem==b26Mem,"B26 branch prefetch reset");
+    std::cout<<"B26 CPU verification: configurable primary ROM waits, persistent prefetch cursor, 14/20-cycle totals and branch reset matched known trace.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -2388,6 +2425,15 @@ int main(int argc,char** argv) try {
         compare(b25BadExpected,gpu.run(b25BadIn,b25BadCode,1,&b25BadActual,1,false,true,false,true,true,false,true,false,false,false,false,false,false,false,false,false,false,false,false,true));
         require(b25BadActual==b25BadRam,"B25 GPU unsupported block changed memory or elapsed cycles");
         std::cout<<"B25 GPU verification: timed literals, RAM/palette block transfers, ROM reads, fixed cycle totals and atomic PC block rejection matched across resident dispatches.\n";
+        auto b26Actual=b26Ram;
+        compare(b26Mid,gpu.run(b26In,b26Code,2,&b26Actual,1,false,true,false,true,true,false,true,false,false,false,false,false,false,false,false,false,false,false,false,true));
+        require(b26Actual==b26MidRam,"B26 GPU prefetch cursor mismatch");
+        compare(b26Expected,gpu.run(b26Mid,b26Code,2,&b26Actual,1,false,true,false,true,true,false,true,false,false,false,false,false,false,false,false,false,false,false,false,true));
+        require(b26Actual==b26Mem,"B26 GPU branch reset mismatch");
+        b26Actual=b26Ram;
+        compare(b26Expected,gpu.run(b26In,b26Code,2,&b26Actual,2,false,true,false,true,true,false,true,false,false,false,false,false,false,false,false,false,false,false,false,true));
+        require(b26Actual==b26Mem,"B26 resident prefetch mismatch");
+        std::cout<<"B26 GPU verification: configurable wait counts, persistent prefetch cursor and branch reset matched known trace across resident dispatches.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif

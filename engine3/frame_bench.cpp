@@ -708,24 +708,26 @@ static std::vector<uint> replay_ram(mCore* core){
     return m;
 }
 // Fixed wait eligibility; native cycle delta is measured only after stepping.
-static bool replay25_eligible(mCore* core,ExtendedState before,const Prediction& p,uint op,uint words){
+static bool replay26_eligible(mCore* core,ExtendedState before,const Prediction& p,uint op,uint words){
     auto* cpu=static_cast<ARMCore*>(core->cpu);auto* gba=static_cast<GBA*>(core->board);
-    uint region=mapped_half_address(before.low.reserved)>>24;
-    uint shape=register_cycle_shape(before,op);
-    uint cost=replay25_cost(before,p.s,op,words);
-    if(!cost)return false;
+    uint seq16=gba->memory.waitstatesSeq16[8],ns16=gba->memory.waitstatesNonseq16[8];
+    uint enabled=gba->memory.prefetch?1u:0u,last=gba->memory.lastPrefetchedPc;
+    if(!replay26_config(seq16,ns16,enabled))return false;
+    uint region=mapped_half_address(before.low.reserved)>>24,shape=register_cycle_shape(before,op);
+    if(region!=(mapped_half_address(p.s.low.reserved)>>24))return false;
     bool arm=before.padding==1u;
-    // Register/control timing does not use the memory-stall formula.
-    // Cartridge-prefetch memory transfers are still excluded.
-    if(region>=8u&&gba->memory.prefetch&&shape==0xffffffffu)return false;
-    if((uint)(arm?cpu->memory.activeSeqCycles32:cpu->memory.activeSeqCycles16)!=replay24_wait(region,arm,false)||
-       (uint)(arm?cpu->memory.activeNonseqCycles32:cpu->memory.activeNonseqCycles16)!=replay24_wait(region,arm,true))return false;
+    if((uint)(arm?cpu->memory.activeSeqCycles32:cpu->memory.activeSeqCycles16)!=replay26_wait(region,arm,false,seq16,ns16)||
+       (uint)(arm?cpu->memory.activeNonseqCycles32:cpu->memory.activeNonseqCycles16)!=replay26_wait(region,arm,true,seq16,ns16))return false;
     if(shape!=0xffffffffu){
         bool targetArm=p.s.padding==1u;
-        return (uint)(targetArm?cpu->memory.activeSeqCycles32:cpu->memory.activeSeqCycles16)==replay24_wait(region,targetArm,false)&&
-            (uint)(targetArm?cpu->memory.activeNonseqCycles32:cpu->memory.activeNonseqCycles16)==replay24_wait(region,targetArm,true);
+        return replay26_register_cost(before,p.s,op,seq16,ns16)!=0u&&
+            (uint)(targetArm?cpu->memory.activeSeqCycles32:cpu->memory.activeSeqCycles16)==replay26_wait(region,targetArm,false,seq16,ns16)&&
+            (uint)(targetArm?cpu->memory.activeNonseqCycles32:cpu->memory.activeNonseqCycles16)==replay26_wait(region,targetArm,true,seq16,ns16);
     }
-    return memory_cycle_probe(core,!arm,op,mapped_half_address(before.low.reserved),p)==cost;
+    if(before.padding!=p.s.padding||p.s.low.reserved!=before.low.reserved+(arm?2u:1u))return false;
+    uint cost=replay26_memory_cost(before,op,words,seq16,ns16,enabled,last);
+    bool prefetch=enabled!=0u&&region>=8u;
+    return cost!=0u&&memory_cycle_probe(core,!arm,op,mapped_half_address(before.low.reserved),p,prefetch)==cost;
 }
 static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::filesystem::path& output,bool self){
     replay22::Packet packet;packet.rom=rom;
@@ -758,8 +760,15 @@ static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uin
                     auto p=predict(core,rom,before.padding==0u,pc,op);
                     if(!p.eligible||p.flagMask!=15u){++reasons[p.eligible?"undefined-flags":p.group];break;}
                     if(!mapped_code_target(mapped_half_address(p.s.low.reserved),p.s.padding?4u:2u,codeBytes)){++reasons["unmapped-target"];break;}
-                    if(timed&&!replay25_eligible(core,before,p,op,(uint)rom.size()/2u)){++reasons[register_cycle_shape(before,op)==0xffffffffu?"timing-memory-or-waits":"timing-register-or-waits"];break;}
-                    if(completed==0u){r.initial=before;r.before=replay_ram(core);}
+                    if(timed&&!replay26_eligible(core,before,p,op,(uint)rom.size()/2u)){++reasons[register_cycle_shape(before,op)==0xffffffffu?"timing-memory-or-waits":"timing-register-or-waits"];break;}
+                    if(completed==0u){
+                        r.initial=before;r.before=replay_ram(core);
+                        if(timed){
+                            auto* gba=static_cast<GBA*>(core->board);
+                            r.seq16=gba->memory.waitstatesSeq16[8];r.ns16=gba->memory.waitstatesNonseq16[8];
+                            r.prefetch=gba->memory.prefetch?1u:0u;r.initialLast=gba->memory.lastPrefetchedPc;
+                        }
+                    }
                     uint cpsr=(uint)cpu->cpsr.packed,cycles=(uint)cpu->cycles;core->step(core);
                     if(timed){
                         uint delta=(uint)cpu->cycles-cycles;
@@ -775,7 +784,12 @@ static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uin
                     if(!mapped_code_target(mapped_half_address(r.expected.low.reserved),r.expected.padding?4u:2u,codeBytes)){
                         ++reasons["native-unmapped-endpoint"];++discarded;continue;
                     }
-                    r.nativeCycles=timed?elapsed:0u;if(timed)++timedSegments;
+                    r.nativeCycles=timed?elapsed:0u;
+                    if(timed){
+                        auto* gba=static_cast<GBA*>(core->board);
+                        require(r.seq16==(uint)gba->memory.waitstatesSeq16[8]&&r.ns16==(uint)gba->memory.waitstatesNonseq16[8]&&r.prefetch==(gba->memory.prefetch?1u:0u),"wait configuration changed inside timed replay");
+                        r.expectedLast=gba->memory.lastPrefetchedPc;++timedSegments;
+                    }
                     r.after=replay_ram(core);if(r.biosSteps){++biosSegments;biosInstructions+=r.biosSteps;}
                     packet.records.push_back(std::move(r));++captured;
                 }else ++discarded;

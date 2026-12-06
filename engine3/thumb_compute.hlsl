@@ -151,10 +151,14 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
     ExtendedState s=extendedInitial[id.x];
     bool timedReplay=branchMode==14u;
     bool graphicsEnabled=branchMode>=4u;
-    uint base=id.x*(timedReplay?74241u:graphicsEnabled?74240u:73728u);
+    uint base=id.x*(timedReplay?74245u:graphicsEnabled?74240u:73728u);
     bool biosEnabled=branchMode==3u||branchMode==5u||timedReplay;
-    uint elapsed=0u;
-    if(timedReplay)elapsed=scratchRam[base+74240u];
+    uint elapsed=0u,seq16=2u,ns16=4u,prefetch=0u,last=0u;
+    if(timedReplay){
+        elapsed=scratchRam[base+74240u];seq16=scratchRam[base+74241u];ns16=scratchRam[base+74242u];
+        prefetch=scratchRam[base+74243u];last=scratchRam[base+74244u];
+        if(!replay26_config(seq16,ns16,prefetch)){s.low.fault=0xfffffffdu;extendedOutput[id.x]=s;return;}
+    }
     uint romLength=biosEnabled?length-8192u:length;
     uint biosFlag=biosEnabled?0x40000000u:0u;
     [loop] for(uint i=0;i<budget;++i){
@@ -173,14 +177,13 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
             op=program[fetchIndex]&65535u;
             if(s.padding==1u)op|=(program[fetchIndex+1u]&65535u)<<16;
         }
-        uint replayCost=0u;
+        uint replayCost=0u,nextLast=last;
         if(timedReplay){
             if(register_cycle_shape(s,op)!=0xffffffffu){
-                uint unused=0u;
-                if(!replay24_step(s,op,romLength,0u,unused,elapsed))break;
+                if(!replay26_register_step(s,op,romLength,seq16,ns16,elapsed,last))break;
                 continue;
             }
-            replayCost=replay25_memory_cost(s,op,romLength);
+            replayCost=replay26_memory_cost(s,op,romLength,seq16,ns16,prefetch,nextLast);
             if(replayCost==0u||elapsed>0xffffffffu-replayCost){s.low.fault=0xfffffffdu;break;}
         }
         // BIOS data is only visible to code currently executing inside BIOS.
@@ -285,9 +288,9 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
                 }
             } else extended_step(s,op,limit);
         }
-        if(timedReplay&&s.low.fault==0u)elapsed+=replayCost;
+        if(timedReplay&&s.low.fault==0u){elapsed+=replayCost;last=nextLast;}
     }
-    if(timedReplay)scratchRam[base+74240u]=elapsed;
+    if(timedReplay){scratchRam[base+74240u]=elapsed;scratchRam[base+74244u]=last;}
     extendedOutput[id.x]=s;
 }
 
