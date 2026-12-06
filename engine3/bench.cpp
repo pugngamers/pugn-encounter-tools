@@ -103,6 +103,24 @@ static std::vector<ExtendedState> extended_cpu(const std::vector<ExtendedState>&
     }
     return out;
 }
+static std::vector<ExtendedState> arm_cpu(const std::vector<ExtendedState>& in,
+    const std::vector<uint>& code,uint budget,unsigned workers=1){
+    auto out=in;
+    workers=std::max(1u,std::min(workers,(unsigned)out.size()));
+    auto work=[&](size_t first,size_t last){
+        for(size_t i=first;i<last;++i)for(uint j=0;j<budget&&!out[i].low.fault;++j){
+            auto& s=out[i];
+            if(s.low.reserved>=code.size()){s.low.fault=0xfffffffeu;break;}
+            arm_step(s,code[s.low.reserved],(uint)code.size());
+        }
+    };
+    if(workers==1)work(0,out.size());else{
+        std::vector<std::thread> ts;
+        for(unsigned i=0;i<workers;++i)ts.emplace_back(work,out.size()*i/workers,out.size()*(i+1)/workers);
+        for(auto& t:ts)t.join();
+    }
+    return out;
+}
 static void vectors() {
     // Verify layout round trip, padding, and tile boundary independently of D3D.
     std::vector<uint> flat(129*ramWords);
@@ -284,7 +302,7 @@ static void check(HRESULT hr,const char* message) {
 class DirectCompute {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader;
+    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader;
 public:
     explicit DirectCompute(const std::filesystem::path& source,bool warp,int adapterIndex) {
         ComPtr<IDXGIAdapter1> adapter;
@@ -335,14 +353,21 @@ public:
         if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
         check(hr,"Compile extended Thumb shader");
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&extendedShader),"Create extended Thumb shader");
+        code.Reset();errors.Reset();
+        hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
+            "arm_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+        if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
+        check(hr,"Compile ARM shader");
+        check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&armShader),"Create ARM shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
-        require(!ext||(fullRam&&ram&&budget),"extended mode requires mapped RAM");
+        require(!armMode||(ext&&!ram&&budget),"ARM mode dimensions");
+        require(!ext||armMode||(fullRam&&ram&&budget),"extended mode requires mapped RAM");
         require(!fullRam||(ram&&!tiled&&in.size()<=256),"mapped RAM work limit");
         require(dispatches>=1&&dispatches<=4&&(!tiled||ram)&&
-                (dispatches==1||(ram&&budget>0)),"invalid resident compute parameters");
+                (dispatches==1||((ram||armMode)&&budget>0)),"invalid resident compute parameters");
         std::vector<uint> packedRam;
         if(tiled)packedRam=tile_ram(*ram,in.size());
         auto* gpuRam=tiled?&packedRam:ram;
@@ -389,7 +414,7 @@ public:
         ID3D11ShaderResourceView* views[]={ext?nullptr:inView.Get(),codeView.Get(),ext?inView.Get():nullptr};
         ID3D11UnorderedAccessView* outputs[]={ext?nullptr:outView.Get(),ramView.Get(),ext?outView.Get():nullptr};
         ID3D11Buffer* cb[]={constants.Get()};
-        context->CSSetShader(ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
+        context->CSSetShader(armMode?armShader.Get():ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
         context->CSSetConstantBuffers(0,1,cb);
         ID3D11ShaderResourceView* emptyViews[3]={};ID3D11UnorderedAccessView* emptyOut[3]={};
         // Immediate context orders the dispatches. Unbind both views between
@@ -584,6 +609,31 @@ int main(int argc,char** argv) try {
         expected.low.fault=(i==2||i==3)?0xfffffffeu:0xfffffffdu;
         require(identical(expected,blockFaultRef[i]),"A8 fault changed state");
     }
+    // A9 bounded ARM program, including taken/not-taken conditions, BL/BX.
+    // 0 MOV r0,#5; 1 SUBS r0,#1; 2 BNE 1; 3 BL 6; 4 B 0;
+    // 5 unused; 6 ADD r8,r8,#1; 7 BX LR.
+    const std::vector<uint> armCode={0xe3a00005u,0xe2500001u,0x1afffffdu,
+        0xeb000001u,0xeafffffau,0xe1a00000u,0xe2888001u,0xe12fff1eu};
+    ExtendedState armKnown{};armKnown.r8=41;
+    auto armTrace=arm_cpu({armKnown},armCode,15).front();
+    require(!armTrace.low.fault&&armTrace.low.steps==15&&armTrace.low.reserved==0&&
+        armTrace.low.r[0]==0&&armTrace.r8==42&&armTrace.lr==0x08000010u&&
+        armTrace.low.flags==6,"A9 ARM known subroutine trace");
+    ExtendedState sh{};sh.low.r[1]=1;sh.low.flags=2;
+    arm_step(sh,0xe1b00061u,16); // MOVS r0,r1,RRX
+    require(sh.low.r[0]==0x80000000u&&sh.low.flags==10,"ARM RRX flags");
+    arm_step(sh,0xe3b02480u,16); // MOVS r2,#0x80000000
+    require(sh.low.r[2]==0x80000000u&&sh.low.flags==10,"ARM rotated immediate");
+    auto armBad=sh;armBad.low.r[1]=0x08000001u;
+    arm_step(armBad,0xe12fff11u,16);
+    require(armBad.low.fault==0xfffffffcu&&armBad.low.steps==sh.low.steps,"ARM to Thumb switch blocked");
+    size_t armLanes=std::min<size_t>(lanes,65536);
+    std::vector<ExtendedState> armInput(armLanes);
+    for(size_t i=0;i<armLanes;++i){armInput[i].r8=(uint)i;armInput[i].low.flags=(uint)i&15;}
+    uint armBudget=(uint)std::min<size_t>(length,512);
+    auto armExpected=arm_cpu(armInput,armCode,armBudget*3);
+    for(const auto& s:armExpected)require(!s.low.fault&&s.low.steps==armBudget*3,"ARM incomplete");
+    std::cout<<"A9 CPU ARM verification: conditions, rotated operands, flags and subroutine trace matched.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -756,10 +806,42 @@ int main(int argc,char** argv) try {
         compare(blockFaultRef,gpu.run(blockFaults,blockFaultCode,1,&blockGpuFaultRam,3,false,true));
         require(blockGpuFaultRam==blockFaultRam,"A8 GPU preflight RAM mismatch");
         std::cout<<"A8 GPU verification: literal loads, PUSH/POP PC, STMIA/LDMIA and atomic faults matched.\n";
+        // Exercise all 16 ARM DP groups and varied shifter encodings as isolated
+        // operations. This catches transient flag or register discrepancies.
+        std::vector<ExtendedState> armProbe(129);
+        for(size_t i=0;i<armProbe.size();++i){
+            auto& s=armProbe[i];s.low.flags=(uint)i&15;
+            s.low.r[1]=rng();s.low.r[2]=rng();s.low.r[3]=(uint)i;
+        }
+        uint armCases=0;
+        for(uint k=0;k<16;++k)for(uint shift=0;shift<4;++shift)for(uint form=0;form<3;++form){
+            uint op=0xe0100000u|(k<<21)|((k==13||k==15)?0u:0x10000u);
+            if(form==0)op|=0x02000000u|(shift<<8)|0x81u;
+            else if(form==1)op|=(shift<<5)|2u;
+            else op|=0x310u|(shift<<5)|2u;
+            std::vector<uint> one={op};
+            compare(arm_cpu(armProbe,one,1),gpu.run(armProbe,one,1,nullptr,1,false,false,true));
+            ++armCases;
+        }
+        std::vector<double> armCpuTimes,armGpuTimes;
+        for(int trial=0;trial<3;++trial){
+            auto began=Clock::now();
+            auto cpu=arm_cpu(armInput,armCode,armBudget*3,threads);
+            armCpuTimes.push_back(seconds(began));compare(armExpected,cpu);
+            began=Clock::now();
+            auto actual=gpu.run(armInput,armCode,armBudget,nullptr,3,false,false,true);
+            armGpuTimes.push_back(seconds(began));compare(armExpected,actual);
+        }
+        std::sort(armCpuTimes.begin(),armCpuTimes.end());std::sort(armGpuTimes.begin(),armGpuTimes.end());
+        report("ARM CPU parallel (median of 3)",armCpuTimes[1],armLanes,armBudget*3);
+        report(warp?"ARM WARP (median of 3)":"ARM GPU (median of 3)",armGpuTimes[1],armLanes,armBudget*3);
+        if(!warp)std::cout<<"ARM CPU-parallel/GPU ratio: "<<armCpuTimes[1]/armGpuTimes[1]<<"x (synthetic only)\n";
+        std::cout<<"A9 GPU ARM verification: "<<armCases*armProbe.size()<<" isolated states and "
+                 <<armLanes<<" resident subroutine lanes matched.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
     }
-    std::cout<<"PASS: extended Thumb block transfers and bounded literal pool prototype; no GBA frames or encounters executed.\n";
+    std::cout<<"PASS: Thumb and isolated ARM data processing prototype; no GBA frames or encounters executed.\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<"FAILED: "<<e.what()<<"\n";return 1; }

@@ -399,3 +399,110 @@ FN void apply_literal(INOUT ExtendedState REF s,uint op,uint lo,uint hi){
     write_reg(s.low,(op>>8)&7u,(lo&0xffffu)|((hi&0xffffu)<<16));
     s.low.steps+=1u;s.low.reserved+=1u;
 }
+
+
+// A9 ARM-mode prototype: same extended register storage, separate word-index PC.
+FN uint arm_pc(ExtendedState s){return 0x08000008u+4u*s.low.reserved;}
+FN uint arm_reg(ExtendedState s,uint r){return r==15u?arm_pc(s):ext_read(s,r);}
+FN bool arm_jump(INOUT ExtendedState REF s,uint target,uint words){
+    target&=~3u;
+    if(target<0x08000000u||((target-0x08000000u)>>2)>=words){
+        s.low.fault=0xfffffffeu;return false;
+    }
+    s.low.reserved=(target-0x08000000u)>>2;s.low.steps+=1u;return true;
+}
+struct ArmShift {uint value;uint carry;};
+FN ArmShift arm_shift(uint value,uint kind,uint n,uint carry,bool reg){
+    ArmShift a;a.value=value;a.carry=carry;
+    if(n==0u&&reg)return a;
+    if(kind==0u){
+        if(n==0u)return a;
+        if(n<32u){a.carry=(value>>(32u-n))&1u;a.value=value<<n;}
+        else {a.carry=n==32u?value&1u:0u;a.value=0u;}
+    } else if(kind==1u){
+        if(n==0u)n=32u;
+        if(n<32u){a.carry=(value>>(n-1u))&1u;a.value=value>>n;}
+        else {a.carry=n==32u?value>>31:0u;a.value=0u;}
+    } else if(kind==2u){
+        if(n==0u)n=32u;
+        if(n<32u){
+            a.carry=(value>>(n-1u))&1u;a.value=value>>n;
+            if((value>>31)!=0u)a.value|=0xffffffffu<<(32u-n);
+        } else {a.carry=value>>31;a.value=0u-a.carry;}
+    } else {
+        if(n==0u){a.carry=value&1u;a.value=(value>>1)|(carry<<31);}
+        else {n&=31u;if(n!=0u)a.value=(value>>n)|(value<<(32u-n));a.carry=a.value>>31;}
+    }
+    return a;
+}
+FN bool arm_dp_opcode(uint op){
+    if((op&0x0c000000u)!=0u)return false;
+    uint k=(op>>21)&15u;
+    if(k>=8u&&k<=11u&&(op&0x00100000u)==0u)return false;
+    if((op&0x02000000u)==0u&&(op&0x90u)==0x90u)return false;
+    // Do not accept ARMv5 or miscellaneous encodings through the DP decoder.
+    if(k>=8u&&k<=11u&&((op>>12)&15u)!=0u)return false;
+    if((k==13u||k==15u)&&((op>>16)&15u)!=0u)return false;
+    return true;
+}
+FN void arm_step(INOUT ExtendedState REF s,uint op,uint words){
+    if(s.low.fault!=0u)return;
+    if(s.low.reserved>=words){s.low.fault=0xfffffffeu;return;}
+    uint cond=op>>28;
+    if(cond==15u){s.low.fault=0xfffffffbu;return;}
+    if(cond!=14u&&!branch_condition(cond,s.low.flags)){
+        s.low.reserved+=1u;s.low.steps+=1u;return;
+    }
+    if((op&0x0e000000u)==0x0a000000u){
+        uint imm=op&0x00ffffffu;
+        uint target=arm_pc(s)+(((imm^0x00800000u)-0x00800000u)<<2);
+        uint link=arm_pc(s)-4u;
+        if(arm_jump(s,target,words)&&(op&0x01000000u)!=0u)s.lr=link;
+        return;
+    }
+    if((op&0x0ffffff0u)==0x012fff10u){
+        uint target=arm_reg(s,op&15u);
+        if((target&1u)!=0u){s.low.fault=0xfffffffcu;return;}
+        arm_jump(s,target,words);return;
+    }
+    if(!arm_dp_opcode(op)){s.low.fault=0xfffffffbu;return;}
+    uint kind=(op>>21)&15u,rn=(op>>16)&15u,rd=(op>>12)&15u;
+    bool setFlags=(op&0x00100000u)!=0u;
+    bool test=kind>=8u&&kind<=11u;
+    if(rd==15u&&setFlags&&!test){s.low.fault=0xfffffffbu;return;} // SPSR restore unavailable
+    uint a=arm_reg(s,rn),carry=(s.low.flags>>1)&1u;
+    ArmShift sh;
+    if((op&0x02000000u)!=0u){
+        uint n=((op>>8)&15u)*2u;
+        sh.value=op&255u;sh.carry=carry;
+        if(n!=0u){sh.value=(sh.value>>n)|(sh.value<<(32u-n));sh.carry=sh.value>>31;}
+    } else {
+        bool reg=(op&16u)!=0u;
+        uint rm=op&15u,rs=(op>>8)&15u;
+        if(reg&&(rm==15u||rs==15u||rn==15u)){s.low.fault=0xfffffffbu;return;}
+        uint n=reg?(arm_reg(s,rs)&255u):((op>>7)&31u);
+        sh=arm_shift(arm_reg(s,rm),(op>>5)&3u,n,carry,reg);
+    }
+    uint b=sh.value,v=0u,f=0u;
+    bool arithmetic=false;
+    if(kind==0u||kind==8u)v=a&b;
+    else if(kind==1u||kind==9u)v=a^b;
+    else if(kind==2u||kind==10u){v=a-b;f=sub_flags(a,b,v);arithmetic=true;}
+    else if(kind==3u){v=b-a;f=sub_flags(b,a,v);arithmetic=true;}
+    else if(kind==4u||kind==11u){v=a+b;f=add_flags(a,b,v);arithmetic=true;}
+    else if(kind==5u){
+        uint partial=a+b;v=partial+carry;
+        f=nz(v)|((partial<a||v<partial)?2u:0u)|((~(a^b)&(a^v))>>31);arithmetic=true;
+    } else if(kind==6u||kind==7u){
+        uint lhs=kind==6u?a:b,rhs=kind==6u?b:a,borrow=1u-carry;
+        v=lhs-rhs-borrow;
+        f=nz(v)|((lhs>rhs||(lhs==rhs&&borrow==0u))?2u:0u)|(((lhs^rhs)&(lhs^v))>>31);arithmetic=true;
+    } else if(kind==12u)v=a|b;
+    else if(kind==13u)v=b;
+    else if(kind==14u)v=a&~b;
+    else v=~b;
+    if(!test&&rd==15u){arm_jump(s,v,words);return;}
+    if(!test)ext_write(s,rd,v);
+    if(setFlags||test)s.low.flags=arithmetic?f:nz(v)|(sh.carry<<1)|(s.low.flags&1u);
+    s.low.reserved+=1u;s.low.steps+=1u;
+}

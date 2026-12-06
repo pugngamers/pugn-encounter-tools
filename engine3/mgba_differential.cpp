@@ -3,6 +3,7 @@
 #include "thumb_cpu.hpp"
 #include <mgba/internal/arm/arm.h>
 #include <mgba/internal/arm/isa-thumb.h>
+#include <mgba/internal/arm/isa-arm.h>
 #include <mgba/internal/gba/gba.h>
 #include <mgba/internal/gba/memory.h>
 #include <iostream>
@@ -79,6 +80,36 @@ int main() {
         }
     }
     std::cout<<"PASS: "<<upperCount<<" upper-register/SP/address/BL-prefix comparisons against mGBA (no timing)\n";
+    // A9 independent ARM instruction handler comparisons. AL condition here;
+    // branch/condition sequencing is covered by the benchmark known trace.
+    uint64_t armCount=0;
+    const uint shiftEdges[]={0,1,7,31,32,33,63,64,255,256,0x80000000u,0xffffffffu};
+    for(uint kind=0;kind<16;++kind)for(uint set=0;set<2;++set)for(uint form=0;form<3;++form)
+    for(uint shift=0;shift<4;++shift)for(uint trial=0;trial<128;++trial){
+        if(kind>=8&&kind<=11&&!set)continue;
+        ExtendedState s{};s.low.reserved=2;s.low.flags=trial&15;
+        s.low.r[1]=trial<12?shiftEdges[trial]:rng();
+        s.low.r[2]=trial<12?shiftEdges[11-trial]:rng();
+        s.low.r[3]=shiftEdges[trial%12];
+        uint op=0xe0000000u|(kind<<21)|(set<<20)|((kind==13||kind==15)?0u:0x10000u);
+        if(form==0)op|=0x02000000u|((trial&15)<<8)|(rng()&255u);
+        else if(form==1)op|=((trial&31)<<7)|(shift<<5)|2u;
+        else op|=0x310u|(shift<<5)|2u;
+        ARMCore core{};
+        for(uint r=0;r<16;++r)core.gprs[r]=(int32_t)arm_reg(s,r);
+        core.cpsr.packed=(int32_t)(s.low.flags<<28);
+        arm_step(s,op,128);
+        _armTable[((op>>16)&0xff0u)|((op>>4)&15u)](&core,op);
+        for(uint r=0;r<15;++r)if(arm_reg(s,r)!=(uint)core.gprs[r]){
+            std::cerr<<"ARM register mismatch opcode "<<std::hex<<op<<" r"<<r<<" trial "<<trial<<"\n";return 1;
+        }
+        if(s.low.fault||s.low.flags!=((uint)core.cpsr.packed>>28)||s.low.steps!=1||s.low.reserved!=3){
+            std::cerr<<"ARM flags/control mismatch opcode "<<std::hex<<op<<" trial "<<trial
+                <<" ours "<<s.low.flags<<" reference "<<((uint)core.cpsr.packed>>28)<<"\n";return 1;
+        }
+        ++armCount;
+    }
+    std::cout<<"PASS: "<<armCount<<" ARM data processing comparisons against mGBA (no timing)\n";
     // Independent upstream memory implementation, actual Thumb opcode dispatch.
     // Pass null timing pointers to the upstream bus; no event scheduling claims.
     auto gba=std::make_unique<GBA>();
