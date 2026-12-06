@@ -215,7 +215,20 @@ FN uint apply_memory(INOUT State REF s,MemoryAccess a,uint oldWord) {
 FN bool workram_opcode(uint op) {
     return memory_opcode(op)||(op<=0xffffu&&(op&0xf000u)==0x5000u);
 }
-FN MemoryAccess decode_workram(State s,uint op) {
+// B4: bounded immutable cartridge data reads. The shared image uses one
+// uint per halfword. Exclude EEPROM/e-reader region and GPIO header words.
+// No cartridge writes or out-of-image/open-bus reads.
+FN bool rom_data_region(uint address){uint region=address>>24;return region>=8u&&region<=12u;}
+FN uint rom_data_word(uint address,uint halfwords){
+    if(!rom_data_region(address))return 0xffffffffu;
+    uint offset=address&0x01fffffcu;
+    if(offset==0xc4u||offset==0xc8u)return 0xffffffffu;
+    uint index=offset>>1;
+    if(index>=halfwords||halfwords-index<2u)return 0xffffffffu;
+    return index>>1;
+}
+FN uint rom_join_word(uint lo,uint hi){return (lo&65535u)|((hi&65535u)<<16);}
+FN MemoryAccess decode_workram_bus(State s,uint op,uint romHalfwords,INOUT uint REF busAddress) {
     MemoryAccess a;
     a.wordIndex=0u;a.shift=0u;a.mask=0u;a.rd=op&7u;a.load=0u;a.valid=0u;a.rotate=0u;
     uint size=4u, offset=0u;
@@ -233,17 +246,23 @@ FN MemoryAccess decode_workram(State s,uint op) {
         a.load=(op>>11)&1u;
     }
     uint address=base+offset; // ARM register address addition wraps at 32 bits
+    busAddress=address;
     uint region=address>>24;
-    if(region!=2u&&region!=3u)return a;
+    uint romWord=rom_data_word(address,romHalfwords);
+    bool cartridge=a.load!=0u&&romWord!=0xffffffffu;
+    if(region!=2u&&region!=3u&&!cartridge)return a;
     // ARM7 stores align down; unsigned unaligned loads rotate the aligned value.
     // LDRSH at an odd address behaves as a signed byte load.
     if(a.load==2u&&size==2u&&(address&1u)!=0u)size=1u;
     if(a.load==1u)a.rotate=(address&(size-1u))*8u;
     address&=~(size-1u);
-    uint physical=region==2u?(address&0x3ffffu):0x40000u+(address&0x7fffu);
+    uint physical=cartridge?(address&0x01ffffffu):region==2u?(address&0x3ffffu):0x40000u+(address&0x7fffu);
     a.wordIndex=physical>>2;a.shift=(physical&3u)*8u;
     a.mask=size==4u?0xffffffffu:(size==2u?0xffffu:0xffu);
     a.valid=1u;return a;
+}
+FN MemoryAccess decode_workram(State s,uint op){
+    uint address=0xffffffffu;return decode_workram_bus(s,op,0u,address);
 }
 FN uint apply_workram(INOUT State REF s,MemoryAccess a,uint oldWord) {
     if(a.load==2u) {
@@ -343,16 +362,19 @@ FN void extended_step(INOUT ExtendedState REF s,uint op,uint words) {
 FN bool extended_memory_opcode(uint op) {
     return workram_opcode(op)||(op<=0xffffu&&(op&0xf000u)==0x9000u);
 }
-FN MemoryAccess decode_extended_memory(ExtendedState s,uint op) {
+FN MemoryAccess decode_extended_bus(ExtendedState s,uint op,uint romHalfwords,INOUT uint REF busAddress) {
     if((op&0xf000u)==0x9000u) {
         // Convert SP-relative word transfer into an equivalent mapped address
         // decode without changing any of the architectural registers.
         State temp=s.low;
         temp.r[1]=s.sp+((op&255u)<<2);
         uint equivalent=0x6008u|((op&0x0800u))|((op>>8)&7u);
-        return decode_workram(temp,equivalent);
+        return decode_workram_bus(temp,equivalent,romHalfwords,busAddress);
     }
-    return decode_workram(s.low,op);
+    return decode_workram_bus(s.low,op,romHalfwords,busAddress);
+}
+FN MemoryAccess decode_extended_memory(ExtendedState s,uint op){
+    uint address=0xffffffffu;return decode_extended_bus(s,op,0u,address);
 }
 
 
@@ -561,13 +583,14 @@ FN bool arm_transfer_opcode(uint op){
     return (op&0x0c000000u)==0x04000000u||
         ((op&0x0e000090u)==0x00000090u&&(op&0x60u)!=0u);
 }
-FN ArmTransfer arm_decode_transfer(ExtendedState s,uint op){
+FN ArmTransfer arm_decode_bus(ExtendedState s,uint op,uint romHalfwords,INOUT uint REF busAddress){
     ArmTransfer t;
     t.rd=(op>>12)&15u;t.rn=(op>>16)&15u;t.load=(op>>20)&1u;
     t.writeback=0u;t.nextBase=0u;t.index=0u;t.shift=0u;t.mask=0u;t.rotate=0u;t.valid=0u;
     bool pre=(op&0x01000000u)!=0u,up=(op&0x00800000u)!=0u,wb=(op&0x00200000u)!=0u;
     t.writeback=(!pre||wb)?1u:0u;
-    if(t.rn==15u||t.rd==15u||(!pre&&wb)||(t.load!=0u&&t.writeback!=0u&&t.rn==t.rd))return t;
+    if((t.rn==15u&&(romHalfwords==0u||t.writeback!=0u||t.load==0u))||t.rd==15u||
+        (!pre&&wb)||(t.load!=0u&&t.writeback!=0u&&t.rn==t.rd))return t;
     uint size=4u,offset=0u;
     if((op&0x0c000000u)==0x04000000u){
         size=(op&0x00400000u)!=0u?1u:4u;
@@ -591,14 +614,19 @@ FN ArmTransfer arm_decode_transfer(ExtendedState s,uint op){
     uint base=arm_reg(s,t.rn);
     t.nextBase=up?base+offset:base-offset;
     uint address=pre?t.nextBase:base;
-    uint region=address>>24;
-    if(region!=2u&&region!=3u)return t;
+    busAddress=address;
+    uint region=address>>24,romWord=rom_data_word(address,romHalfwords);
+    bool cartridge=t.load!=0u&&romWord!=0xffffffffu;
+    if(region!=2u&&region!=3u&&!cartridge)return t;
     if(t.load==2u&&size==2u&&(address&1u)!=0u)size=1u;
     if(t.load==1u)t.rotate=(address&(size-1u))*8u;
     address&=~(size-1u);
-    t.index=block_index(address);t.shift=(address&3u)*8u;
+    t.index=cartridge?romWord:block_index(address);t.shift=(address&3u)*8u;
     t.mask=size==4u?0xffffffffu:size==2u?65535u:255u;
     t.valid=1u;return t;
+}
+FN ArmTransfer arm_decode_transfer(ExtendedState s,uint op){
+    uint address=0xffffffffu;return arm_decode_bus(s,op,0u,address);
 }
 FN uint arm_apply_transfer(INOUT ExtendedState REF s,ArmTransfer t,uint oldWord){
     uint result=oldWord;

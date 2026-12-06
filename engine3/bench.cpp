@@ -172,9 +172,13 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                     }
                 } else if(arm_executes(s,op)&&arm_mul_opcode(op))arm_multiply(s,op);
                 else if(arm_executes(s,op)&&arm_transfer_opcode(op)){
-                    auto t=arm_decode_transfer(s,op);
+                    uint address=0xffffffffu;
+                    auto t=arm_decode_bus(s,op,words,address);
                     if(!t.valid)s.low.fault=0xfffffffdu;
-                    else{
+                    else if(rom_data_region(address)){
+                        auto index=t.index*2;
+                        arm_apply_transfer(s,t,rom_join_word(code[index],code[index+1]));
+                    } else{
                         auto value=arm_apply_transfer(s,t,mem[t.index]);
                         if(!t.load)mem[t.index]=value;
                     }
@@ -203,10 +207,16 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                     if(index>=words||words-index<2){s.low.fault=0xfffffffeu;break;}
                     apply_literal(s,op,code[index],code[index+1]);
                 } else if(extended_memory_opcode(op)){
-                    auto a=decode_extended_memory(s,op);
+                    uint address=0xffffffffu;
+                    auto a=decode_extended_bus(s,op,words,address);
                     if(!a.valid){s.low.fault=0xfffffffdu;break;}
-                    auto value=apply_workram(s.low,a,mem[a.wordIndex]);
-                    if(!a.load)mem[a.wordIndex]=value;
+                    if(rom_data_region(address)){
+                        auto index=a.wordIndex*2;
+                        apply_workram(s.low,a,rom_join_word(code[index],code[index+1]));
+                    } else{
+                        auto value=apply_workram(s.low,a,mem[a.wordIndex]);
+                        if(!a.load)mem[a.wordIndex]=value;
+                    }
                 } else extended_step(s,op,words);
             }
         }
@@ -805,6 +815,42 @@ int main(int argc,char** argv) try {
     auto mixedExpected=mixed_cpu(mixedInput,mixedCode,armBudget*3,mixedExpectedMem);
     for(const auto& s:mixedExpected)require(!s.low.fault&&s.low.steps==armBudget*3,"mixed trace incomplete");
     std::cout<<"A11 CPU verification: ARM/Thumb exchanges, shared RAM and ARM stack matched known trace.\n";
+    // B4 shared ROM data image. ARM word/byte/halfword/PC literal loads,
+    // then Thumb word, byte, halfword and BX return. Test two waitstate mirrors.
+    std::vector<uint> romCode(32,0x46c0u);
+    const uint romArm[]={0xe5912000u,0xe5d13001u,0xe1d140b2u,0xe59f501cu,0xe12fff17u};
+    for(size_t i=0;i<5;++i){romCode[2*i]=romArm[i]&65535u;romCode[2*i+1]=romArm[i]>>16;}
+    romCode[12]=0x6808u;romCode[13]=0x784eu;romCode[14]=0x884eu;romCode[15]=0x4770u;
+    romCode[16]=0x6008u; // forbidden cartridge store
+    romCode[24]=0xcdefu;romCode[25]=0x89abu;
+    std::vector<ExtendedState> romInput(3);
+    for(size_t i=0;i<romInput.size();++i){
+        auto& s=romInput[i];s.padding=1;s.low.r[1]=0x08000030u+0x02000000u*(uint)i;
+        s.low.r[7]=0x08000019u;s.lr=0x08000000u;
+    }
+    std::vector<uint> romRam(3*workramWords,0xdecafbadu),romRamExpected=romRam;
+    auto romTrace=mixed_cpu(romInput,romCode,9,romRamExpected);
+    for(const auto& s:romTrace)require(!s.low.fault&&s.low.steps==9&&s.padding==1&&
+        s.low.reserved==0&&s.low.r[0]==0x89abcdefu&&s.low.r[2]==0x89abcdefu&&
+        s.low.r[3]==0xcdu&&s.low.r[4]==0x89abu&&s.low.r[5]==0x89abcdefu&&s.low.r[6]==0x89abu,
+        "B4 cartridge known trace");
+    require(romRamExpected==romRam,"cartridge reads changed RAM");
+    std::vector<ExtendedState> romFaultInput(5);
+    for(auto& s:romFaultInput){s.low.reserved=12;s.low.r[1]=0x08000030u;}
+    romFaultInput[0].low.reserved=16; // forbidden store
+    romFaultInput[1].low.r[1]=0x08000040u; // past end
+    romFaultInput[2].low.r[1]=0x0d000030u; // EEPROM region
+    romFaultInput[3].low.r[1]=0x080000c4u; // GPIO
+    romFaultInput[4].low.r[1]=0x08000031u; // valid rotated word read
+    std::vector<uint> romFaultRam(5*workramWords,0x12345678u),romFaultExpected=romFaultRam;
+    auto romFaultTrace=mixed_cpu(romFaultInput,romCode,1,romFaultExpected);
+    for(size_t i=0;i<4;++i){auto expected=romFaultInput[i];expected.low.fault=0xfffffffdu;
+        require(identical(expected,romFaultTrace[i]),"B4 atomic ROM rejection");}
+    require(!romFaultTrace[4].low.fault&&romFaultTrace[4].low.r[0]==0xef89abcdu,
+        "B4 rotated cartridge read");
+    require(romFaultExpected==romFaultRam&&rom_data_word(0x080000c4u,256u)==0xffffffffu,
+        "B4 ROM/GPIO protection");
+    std::cout<<"B4 CPU verification: cartridge reads, mirrors, PC literal and rejection matched.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -1071,10 +1117,17 @@ int main(int argc,char** argv) try {
         require(mixF==mixG,"mixed fault RAM");
         std::cout<<"A11 GPU verification: ARM/Thumb mode exchanges, ARM block transfers, shared RAM, dispatch boundaries and atomic faults matched for "
                  <<mixedInput.size()<<" resident lanes.\n";
+        auto romRamActual=romRam;
+        compare(romTrace,gpu.run(romInput,romCode,3,&romRamActual,3,false,true,false,true));
+        require(romRamActual==romRamExpected,"B4 GPU cartridge RAM mismatch");
+        auto romFaultActual=romFaultRam;
+        compare(romFaultTrace,gpu.run(romFaultInput,romCode,1,&romFaultActual,1,false,true,false,true));
+        require(romFaultActual==romFaultExpected,"B4 GPU cartridge fault RAM mismatch");
+        std::cout<<"B4 GPU verification: immutable cartridge loads, mirrors, PC literal, rotation and fault protection matched.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
     }
-    std::cout<<"PASS: mixed ARM/Thumb bounded execution prototype; no GBA frames or encounters executed.\n";
+    std::cout<<"PASS: mixed ARM/Thumb and bounded cartridge-data prototype; no GBA frames or encounters executed.\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<"FAILED: "<<e.what()<<"\n";return 1; }

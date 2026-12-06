@@ -117,6 +117,7 @@ struct Instance {
 struct Prediction {
     ExtendedState s{};
     uint index[16]{},value[16]{},writes=0,flagMask=15u;
+    uint dataAddress=0xffffffffu;
     const char* group="other";
     bool eligible=false;
 };
@@ -124,6 +125,20 @@ static uint ram_address(uint index){
     return index<65536u?0x02000000u+4u*index:0x03000000u+4u*(index-65536u);
 }
 static uint native_word(mCore* core,uint index){return core->rawRead32(core,ram_address(index),0);}
+static const char* region_name(uint address){
+    switch(address>>24){
+        case 0:return address<0x4000u?"BIOS":"region-00-other";
+        case 2:return "EWRAM";case 3:return "IWRAM";case 4:return "MMIO";
+        case 5:return "palette";case 6:return "VRAM";case 7:return "OAM";
+        case 8:return "ROM-08";case 9:return "ROM-09";case 10:case 11:return "ROM-waitstate-1";
+        case 12:return "ROM-waitstate-2";case 13:return "ROM-or-EEPROM";
+        case 14:case 15:return "cartridge-save";default:return "other";
+    }
+}
+static uint cartridge_word(const std::vector<uint8_t>& rom,uint index){
+    auto off=size_t(index)*4;require(off+3<rom.size(),"cartridge data index");
+    return uint(rom[off])|(uint(rom[off+1])<<8)|(uint(rom[off+2])<<16)|(uint(rom[off+3])<<24);
+}
 static void predicted_write(Prediction& p,uint index,uint value){
     require(p.writes<16,"prediction write limit");
     p.index[p.writes]=index;p.value[p.writes]=value;++p.writes;
@@ -165,10 +180,14 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
             finish_arm_block(s,b);
         } else if(arm_transfer_opcode(op)){
             p.group="ARM-work-RAM-transfer";
-            auto t=arm_decode_transfer(s,op);
+            auto t=arm_decode_bus(s,op,halfwords,p.dataAddress);
             if(!t.valid){p.group="ARM-other-memory-or-unsupported-transfer";return p;}
-            auto value=arm_apply_transfer(s,t,native_word(core,t.index));
-            if(!t.load)predicted_write(p,t.index,value);
+            if(rom_data_region(p.dataAddress)){
+                p.group="ARM-ROM-data";arm_apply_transfer(s,t,cartridge_word(rom,t.index));
+            } else{
+                auto value=arm_apply_transfer(s,t,native_word(core,t.index));
+                if(!t.load)predicted_write(p,t.index,value);
+            }
         } else {
             if((op&0x0e000000u)==0x0a000000u)p.group="ARM-branch";
             else if(arm_dp_opcode(op))p.group="ARM-data-processing";
@@ -204,10 +223,14 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
             uint hi=uint(rom[off+2])|(uint(rom[off+3])<<8);
             apply_literal(s,op,lo,hi);
         } else if(extended_memory_opcode(op)){
-            p.group="Thumb-work-RAM-transfer";auto a=decode_extended_memory(s,op);
+            p.group="Thumb-work-RAM-transfer";auto a=decode_extended_bus(s,op,halfwords,p.dataAddress);
             if(!a.valid){p.group="Thumb-other-memory-or-unsupported-transfer";return p;}
-            auto value=apply_workram(s.low,a,native_word(core,a.wordIndex));
-            if(!a.load)predicted_write(p,a.wordIndex,value);
+            if(rom_data_region(p.dataAddress)){
+                p.group="Thumb-ROM-data";apply_workram(s.low,a,cartridge_word(rom,a.wordIndex));
+            } else{
+                auto value=apply_workram(s.low,a,native_word(core,a.wordIndex));
+                if(!a.load)predicted_write(p,a.wordIndex,value);
+            }
         } else {
             p.group="Thumb-register-or-control";
             extended_step(s,op,halfwords);
@@ -217,7 +240,9 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
 }
 struct TraceCounts {uint64_t sampled=0,eligible=0,matched=0,mismatch=0,events=0,arm=0,thumb=0,undefinedCarry=0;};
 static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
-    unsigned at,unsigned steps,std::map<std::string,std::array<uint64_t,3>>& groups){
+    unsigned at,unsigned steps,std::map<std::string,std::array<uint64_t,3>>& groups,
+    std::map<std::string,std::array<uint64_t,3>>& fetchRegions,
+    std::map<std::string,std::array<uint64_t,3>>& dataRegions){
     Instance inst(rom,-1,state);
     for(unsigned f=0;f<at;++f)inst.frame();
     auto* core=inst.core;auto* cpu=static_cast<ARMCore*>(core->cpu);
@@ -234,9 +259,12 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
         ++out.sampled;if(thumb)++out.thumb;else ++out.arm;
         auto p=predict(core,rom,thumb,pc,op);
         auto& g=groups[p.group];++g[0];
+        auto& fetch=fetchRegions[region_name(pc)];++fetch[0];
+        std::array<uint64_t,3>* data=nullptr;
+        if(p.dataAddress!=0xffffffffu){data=&dataRegions[region_name(p.dataAddress)];++(*data)[0];}
         core->step(core);
         if(p.eligible){
-            ++out.eligible;++g[1];
+            ++out.eligible;++g[1];++fetch[1];if(data)++(*data)[1];
             bool actualThumb=cpu->executionMode==MODE_THUMB;
             uint actualPc=(uint)cpu->gprs[15]-(actualThumb?2u:4u);
             bool same=actualThumb==(p.s.padding==0u)&&
@@ -245,7 +273,7 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
             for(uint r=0;r<15;++r)if((uint)cpu->gprs[r]!=ext_read(p.s,r))same=false;
             for(uint w=0;w<p.writes;++w)if(native_word(core,p.index[w])!=p.value[w])same=false;
             if(p.flagMask!=15u)++out.undefinedCarry;
-            if(same){++out.matched;++g[2];}else ++out.mismatch;
+            if(same){++out.matched;++g[2];++fetch[2];if(data)++(*data)[2];}else ++out.mismatch;
         }
         if((i&4095u)==0u)for(int ch=0;ch<2;++ch){
             auto* audio=core->getAudioChannel(core,ch);if(audio)blip_clear(audio);
@@ -254,14 +282,14 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
     return out;
 }
 static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,bool self){
-    std::map<std::string,std::array<uint64_t,3>> groups;
+    std::map<std::string,std::array<uint64_t,3>> groups,fetchRegions,dataRegions;
     TraceCounts total;
     const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
     unsigned steps=self?4096:250000;
-    std::cout<<"B3 real ROM instruction trace: isolated predictions vs native mGBA\n"
+    std::cout<<"B4 real ROM instruction trace: cartridge reads and memory-region diagnostics\n"
              <<"No GPU dispatch, cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
     for(unsigned at:windows){
-        auto r=trace_window(rom,state,at,steps,groups);
+        auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions);
         total.sampled+=r.sampled;total.eligible+=r.eligible;total.matched+=r.matched;total.mismatch+=r.mismatch;
         total.events+=r.events;total.arm+=r.arm;total.thumb+=r.thumb;total.undefinedCarry+=r.undefinedCarry;
         std::cout<<"TRACE after_frames="<<at<<" sampled="<<r.sampled<<" event_steps_excluded="<<r.events
@@ -271,6 +299,11 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     for(const auto& row:groups)std::cout<<"GROUP "<<row.first<<" sampled="<<row.second[0]
         <<" eligible="<<row.second[1]<<" matched="<<row.second[2]
         <<" fallback="<<row.second[0]-row.second[1]<<" mismatches="<<row.second[1]-row.second[2]<<"\n";
+    for(const auto& row:fetchRegions)std::cout<<"FETCH_REGION "<<row.first<<" sampled="<<row.second[0]
+        <<" eligible="<<row.second[1]<<" matched="<<row.second[2]<<" fallback="<<row.second[0]-row.second[1]<<"\n";
+    // Data regions cover decoded primary-ROM single transfers only, not all bus traffic.
+    for(const auto& row:dataRegions)std::cout<<"DATA_REGION "<<row.first<<" sampled="<<row.second[0]
+        <<" eligible="<<row.second[1]<<" matched="<<row.second[2]<<" fallback="<<row.second[0]-row.second[1]<<"\n";
     std::cout<<std::fixed<<std::setprecision(2)<<"SUMMARY sampled="<<total.sampled
         <<" ARM="<<total.arm<<" Thumb="<<total.thumb<<" eligible="<<total.eligible
         <<" matched="<<total.matched<<" mismatches="<<total.mismatch

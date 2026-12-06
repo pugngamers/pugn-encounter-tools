@@ -180,9 +180,13 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
                 }
             } else if(arm_executes(s,op)&&arm_mul_opcode(op))arm_multiply(s,op);
             else if(arm_executes(s,op)&&arm_transfer_opcode(op)){
-                ArmTransfer t=arm_decode_transfer(s,op);
+                uint address=0xffffffffu;
+                ArmTransfer t=arm_decode_bus(s,op,length,address);
                 if(t.valid==0u)s.low.fault=0xfffffffdu;
-                else{
+                else if(rom_data_region(address)){
+                    uint index=t.index*2u;
+                    arm_apply_transfer(s,t,rom_join_word(program[index],program[index+1u]));
+                } else{
                     uint index=base+t.index;
                     uint value=arm_apply_transfer(s,t,scratchRam[index]);
                     if(t.load==0u)scratchRam[index]=value;
@@ -213,11 +217,17 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
                 if(index>=length||length-index<2u){s.low.fault=0xfffffffeu;break;}
                 apply_literal(s,op,program[index],program[index+1u]);
             } else if(extended_memory_opcode(op)){
-                MemoryAccess a=decode_extended_memory(s,op);
+                uint address=0xffffffffu;
+                MemoryAccess a=decode_extended_bus(s,op,length,address);
                 if(a.valid==0u){s.low.fault=0xfffffffdu;break;}
-                uint index=base+a.wordIndex;
-                uint value=apply_workram(s.low,a,scratchRam[index]);
-                if(a.load==0u)scratchRam[index]=value;
+                if(rom_data_region(address)){
+                    uint index=a.wordIndex*2u;
+                    apply_workram(s.low,a,rom_join_word(program[index],program[index+1u]));
+                } else{
+                    uint index=base+a.wordIndex;
+                    uint value=apply_workram(s.low,a,scratchRam[index]);
+                    if(a.load==0u)scratchRam[index]=value;
+                }
             } else extended_step(s,op,length);
         }
     }

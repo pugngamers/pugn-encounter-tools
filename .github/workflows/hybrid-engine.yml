@@ -1,4 +1,4 @@
-name: PugN 3.0 B3 real ROM differential trace
+name: PugN 3.0 B4 cartridge data reads
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -32,7 +32,7 @@ jobs:
           Copy-Item engine3/frame_bench.cpp dist-engine3
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B3-Windows-ROM-trace
+          name: PugN-3.0-B4-Windows-ROM-trace
           path: dist-engine3/*
           retention-days: 14
   reference:
