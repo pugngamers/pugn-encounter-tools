@@ -973,51 +973,51 @@ int main(int argc,char** argv) try {
     require(disabled[0].low.fault==0xfffffffeu,"B6 missing BIOS image accepted");
     std::cout<<"B6 CPU verification: synthetic BIOS fetch/literal, protected reads, stores and exception rejection matched.\n";
     // B7: independently expected block bus results, one instruction each.
-    std::vector<uint> blockCode(32,0);
-    auto putBlock=[&](uint offset,uint op){blockCode[offset/2]=op&65535u;blockCode[offset/2+1]=op>>16;};
-    putBlock(0,0xe8b18005u); // LDMIA r1!,{r0,r2,pc}
-    putBlock(4,0xe8a18005u); // STMIA r1!,{r0,r2,pc}
-    putBlock(8,0xe8b10003u); // LDMIA r1!,{r0,r1}, no writeback
-    putBlock(12,0xe8f18005u); // S-bit exception return, reject
-    putBlock(16,0xe8b10005u); // LDMIA r1!,{r0,r2}
-    putBlock(24,0x11223344u);putBlock(28,0x55667788u);
-    std::vector<ExtendedState> blockIn(7);
-    std::vector<uint> blockRam(7*workramWords,0x9abcdef0u);
-    for(size_t i=0;i<blockIn.size();++i){
-        auto& s=blockIn[i];s.padding=1;s.low.r[1]=0x03001000u;
+    std::vector<uint> b7BlockCode(32,0);
+    auto b7PutBlock=[&](uint offset,uint op){b7BlockCode[offset/2]=op&65535u;b7BlockCode[offset/2+1]=op>>16;};
+    b7PutBlock(0,0xe8b18005u); // LDMIA r1!,{r0,r2,pc}
+    b7PutBlock(4,0xe8a18005u); // STMIA r1!,{r0,r2,pc}
+    b7PutBlock(8,0xe8b10003u); // LDMIA r1!,{r0,r1}, no writeback
+    b7PutBlock(12,0xe8f18005u); // S-bit exception return, reject
+    b7PutBlock(16,0xe8b10005u); // LDMIA r1!,{r0,r2}
+    b7PutBlock(24,0x11223344u);b7PutBlock(28,0x55667788u);
+    std::vector<ExtendedState> b7BlockIn(7);
+    std::vector<uint> b7BlockRam(7*workramWords,0x9abcdef0u);
+    for(size_t i=0;i<b7BlockIn.size();++i){
+        auto& s=b7BlockIn[i];s.padding=1;s.low.r[1]=0x03001000u;
         s.low.r[0]=0xabcdef01u;s.low.r[2]=0x12345678u;
-        auto* mem=blockRam.data()+i*workramWords;
+        auto* mem=b7BlockRam.data()+i*workramWords;
         uint base=block_index(s.low.r[1]);
         mem[base]=0x11111111u;mem[base+1]=0x22222222u;mem[base+2]=0x08000010u;
     }
-    blockIn[1].low.reserved=2;
-    blockIn[2].low.reserved=4;
-    blockIn[3].low.reserved=6;
-    blockIn[4].low.reserved=8;blockIn[4].low.r[1]=0x08000018u;
-    blockRam[5*workramWords+block_index(0x03001000u)+2]=0x04000000u;
-    blockIn[6].low.reserved=8;blockIn[6].low.r[1]=0x0800003cu; // crosses ROM end
-    auto blockExpectedMem=blockRam;
-    auto blockExpected=mixed_cpu(blockIn,blockCode,1,blockExpectedMem);
-    const auto& b0=blockExpected[0];const auto& b1=blockExpected[1];const auto& b2=blockExpected[2];
-    const auto& b4=blockExpected[4];
+    b7BlockIn[1].low.reserved=2;
+    b7BlockIn[2].low.reserved=4;
+    b7BlockIn[3].low.reserved=6;
+    b7BlockIn[4].low.reserved=8;b7BlockIn[4].low.r[1]=0x08000018u;
+    b7BlockRam[5*workramWords+block_index(0x03001000u)+2]=0x04000000u;
+    b7BlockIn[6].low.reserved=8;b7BlockIn[6].low.r[1]=0x0800003cu; // crosses ROM end
+    auto b7BlockExpectedMem=b7BlockRam;
+    auto b7BlockExpected=mixed_cpu(b7BlockIn,b7BlockCode,1,b7BlockExpectedMem);
+    const auto& b0=b7BlockExpected[0];const auto& b1=b7BlockExpected[1];const auto& b2=b7BlockExpected[2];
+    const auto& b4=b7BlockExpected[4];
     require(!b0.low.fault&&b0.low.steps==1&&b0.low.reserved==8&&b0.low.r[0]==0x11111111u&&
         b0.low.r[2]==0x22222222u&&b0.low.r[1]==0x0300100cu,"B7 LDM PC");
     uint base=block_index(0x03001000u);
     require(!b1.low.fault&&b1.low.r[1]==0x0300100cu&&
-        blockExpectedMem[workramWords+base]==0xabcdef01u&&
-        blockExpectedMem[workramWords+base+1]==0x12345678u&&
-        blockExpectedMem[workramWords+base+2]==0x08000010u,"B7 STM PC+12");
+        b7BlockExpectedMem[workramWords+base]==0xabcdef01u&&
+        b7BlockExpectedMem[workramWords+base+1]==0x12345678u&&
+        b7BlockExpectedMem[workramWords+base+2]==0x08000010u,"B7 STM PC+12");
     require(!b2.low.fault&&b2.low.r[0]==0x11111111u&&b2.low.r[1]==0x22222222u,"B7 LDM base overlap");
     require(!b4.low.fault&&b4.low.r[0]==0x11223344u&&b4.low.r[2]==0x55667788u&&
         b4.low.r[1]==0x08000020u,"B7 ROM LDM");
     for(uint i:{3u,5u,6u}){
-        auto expected=blockIn[i];expected.low.fault=i==5u?0xfffffffeu:0xfffffffdu;
-        require(identical(expected,blockExpected[i]),"B7 atomic block fault");
+        auto expected=b7BlockIn[i];expected.low.fault=i==5u?0xfffffffeu:0xfffffffdu;
+        require(identical(expected,b7BlockExpected[i]),"B7 atomic block fault");
     }
-    auto checkMem=blockRam;
-    checkMem[workramWords+base]=0xabcdef01u;checkMem[workramWords+base+1]=0x12345678u;
-    checkMem[workramWords+base+2]=0x08000010u;
-    require(checkMem==blockExpectedMem,"B7 block unexpected RAM mutation");
+    auto b7CheckMem=b7BlockRam;
+    b7CheckMem[workramWords+base]=0xabcdef01u;b7CheckMem[workramWords+base+1]=0x12345678u;
+    b7CheckMem[workramWords+base+2]=0x08000010u;
+    require(b7CheckMem==b7BlockExpectedMem,"B7 block unexpected RAM mutation");
     require(timer_counter_at(10,0,100,164,0)==74&&timer_counter_at(0xffff,0x8000,64,192,6)==0x8001&&
         timer_counter_at(0xfffe,0xfffe,0xfffffff0u,0x14u,0)==0xfffeu,
         "B7 timer arithmetic");
@@ -1306,9 +1306,9 @@ int main(int argc,char** argv) try {
         compare(biosExpected,gpu.run(biosInput,biosCode,1,&biosActualMem,4,false,true,false,true,true));
         require(biosActualMem==biosExpectedMem,"B6 GPU BIOS RAM mismatch");
         std::cout<<"B6 GPU verification: optional BIOS image execution, literal access, protected reads/stores and exception faults matched.\n";
-        auto blockActualMem=blockRam;
-        compare(blockExpected,gpu.run(blockIn,blockCode,1,&blockActualMem,1,false,true,false,true));
-        require(blockActualMem==blockExpectedMem,"B7 GPU block bus RAM mismatch");
+        auto b7BlockActualMem=b7BlockRam;
+        compare(b7BlockExpected,gpu.run(b7BlockIn,b7BlockCode,1,&b7BlockActualMem,1,false,true,false,true));
+        require(b7BlockActualMem==b7BlockExpectedMem,"B7 GPU block bus RAM mismatch");
         std::cout<<"B7 GPU verification: ARM block PC loads/stores, immutable ROM loads, base overlap and atomic faults matched.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
