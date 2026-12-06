@@ -7,7 +7,7 @@ from turbo_common import ROOT, ENV, EVENT, FILES, atomic_json, read_json, safe_p
 from starter_batch_coordinator import BATCH_ENV, read_winner, claim_winner
 from turbo_autotune import Tuner, memory_cap, MIB
 from hunt_efficiency import eligible_metric
-from hunt_performance import ExactPIDSet,ThermalGuard,cpu_temperature
+from hunt_performance import ExactPIDSet,ThermalGuard,cpu_temperature,HuntRecovery
 from turbo_progress import Progress
 from verified_pk3 import publish_verified_export
 
@@ -80,6 +80,8 @@ def main(folder, view=None):
         counters=Counters(); failed=set(); tuning_aborted=False
         thermal=ThermalGuard(); temperature=None; thermal_cap=None
         next_diagnostics=0; diagnostics={}
+        recovery=HuntRecovery(); recovery.gap(time.monotonic(),time.time())
+        recovery_pending=None; recovery_reason=None; recovery_count=0; recovery_ready=0
         def pump():
             if view: view.pump()
         def grow(target):
@@ -116,6 +118,16 @@ def main(folder, view=None):
                 running=[n for n,p in procs.items() if p.poll() is None]
                 winner=read_winner(batch)
                 now=time.monotonic()
+                wall=time.time()
+                if recovery.gap(now,wall):
+                    counters.history.clear()
+                    next_diagnostics=0
+                    thermal.hot=0
+                    if tuner:
+                        recovery_pending='system wake or interruption'
+                        recovery_ready=now+10
+                        tuner.reset_window(); tuner.monitor_at=None; tuner.low_windows=0
+                        last_change=now
                 if winner is None and (now-last>=1 or not running):
                     for marker in folder.glob('*.rare.json'):
                         rare=read_json(marker)
@@ -142,6 +154,11 @@ def main(folder, view=None):
                     rare_pending=winner is not None or any(folder.glob('*.rare.json'))
                     if now>=next_diagnostics:
                         next_diagnostics=now+10
+                        settled=bool(tuner and tuner.done and not stopping and not rare_pending and not failed and not recovery_pending and len(running)==desired and not any(n in retired for n in running) and all(statuses[n].get('state')=='hunting' and 0<=wall-statuses[n].get('time',0)<15 for n in running))
+                        if recovery.fps_drop(now,{n:statuses[n] for n in running},settled):
+                            recovery_pending='sustained FPS drop'
+                            recovery_ready=now+10
+                            counters.history.clear()
                         temperature=cpu_temperature(psutil)
                         if tuner and not stopping and not rare_pending:
                             requested=thermal.observe(temperature,len(running),now)
@@ -166,17 +183,33 @@ def main(folder, view=None):
                             cap=min(cap,max(1,len(running)-max(1,(1024*MIB-free+estimate-1)//estimate)))
                         if thermal_cap is not None:cap=min(cap,thermal_cap)
                         previous=desired
+                        retiring=any(n in retired for n in running)
+                        if recovery_pending and not failed and healthy==len(running) and not retiring and now>=recovery_ready:
+                            recovery_reason=recovery_pending; recovery_pending=None; recovery_count+=1
+                            recovery.recovered(now)
+                            tuner.restart_after_interruption(cap,len(running))
+                            last_change=now; tuning_aborted=False
+                            print(f'Re-optimizing workers: {recovery_reason}',flush=True)
                         tuner.constrain(cap)
                         if failed or (not tuner.done and now-last_change>100 and healthy!=len(running)):
                             tuning_aborted=True; tuner.done=True; tuner.target=min(tuner.target,len(running))
-                        desired=tuner.observe(len(running),healthy,eligible_metric(len(counters.pids),len(counters.target_pids),c.get('targets')))
-                        if desired<previous or len(running)>desired and not any(n in retired for n in running):
+                        if recovery_pending and (failed or now-recovery_ready>100):
+                            recovery_pending=None
+                        if recovery_pending or retiring:
+                            tuner.reset_window(); tuner.monitor_at=None; tuner.low_windows=0
+                            desired=tuner.target
+                        else:
+                            desired=tuner.observe(len(running),healthy,eligible_metric(len(counters.pids),len(counters.target_pids),c.get('targets')))
+                        # Keep existing workers during wake grace, unless memory/thermal cap requires retirement.
+                        if not retiring and len(running)>desired and (not recovery_pending or desired<=cap<len(running)):
                             shrink(desired)
-                        elif desired>previous and not any(n in retired for n in running):
+                        elif not retiring and not recovery_pending and not failed and len(running)<desired:
                             grow(desired)
                         if previous!=desired:
                             print(f'Worker count {previous} -> {desired}; samples: {tuner.samples}',flush=True)
                     label=('Rare found — catching and saving…' if rare_pending else 'Stopping safely…' if stopping else
+                           'Recovering performance after interruption…' if recovery_pending else
+                           'Re-optimizing workers after '+recovery_reason+'…' if tuner and not tuner.done and recovery_reason else
                            'Optimizing for your hardware…' if tuner and not tuner.done else 'Worker errors — hunting continues' if failed else 'Hunting in background')
                     rate=counters.rate(c.get('targets'))
                     duplicates=max(0,counters.total-len(counters.pids))
@@ -187,7 +220,7 @@ def main(folder, view=None):
                     # Keep a compact recoverable summary instead of a scrolling console.
                     atomic_json(folder/'progress.json',{'elapsed':max(0,int(hunt_seconds(c))),'total':counters.total,
                                 'unique_pids':len(counters.pids),'unique_target_pids':len(counters.target_pids),'duplicate_attempts':duplicates,'eligible_per_min':rate,'running':len(running),'target_workers':desired,
-                                'status':label,'temperature_c':temperature,'thermal_cap':thermal_cap},durable=False)
+                                'status':label,'temperature_c':temperature,'thermal_cap':thermal_cap,'recovery_count':recovery_count,'recovery_reason':recovery_reason},durable=False)
                 if not running: break
                 time.sleep(.2)
             except KeyboardInterrupt:

@@ -51,3 +51,36 @@ class PerformanceTests(unittest.TestCase):
         def slot(name,rate):return SimpleNamespace(species=SimpleNamespace(name=name),encounter_rate=rate)
         self.assertEqual(method_share([slot("Pikachu",5),slot("Pikachu",5),slot("Caterpie",90)],"pikachu"),.1)
         self.assertEqual(method_share([],"Pikachu"),0)
+
+
+class RecoveryTests(unittest.TestCase):
+    def test_sleep_detected_with_either_clock_and_repeated_wakes(self):
+        from hunt_performance import HuntRecovery
+        r=HuntRecovery()
+        self.assertFalse(r.gap(0,100))
+        self.assertFalse(r.gap(1,101))
+        self.assertTrue(r.gap(2,200))
+        self.assertFalse(r.gap(3,201))
+        self.assertTrue(r.gap(30,202))
+        self.assertFalse(r.gap(31,203))
+
+    def test_sustained_fps_drop_and_cooldown(self):
+        from hunt_performance import HuntRecovery
+        r=HuntRecovery()
+        def sample(t,fps,settled=True,n='a'):
+            return r.fps_drop(t,{n:{'fps':fps}},settled)
+        for t in (0,10,20):self.assertFalse(sample(t,1000))
+        for t in (30,40):self.assertFalse(sample(t,500))
+        self.assertTrue(sample(50,500))
+        r.recovered(50)
+        for t in (60,70,80):self.assertFalse(sample(t,1000))
+        for t in (90,100,110):self.assertFalse(sample(t,500))
+        self.assertTrue(sample(230,500))
+        self.assertFalse(sample(240,500,n='b'))
+        self.assertFalse(sample(250,500,False))
+
+    def test_transient_dip_and_invalid_samples_do_not_recover(self):
+        from hunt_performance import HuntRecovery
+        r=HuntRecovery()
+        for t,fps in enumerate([1000,1000,1000,400,1000,400,0,400,400]):
+            self.assertFalse(r.fps_drop(t,{'a':{'fps':fps}},True))

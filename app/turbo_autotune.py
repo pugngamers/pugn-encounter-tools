@@ -60,6 +60,7 @@ class Tuner:
         self.ready_at=None; self.baseline=None; self.sample_at=None
         self.recalibrated=False; self.monitor_at=None; self.monitor_baseline=None; self.low_windows=0
         self.target=self.trials[0]; self.done=False; self.cached=False; self.constrained=False
+        self.recovery_fallback=None
         cached=read_json(self.cache_path) or {}
         if not isinstance(cached,dict): cached={}
         stamp=cached.get('time',0)
@@ -75,6 +76,19 @@ class Tuner:
 
     def reset_window(self):
         self.ready_at=None; self.baseline=None; self.sample_at=None
+
+    def restart_after_interruption(self, cap, running):
+        """Discard stale samples/cache, trial around the live worker count.
+        Preserve the current count if no useful encounters are measured."""
+        self.cap=max(1,min(MAX_WORKERS,cap))
+        current=max(1,min(self.cap,running))
+        self.recovery_fallback=current
+        self.trials=[current]+sorted(set(n for n in (max(1,current-2),min(self.cap,current+2)) if n!=current))
+        self.index=0; self.target=current; self.samples=[]
+        self.done=False; self.cached=False; self.constrained=False; self.recalibrated=False
+        self.monitor_at=None; self.monitor_baseline=None; self.low_windows=0
+        self.reset_window()
+        return self.target
 
     def constrain(self, cap):
         cap=max(1,min(MAX_WORKERS,cap))
@@ -129,7 +143,7 @@ class Tuner:
         self.done=True
         peak=max(s['unique_per_min'] for s in self.samples)
         # Select the smallest count within 5% of the measured peak.
-        self.target=min(s['count'] for s in self.samples if s['unique_per_min']>=peak*.95) if peak>0 else min(self.cap,self.hw['physical'])
+        self.target=min(s['count'] for s in self.samples if s['unique_per_min']>=peak*.95) if peak>0 else min(self.cap,self.recovery_fallback or self.hw['physical'])
         self.target=min(self.target,self.cap)
         if peak>0:
             self.cache_dir.mkdir(parents=True,exist_ok=True)

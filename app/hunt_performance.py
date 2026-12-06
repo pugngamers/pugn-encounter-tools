@@ -84,3 +84,59 @@ def method_share(slots,species):
     """Base encounter-table share, not encounters/minute or modified odds."""
     total=sum(s.encounter_rate for s in slots)
     return sum(s.encounter_rate for s in slots if s.species.name.casefold()==species.casefold())/total if total else 0.0
+
+
+class HuntRecovery:
+    """Detect supervisor suspension or persistent FPS loss, not screen state.
+    All timestamps are injected for deterministic tests. No power-plan changes."""
+    def __init__(self):
+        self.last_mono=None
+        self.last_wall=None
+        self.last_recovery=None
+        self.workers=None
+        self.baseline=[]
+        self.low=0
+
+    def reset_fps(self):
+        self.workers=None
+        self.baseline=[]
+        self.low=0
+
+    def gap(self, now, wall):
+        # Some platforms exclude suspend from monotonic time; use both clocks.
+        resumed=self.last_mono is not None and (
+            now-self.last_mono>=15 or wall-self.last_wall>=15)
+        self.last_mono,self.last_wall=now,wall
+        if resumed:
+            self.reset_fps()
+        return resumed
+
+    def fps_drop(self, now, statuses, settled):
+        # Only compare complete, fresh samples from the same worker set.
+        if not settled or not statuses:
+            self.reset_fps()
+            return False
+        names=tuple(sorted(statuses))
+        values=[statuses[n].get('fps') for n in names]
+        if any(type(v) not in (int,float) or not math.isfinite(v) or v<=0 for v in values):
+            self.low=0
+            return False
+        if names!=self.workers:
+            self.reset_fps()
+            self.workers=names
+        rate=sum(values)
+        if len(self.baseline)<3:
+            self.baseline.append(rate)
+            return False
+        reference=sorted(self.baseline)[1]
+        if rate<reference*.65:
+            self.low+=1
+        else:
+            self.low=0
+            # Track improvements and normal variance, never train on a slowdown.
+            self.baseline=(self.baseline+[rate])[-3:]
+        return self.low>=3 and (self.last_recovery is None or now-self.last_recovery>=180)
+
+    def recovered(self, now):
+        self.last_recovery=now
+        self.reset_fps()
