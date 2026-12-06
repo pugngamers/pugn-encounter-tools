@@ -148,8 +148,9 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
     auto* cpu=static_cast<ARMCore*>(core->cpu);
     auto& s=p.s;
     uint halfwords=(uint)rom.size()/2;
-    uint limit=halfwords|0x80000000u,armLimit=(halfwords>>1)|0x80000000u;
-    if(!mapped_code_target(pc,thumb?2u:4u,(uint)rom.size())){
+    uint limit=halfwords|0xc0000000u,armLimit=(halfwords>>1)|0xc0000000u;
+    uint dataLimit=halfwords|(bios_code_region(pc)?0x40000000u:0u);
+    if(!mapped_code_target(pc,thumb?2u:4u,(uint)rom.size()|0x40000000u)){
         p.group="outside-mapped-code";return p;
     }
     s.low.reserved=mapped_half_index(pc);s.padding=thumb?0u:1u;
@@ -181,9 +182,12 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
             finish_arm_block(s,b);
         } else if(arm_transfer_opcode(op)){
             p.group="ARM-work-RAM-transfer";
-            auto t=arm_decode_bus(s,op,halfwords,p.dataAddress);
+            auto t=arm_decode_bus(s,op,dataLimit,p.dataAddress);
             if(!t.valid){p.group="ARM-other-memory-or-unsupported-transfer";return p;}
-            if(rom_data_region(p.dataAddress)){
+            if(bios_code_region(p.dataAddress)){
+                p.group="ARM-BIOS-data";
+                arm_apply_transfer(s,t,core->rawRead32(core,t.index*4u,0));
+            }else if(rom_data_region(p.dataAddress)){
                 p.group="ARM-ROM-data";arm_apply_transfer(s,t,cartridge_word(rom,t.index));
             } else{
                 auto value=arm_apply_transfer(s,t,native_word(core,t.index));
@@ -191,8 +195,12 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
             }
         } else {
             if((op&0x0e000000u)==0x0a000000u)p.group="ARM-branch";
-            else if(arm_dp_opcode(op))p.group="ARM-data-processing";
-            else p.group="ARM-other";
+            else if((op&0x0fbf0fffu)==0x010f0000u)p.group="ARM-status-read";
+            else if((op&0x0db0f000u)==0x0120f000u)p.group="ARM-status-write";
+            else if((op&0x0f000000u)==0x0f000000u)p.group="ARM-SWI";
+            else if(arm_dp_opcode(op)){
+                p.group=((op&0x0010f000u)==0x0010f000u)?"ARM-PC-flags-or-exception-return":"ARM-data-processing";
+            }else p.group="ARM-other";
             arm_step(s,op,armLimit);
         }
         s.low.reserved*=2;
@@ -222,6 +230,10 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
                 p.group="Thumb-RAM-literal";
                 uint word=native_word(core,block_index(address));
                 apply_literal(s,op,word&65535u,word>>16);
+            }else if(bios_code_region(address)&&bios_code_region(pc)){
+                p.group="Thumb-BIOS-literal";
+                uint word=core->rawRead32(core,address,0);
+                apply_literal(s,op,word&65535u,word>>16);
             }else{
                 p.group="Thumb-ROM-literal";
                 uint index=literal_index(s,op);
@@ -230,16 +242,19 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
                 apply_literal(s,op,word&65535u,word>>16);
             }
         } else if(extended_memory_opcode(op)){
-            p.group="Thumb-work-RAM-transfer";auto a=decode_extended_bus(s,op,halfwords,p.dataAddress);
+            p.group="Thumb-work-RAM-transfer";auto a=decode_extended_bus(s,op,dataLimit,p.dataAddress);
             if(!a.valid){p.group="Thumb-other-memory-or-unsupported-transfer";return p;}
-            if(rom_data_region(p.dataAddress)){
+            if(bios_code_region(p.dataAddress)){
+                p.group="Thumb-BIOS-data";
+                apply_workram(s.low,a,core->rawRead32(core,a.wordIndex*4u,0));
+            }else if(rom_data_region(p.dataAddress)){
                 p.group="Thumb-ROM-data";apply_workram(s.low,a,cartridge_word(rom,a.wordIndex));
             } else{
                 auto value=apply_workram(s.low,a,native_word(core,a.wordIndex));
                 if(!a.load)predicted_write(p,a.wordIndex,value);
             }
         } else {
-            p.group="Thumb-register-or-control";
+            p.group=(op&0xff00u)==0xdf00u?"Thumb-SWI":"Thumb-register-or-control";
             extended_step(s,op,limit);
         }
     }
@@ -249,7 +264,8 @@ struct TraceCounts {uint64_t sampled=0,eligible=0,matched=0,mismatch=0,events=0,
 static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
     unsigned at,unsigned steps,std::map<std::string,std::array<uint64_t,3>>& groups,
     std::map<std::string,std::array<uint64_t,3>>& fetchRegions,
-    std::map<std::string,std::array<uint64_t,3>>& dataRegions){
+    std::map<std::string,std::array<uint64_t,3>>& dataRegions,
+    std::map<uint,std::array<uint64_t,6>>& mmio){
     Instance inst(rom,-1,state);
     for(unsigned f=0;f<at;++f)inst.frame();
     auto* core=inst.core;auto* cpu=static_cast<ARMCore*>(core->cpu);
@@ -269,6 +285,27 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
         auto& fetch=fetchRegions[region_name(pc)];++fetch[0];
         std::array<uint64_t,3>* data=nullptr;
         if(p.dataAddress!=0xffffffffu){data=&dataRegions[region_name(p.dataAddress)];++(*data)[0];}
+        if((p.dataAddress>>24)==4u){
+            // Count decoded CPU single transfers only. No reads of MMIO to
+            // classify it; no DMA, event callbacks or block-transfer traffic.
+            bool load;uint width;
+            if(thumb){
+                if((op&0xf000u)==0x5000u){
+                    uint kind=(op>>9)&7u;load=kind>=3u;
+                    width=(kind==0u||kind==4u)?4u:(kind==1u||kind==5u||kind==7u)?2u:1u;
+                }else{
+                    load=(op&0x0800u)!=0u;
+                    width=(op&0xf000u)==0x9000u?4u:(op&0xf000u)==0x8000u?2u:(op&0x1000u)?1u:4u;
+                }
+            }else{
+                load=(op&0x00100000u)!=0u;
+                width=(op&0x0c000000u)==0x04000000u?((op&0x00400000u)?1u:4u):
+                    (((op>>5)&3u)==2u?1u:2u);
+            }
+            auto& counts=mmio[p.dataAddress&0x00ffffffu];
+            ++counts[(load?0u:3u)+(width==1u?0u:width==2u?1u:2u)];
+        }
+        uint beforeCpsr=(uint)cpu->cpsr.packed;
         core->step(core);
         if(p.eligible){
             ++out.eligible;++g[1];++fetch[1];if(data)++(*data)[1];
@@ -276,7 +313,8 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
             uint actualPc=(uint)cpu->gprs[15]-(actualThumb?2u:4u);
             bool same=actualThumb==(p.s.padding==0u)&&
                 actualPc==0x08000000u+2u*p.s.low.reserved&&
-                ((((uint)cpu->cpsr.packed>>28)^p.s.low.flags)&p.flagMask)==0;
+                ((((uint)cpu->cpsr.packed>>28)^p.s.low.flags)&p.flagMask)==0&&
+                (((uint)cpu->cpsr.packed^beforeCpsr)&0x0fffffdfu)==0;
             for(uint r=0;r<15;++r)if((uint)cpu->gprs[r]!=ext_read(p.s,r))same=false;
             for(uint w=0;w<p.writes;++w)if(native_word(core,p.index[w])!=p.value[w])same=false;
             if(p.flagMask!=15u)++out.undefinedCarry;
@@ -290,13 +328,14 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
 }
 static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,bool self){
     std::map<std::string,std::array<uint64_t,3>> groups,fetchRegions,dataRegions;
+    std::map<uint,std::array<uint64_t,6>> mmio;
     TraceCounts total;
     const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
     unsigned steps=self?4096:250000;
-    std::cout<<"B5 real ROM instruction trace: mapped RAM code and cartridge reads\n"
+    std::cout<<"B6 real ROM instruction trace: BIOS subset and MMIO access diagnostics\n"
              <<"No GPU dispatch, cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
     for(unsigned at:windows){
-        auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions);
+        auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio);
         total.sampled+=r.sampled;total.eligible+=r.eligible;total.matched+=r.matched;total.mismatch+=r.mismatch;
         total.events+=r.events;total.arm+=r.arm;total.thumb+=r.thumb;total.undefinedCarry+=r.undefinedCarry;
         std::cout<<"TRACE after_frames="<<at<<" sampled="<<r.sampled<<" event_steps_excluded="<<r.events
@@ -311,6 +350,9 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     // Data regions cover mapped-code single transfers and literals only, not all bus traffic.
     for(const auto& row:dataRegions)std::cout<<"DATA_REGION "<<row.first<<" sampled="<<row.second[0]
         <<" eligible="<<row.second[1]<<" matched="<<row.second[2]<<" fallback="<<row.second[0]-row.second[1]<<"\n";
+    for(const auto& row:mmio)std::cout<<"MMIO_REGISTER offset=0x"<<std::hex<<row.first<<std::dec
+        <<" read8="<<row.second[0]<<" read16="<<row.second[1]<<" read32="<<row.second[2]
+        <<" write8="<<row.second[3]<<" write16="<<row.second[4]<<" write32="<<row.second[5]<<"\n";
     std::cout<<std::fixed<<std::setprecision(2)<<"SUMMARY sampled="<<total.sampled
         <<" ARM="<<total.arm<<" Thumb="<<total.thumb<<" eligible="<<total.eligible
         <<" matched="<<total.matched<<" mismatches="<<total.mismatch

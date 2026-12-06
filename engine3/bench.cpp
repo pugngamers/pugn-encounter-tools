@@ -142,15 +142,18 @@ static std::vector<ExtendedState> arm_ram_cpu(const std::vector<ExtendedState>& 
     return out;
 }
 static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in,
-    const std::vector<uint>& code,uint budget,std::vector<uint>& ram){
+    const std::vector<uint>& code,uint budget,std::vector<uint>& ram,bool biosEnabled=false){
     require(ram.size()==in.size()*workramWords,"mixed RAM dimensions");
+    require(!biosEnabled||code.size()>8192,"missing BIOS image");
+    const uint romLength=(uint)code.size()-(biosEnabled?8192u:0u);
+    const uint biosFlag=biosEnabled?0x40000000u:0u;
     auto out=in;
     for(size_t i=0;i<out.size();++i){
         auto& s=out[i];auto* mem=ram.data()+i*workramWords;
         for(uint j=0;j<budget&&!s.low.fault;++j){
-            uint pc=s.low.reserved,words=(uint)code.size(),addressPC=mapped_half_address(pc);
-            uint limit=words|0x80000000u,armLimit=(words>>1)|0x80000000u;
-            if(s.padding>1||!mapped_code_target(addressPC,s.padding==1?4u:2u,words*2u)){
+            uint pc=s.low.reserved,words=romLength,addressPC=mapped_half_address(pc);
+            uint limit=words|0x80000000u|biosFlag,armLimit=(words>>1)|0x80000000u|biosFlag;
+            if(s.padding>1||!mapped_code_target(addressPC,s.padding==1?4u:2u,words*2u|biosFlag)){
                 s.low.fault=0xfffffffeu;break;
             }
             uint op=0;
@@ -158,9 +161,11 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                 uint word=mem[block_index(addressPC)];
                 op=s.padding==1?word:(word>>((addressPC&2u)*8u))&65535u;
             }else{
-                op=code[pc]&65535u;
-                if(s.padding==1)op|=(code[pc+1]&65535u)<<16;
+                uint fetchIndex=bios_code_region(addressPC)?romLength+(addressPC>>1):pc;
+                op=code[fetchIndex]&65535u;
+                if(s.padding==1)op|=(code[fetchIndex+1]&65535u)<<16;
             }
+            uint dataLimit=romLength|(bios_code_region(addressPC)?biosFlag:0u);
             if(s.padding==1){
                 s.low.reserved=pc>>1;
                 if(arm_executes(s,op)&&(op&0x0ffffff0u)==0x012fff10u){
@@ -182,10 +187,10 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                 } else if(arm_executes(s,op)&&arm_mul_opcode(op))arm_multiply(s,op);
                 else if(arm_executes(s,op)&&arm_transfer_opcode(op)){
                     uint address=0xffffffffu;
-                    auto t=arm_decode_bus(s,op,words,address);
+                    auto t=arm_decode_bus(s,op,dataLimit,address);
                     if(!t.valid)s.low.fault=0xfffffffdu;
-                    else if(rom_data_region(address)){
-                        auto index=t.index*2;
+                    else if(bios_code_region(address)||rom_data_region(address)){
+                        auto index=t.index*2+(bios_code_region(address)?romLength:0u);
                         arm_apply_transfer(s,t,rom_join_word(code[index],code[index+1]));
                     } else{
                         auto value=arm_apply_transfer(s,t,mem[t.index]);
@@ -218,15 +223,17 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                         apply_literal(s,op,word&65535u,word>>16);
                     }else{
                         uint index=literal_index(s,op);
-                        if(index>=words||words-index<2){s.low.fault=0xfffffffeu;break;}
+                        if(bios_code_region(address)&&bios_code_region(addressPC)&&biosEnabled){
+                            index=romLength+(address>>1);
+                        }else if(index>=words||words-index<2){s.low.fault=0xfffffffeu;break;}
                         apply_literal(s,op,code[index],code[index+1]);
                     }
                 } else if(extended_memory_opcode(op)){
                     uint address=0xffffffffu;
-                    auto a=decode_extended_bus(s,op,words,address);
+                    auto a=decode_extended_bus(s,op,dataLimit,address);
                     if(!a.valid){s.low.fault=0xfffffffdu;break;}
-                    if(rom_data_region(address)){
-                        auto index=a.wordIndex*2;
+                    if(bios_code_region(address)||rom_data_region(address)){
+                        auto index=a.wordIndex*2+(bios_code_region(address)?romLength:0u);
                         apply_workram(s.low,a,rom_join_word(code[index],code[index+1]));
                     } else{
                         auto value=apply_workram(s.low,a,mem[a.wordIndex]);
@@ -490,8 +497,9 @@ public:
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&mixedShader),"Create mixed-mode shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!biosEnabled||(mixedMode&&program.size()>8192&&!tiled),"invalid BIOS image parameters");
         require(!mixedMode||(ext&&ram&&fullRam&&budget&&!armMode),"mixed mode dimensions");
         require(!armMode||(ext&&budget&&(!ram||fullRam)),"ARM mode dimensions");
         require(!ext||armMode||(fullRam&&ram&&budget),"extended mode requires mapped RAM");
@@ -537,7 +545,7 @@ public:
             ud.Buffer.NumElements=(UINT)gpuRam->size();
             check(device->CreateUnorderedAccessView(ramBuffer.Get(),&ud,&ramView),"Create RAM UAV");
         }
-        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),tiled?2u:budget?1u:0u};
+        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),biosEnabled?3u:tiled?2u:budget?1u:0u};
         D3D11_BUFFER_DESC cd{};cd.ByteWidth=sizeof(params);cd.Usage=D3D11_USAGE_DEFAULT;cd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SUBRESOURCE_DATA pd{};pd.pSysMem=params;
         ComPtr<ID3D11Buffer> constants;check(device->CreateBuffer(&cd,&pd,&constants),"Create parameters");
@@ -917,6 +925,41 @@ int main(int argc,char** argv) try {
             "B5 RAM PC-relative trace");
     }
     std::cout<<"B5 CPU verification: IWRAM/EWRAM code, RAM mirrors, branches, mode changes and PC-relative loads matched.\n";
+    // B6: original synthetic BIOS image, not a Nintendo or mGBA BIOS.
+    // Image is appended to the immutable ROM buffer, enabled explicitly.
+    std::vector<uint> biosCode={0x2000u,0xe593u,0x0000u,0xe1a0u};
+    const uint biosOffset=(uint)biosCode.size();
+    biosCode.resize(biosOffset+8192u,0);
+    auto putBios=[&](uint address,uint op){
+        biosCode[biosOffset+address/2]=op&65535u;
+        biosCode[biosOffset+address/2+1]=op>>16;
+    };
+    putBios(0x100u,0xe1a0000fu); // MOV r0,PC
+    putBios(0x104u,0xe59f1004u); // LDR r1,[PC,#4] -> 0x110
+    putBios(0x108u,0xe2800001u); // ADD r0,#1
+    putBios(0x10cu,0xe12fff1eu); // BX LR
+    putBios(0x110u,0x89abcdefu); // literal
+    putBios(0x120u,0xe5832000u); // forbidden BIOS store
+    putBios(0x130u,0xe1b0f00eu); // MOVS PC,LR (exception return unsupported)
+    std::vector<ExtendedState> biosInput(4);
+    for(auto& s:biosInput){s.padding=1;s.lr=0x08000000u;s.low.r[3]=0x110u;}
+    biosInput[0].low.reserved=mapped_half_index(0x100u);
+    biosInput[2].low.reserved=mapped_half_index(0x120u);
+    biosInput[3].low.reserved=mapped_half_index(0x130u);
+    std::vector<uint> biosRam(4*workramWords,0x13579bdfu),biosExpectedMem=biosRam;
+    auto biosExpected=mixed_cpu(biosInput,biosCode,4,biosExpectedMem,true);
+    require(!biosExpected[0].low.fault&&biosExpected[0].low.steps==4&&
+        biosExpected[0].low.reserved==0&&biosExpected[0].low.r[0]==0x109u&&
+        biosExpected[0].low.r[1]==0x89abcdefu,"B6 BIOS PC/literal trace");
+    for(size_t i=1;i<biosInput.size();++i){
+        auto expected=biosInput[i];expected.low.fault=i==3?0xfffffffbu:0xfffffffdu;
+        require(identical(expected,biosExpected[i]),"B6 atomic protected BIOS/exception fault");
+    }
+    require(biosExpectedMem==biosRam,"B6 BIOS test altered RAM");
+    auto disabledMem=std::vector<uint>(workramWords);
+    auto disabled=mixed_cpu({biosInput[0]},ramCodeRom,1,disabledMem);
+    require(disabled[0].low.fault==0xfffffffeu,"B6 missing BIOS image accepted");
+    std::cout<<"B6 CPU verification: synthetic BIOS fetch/literal, protected reads, stores and exception rejection matched.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -1197,10 +1240,14 @@ int main(int argc,char** argv) try {
         compare(ramPcExpected,gpu.run(ramPcInput,ramCodeRom,3,&ramPcActualMem,3,false,true,false,true));
         require(ramPcActualMem==ramPcExpectedMem,"B5 GPU RAM PC memory mismatch");
         std::cout<<"B5 GPU verification: private IWRAM/EWRAM instruction fetch, RAM mirrors, PC-relative operations and mode changes matched.\n";
+        auto biosActualMem=biosRam;
+        compare(biosExpected,gpu.run(biosInput,biosCode,1,&biosActualMem,4,false,true,false,true,true));
+        require(biosActualMem==biosExpectedMem,"B6 GPU BIOS RAM mismatch");
+        std::cout<<"B6 GPU verification: optional BIOS image execution, literal access, protected reads/stores and exception faults matched.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
     }
-    std::cout<<"PASS: mixed ARM/Thumb mapped RAM-code and cartridge-data prototype; no GBA frames or encounters executed.\n";
+    std::cout<<"PASS: mixed ARM/Thumb mapped RAM-code, cartridge-data and optional BIOS prototype; no GBA frames or encounters executed.\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<"FAILED: "<<e.what()<<"\n";return 1; }

@@ -149,9 +149,17 @@ FN bool branch_condition(uint condition, uint flags) {
 FN bool ram_code_region(uint address){
     uint region=address>>24;return region==2u||region==3u;
 }
+// Bit 30 is an explicit opt-in for a separate 16 KiB immutable BIOS image.
+// It is never interpreted as extra cartridge capacity.
+FN bool bios_code_region(uint address){return address<0x4000u;}
+FN uint mapped_rom_bytes(uint limit,uint scale){
+    return ((limit&0x3fffffffu)*scale)|(limit&0x40000000u);
+}
 FN bool mapped_code_target(uint address,uint bytes,uint romBytes){
     if((address&(bytes-1u))!=0u)return false;
     if(ram_code_region(address))return true;
+    if(bios_code_region(address))return (romBytes&0x40000000u)!=0u&&address<=0x4000u-bytes;
+    romBytes&=0x3fffffffu;
     return address>=0x08000000u&&address-0x08000000u<romBytes&&
         romBytes-(address-0x08000000u)>=bytes;
 }
@@ -174,7 +182,7 @@ FN void branch_step(INOUT State REF s, uint op, uint words) {
             next=pc+2u+((offset^sign)-sign);
         }
         if((words&0x80000000u)!=0u){
-            if(!mapped_code_target(mapped_half_address(next),2u,(words&0x7fffffffu)*2u)){
+            if(!mapped_code_target(mapped_half_address(next),2u,mapped_rom_bytes(words,2u))){
                 s.fault=0xfffffffeu;return;
             }
             next&=0x7fffffffu;
@@ -237,6 +245,7 @@ FN bool workram_opcode(uint op) {
 // No cartridge writes or out-of-image/open-bus reads.
 FN bool rom_data_region(uint address){uint region=address>>24;return region>=8u&&region<=12u;}
 FN uint rom_data_word(uint address,uint halfwords){
+    halfwords&=0x3fffffffu;
     if(!rom_data_region(address))return 0xffffffffu;
     uint offset=address&0x01fffffcu;
     if(offset==0xc4u||offset==0xc8u)return 0xffffffffu;
@@ -267,13 +276,14 @@ FN MemoryAccess decode_workram_bus(State s,uint op,uint romHalfwords,INOUT uint 
     uint region=address>>24;
     uint romWord=rom_data_word(address,romHalfwords);
     bool cartridge=a.load!=0u&&romWord!=0xffffffffu;
-    if(region!=2u&&region!=3u&&!cartridge)return a;
+    bool bios=a.load!=0u&&(romHalfwords&0x40000000u)!=0u&&bios_code_region(address);
+    if(region!=2u&&region!=3u&&!cartridge&&!bios)return a;
     // ARM7 stores align down; unsigned unaligned loads rotate the aligned value.
     // LDRSH at an odd address behaves as a signed byte load.
     if(a.load==2u&&size==2u&&(address&1u)!=0u)size=1u;
     if(a.load==1u)a.rotate=(address&(size-1u))*8u;
     address&=~(size-1u);
-    uint physical=cartridge?(address&0x01ffffffu):region==2u?(address&0x3ffffu):0x40000u+(address&0x7fffu);
+    uint physical=bios?address:cartridge?(address&0x01ffffffu):region==2u?(address&0x3ffffu):0x40000u+(address&0x7fffu);
     a.wordIndex=physical>>2;a.shift=(physical&3u)*8u;
     a.mask=size==4u?0xffffffffu:(size==2u?0xffffu:0xffu);
     a.valid=1u;return a;
@@ -329,7 +339,7 @@ FN void ext_write(INOUT ExtendedState REF s,uint r,uint value) {
 }
 FN bool ext_target(uint address,uint words) {
     address&=~1u;
-    if((words&0x80000000u)!=0u)return mapped_code_target(address,2u,(words&0x7fffffffu)*2u);
+    if((words&0x80000000u)!=0u)return mapped_code_target(address,2u,mapped_rom_bytes(words,2u));
     return address>=0x08000000u && ((address-0x08000000u)>>1)<words;
 }
 FN bool ext_jump(INOUT ExtendedState REF s,uint target,uint words) {
@@ -447,7 +457,7 @@ FN uint arm_reg(ExtendedState s,uint r){return r==15u?arm_pc(s):ext_read(s,r);}
 FN bool arm_jump(INOUT ExtendedState REF s,uint target,uint words){
     target&=~3u;
     if((words&0x80000000u)!=0u?
-        !mapped_code_target(target,4u,(words&0x7fffffffu)*4u):
+        !mapped_code_target(target,4u,mapped_rom_bytes(words,4u)):
         (target<0x08000000u||((target-0x08000000u)>>2)>=words)){
         s.low.fault=0xfffffffeu;return false;
     }
@@ -637,11 +647,12 @@ FN ArmTransfer arm_decode_bus(ExtendedState s,uint op,uint romHalfwords,INOUT ui
     busAddress=address;
     uint region=address>>24,romWord=rom_data_word(address,romHalfwords);
     bool cartridge=t.load!=0u&&romWord!=0xffffffffu;
-    if(region!=2u&&region!=3u&&!cartridge)return t;
+    bool bios=t.load!=0u&&(romHalfwords&0x40000000u)!=0u&&bios_code_region(address);
+    if(region!=2u&&region!=3u&&!cartridge&&!bios)return t;
     if(t.load==2u&&size==2u&&(address&1u)!=0u)size=1u;
     if(t.load==1u)t.rotate=(address&(size-1u))*8u;
     address&=~(size-1u);
-    t.index=cartridge?romWord:block_index(address);t.shift=(address&3u)*8u;
+    t.index=bios?(address>>2):cartridge?romWord:block_index(address);t.shift=(address&3u)*8u;
     t.mask=size==4u?0xffffffffu:size==2u?65535u:255u;
     t.valid=1u;return t;
 }
@@ -670,7 +681,7 @@ FN bool mixed_bx_target(INOUT ExtendedState REF s,uint target,uint halfwords){
     uint address=target& (mode==1u?~3u:~1u);
     uint index=(address-0x08000000u)>>1;
     if((halfwords&0x80000000u)!=0u?
-       !mapped_code_target(address,mode==1u?4u:2u,(halfwords&0x7fffffffu)*2u):
+       !mapped_code_target(address,mode==1u?4u:2u,mapped_rom_bytes(halfwords,2u)):
        (address<0x08000000u||index>=halfwords||(mode==1u&&halfwords-index<2u))){
         s.low.fault=0xfffffffeu;return false;
     }

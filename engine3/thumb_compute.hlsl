@@ -150,11 +150,14 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
     if(id.x>=lanes)return;
     ExtendedState s=extendedInitial[id.x];
     uint base=id.x*73728u;
+    bool biosEnabled=branchMode==3u;
+    uint romLength=biosEnabled?length-8192u:length;
+    uint biosFlag=biosEnabled?0x40000000u:0u;
     [loop] for(uint i=0;i<budget;++i){
         if(s.low.fault!=0u)break;
         uint pc=s.low.reserved,addressPC=mapped_half_address(pc);
-        uint limit=length|0x80000000u,armLimit=(length>>1)|0x80000000u;
-        if(s.padding>1u||!mapped_code_target(addressPC,s.padding==1u?4u:2u,length*2u)){
+        uint limit=romLength|0x80000000u|biosFlag,armLimit=(romLength>>1)|0x80000000u|biosFlag;
+        if(s.padding>1u||!mapped_code_target(addressPC,s.padding==1u?4u:2u,romLength*2u|biosFlag)){
             s.low.fault=0xfffffffeu;break;
         }
         uint op=0u;
@@ -162,9 +165,12 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
             uint word=scratchRam[base+block_index(addressPC)];
             op=s.padding==1u?word:(word>>((addressPC&2u)*8u))&65535u;
         }else{
-            op=program[pc]&65535u;
-            if(s.padding==1u)op|=(program[pc+1u]&65535u)<<16;
+            uint fetchIndex=bios_code_region(addressPC)?romLength+(addressPC>>1):pc;
+            op=program[fetchIndex]&65535u;
+            if(s.padding==1u)op|=(program[fetchIndex+1u]&65535u)<<16;
         }
+        // BIOS data is only visible to code currently executing inside BIOS.
+        uint dataLimit=romLength|(bios_code_region(addressPC)?biosFlag:0u);
         if(s.padding==1u){
             s.low.reserved=pc>>1;
             if(arm_executes(s,op)&&(op&0x0ffffff0u)==0x012fff10u){
@@ -189,10 +195,10 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
             } else if(arm_executes(s,op)&&arm_mul_opcode(op))arm_multiply(s,op);
             else if(arm_executes(s,op)&&arm_transfer_opcode(op)){
                 uint address=0xffffffffu;
-                ArmTransfer t=arm_decode_bus(s,op,length,address);
+                ArmTransfer t=arm_decode_bus(s,op,dataLimit,address);
                 if(t.valid==0u)s.low.fault=0xfffffffdu;
-                else if(rom_data_region(address)){
-                    uint index=t.index*2u;
+                else if(bios_code_region(address)||rom_data_region(address)){
+                    uint index=t.index*2u+(bios_code_region(address)?romLength:0u);
                     arm_apply_transfer(s,t,rom_join_word(program[index],program[index+1u]));
                 } else{
                     uint index=base+t.index;
@@ -227,15 +233,17 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
                     apply_literal(s,op,word&65535u,word>>16);
                 }else{
                     uint index=literal_index(s,op);
-                    if(index>=length||length-index<2u){s.low.fault=0xfffffffeu;break;}
+                    if(bios_code_region(address)&&bios_code_region(addressPC)&&biosEnabled){
+                        index=romLength+(address>>1);
+                    }else if(index>=romLength||romLength-index<2u){s.low.fault=0xfffffffeu;break;}
                     apply_literal(s,op,program[index],program[index+1u]);
                 }
             } else if(extended_memory_opcode(op)){
                 uint address=0xffffffffu;
-                MemoryAccess a=decode_extended_bus(s,op,length,address);
+                MemoryAccess a=decode_extended_bus(s,op,dataLimit,address);
                 if(a.valid==0u){s.low.fault=0xfffffffdu;break;}
-                if(rom_data_region(address)){
-                    uint index=a.wordIndex*2u;
+                if(bios_code_region(address)||rom_data_region(address)){
+                    uint index=a.wordIndex*2u+(bios_code_region(address)?romLength:0u);
                     apply_workram(s.low,a,rom_join_word(program[index],program[index+1u]));
                 } else{
                     uint index=base+a.wordIndex;
