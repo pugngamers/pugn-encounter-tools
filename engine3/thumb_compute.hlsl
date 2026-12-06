@@ -149,8 +149,9 @@ void arm_ram_main(uint3 id : SV_DispatchThreadID) {
 void mixed_main(uint3 id : SV_DispatchThreadID) {
     if(id.x>=lanes)return;
     ExtendedState s=extendedInitial[id.x];
-    uint base=id.x*73728u;
-    bool biosEnabled=branchMode==3u;
+    bool graphicsEnabled=branchMode>=4u;
+    uint base=id.x*(graphicsEnabled?74240u:73728u);
+    bool biosEnabled=branchMode==3u||branchMode==5u;
     uint romLength=biosEnabled?length-8192u:length;
     uint biosFlag=biosEnabled?0x40000000u:0u;
     [loop] for(uint i=0;i<budget;++i){
@@ -170,7 +171,7 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
             if(s.padding==1u)op|=(program[fetchIndex+1u]&65535u)<<16;
         }
         // BIOS data is only visible to code currently executing inside BIOS.
-        uint dataLimit=romLength|(bios_code_region(addressPC)?biosFlag:0u);
+        uint dataLimit=romLength|(bios_code_region(addressPC)?biosFlag:0u)|(graphicsEnabled?0x20000000u:0u);
         if(s.padding==1u){
             s.low.reserved=pc>>1;
             if(arm_executes(s,op)&&(op&0x0ffffff0u)==0x012fff10u){
@@ -187,7 +188,7 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
                     uint target=0u;
                     if(b.load!=0u&&(b.mask&0x8000u)!=0u){
                         uint a=address+4u*(b.count-1u);
-                        if(kind==1u)target=scratchRam[base+block_index(a)];
+                        if(kind==1u||kind==4u)target=scratchRam[base+mixed_data_index(a)];
                         else{
                             uint ix=kind==2u?romLength+(a>>1):rom_data_word(a,dataLimit)*2u;
                             target=rom_join_word(program[ix],program[ix+1u]);
@@ -197,10 +198,10 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
                         }
                     }
                     [loop] for(uint r=0u;r<16u;++r)if((b.mask&(1u<<r))!=0u){
-                        if(b.load==0u)scratchRam[base+block_index(address)]=arm_block_store_value(s,r);
+                        if(b.load==0u)scratchRam[base+mixed_data_index(address)]=arm_block_store_value(s,r);
                         else if(r!=15u){
                             uint value=0u;
-                            if(kind==1u)value=scratchRam[base+block_index(address)];
+                            if(kind==1u||kind==4u)value=scratchRam[base+mixed_data_index(address)];
                             else{
                                 uint ix=kind==2u?romLength+(address>>1):rom_data_word(address,dataLimit)*2u;
                                 value=rom_join_word(program[ix],program[ix+1u]);

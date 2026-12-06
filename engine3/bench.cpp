@@ -142,14 +142,15 @@ static std::vector<ExtendedState> arm_ram_cpu(const std::vector<ExtendedState>& 
     return out;
 }
 static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in,
-    const std::vector<uint>& code,uint budget,std::vector<uint>& ram,bool biosEnabled=false){
-    require(ram.size()==in.size()*workramWords,"mixed RAM dimensions");
+    const std::vector<uint>& code,uint budget,std::vector<uint>& ram,bool biosEnabled=false,bool graphicsEnabled=false){
+    size_t stride=workramWords+(graphicsEnabled?512u:0u);
+    require(ram.size()==in.size()*stride,"mixed RAM dimensions");
     require(!biosEnabled||code.size()>8192,"missing BIOS image");
     const uint romLength=(uint)code.size()-(biosEnabled?8192u:0u);
     const uint biosFlag=biosEnabled?0x40000000u:0u;
     auto out=in;
     for(size_t i=0;i<out.size();++i){
-        auto& s=out[i];auto* mem=ram.data()+i*workramWords;
+        auto& s=out[i];auto* mem=ram.data()+i*stride;
         for(uint j=0;j<budget&&!s.low.fault;++j){
             uint pc=s.low.reserved,words=romLength,addressPC=mapped_half_address(pc);
             uint limit=words|0x80000000u|biosFlag,armLimit=(words>>1)|0x80000000u|biosFlag;
@@ -165,7 +166,7 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                 op=code[fetchIndex]&65535u;
                 if(s.padding==1)op|=(code[fetchIndex+1]&65535u)<<16;
             }
-            uint dataLimit=romLength|(bios_code_region(addressPC)?biosFlag:0u);
+            uint dataLimit=romLength|(bios_code_region(addressPC)?biosFlag:0u)|(graphicsEnabled?0x20000000u:0u);
             if(s.padding==1){
                 s.low.reserved=pc>>1;
                 if(arm_executes(s,op)&&(op&0x0ffffff0u)==0x012fff10u){
@@ -178,7 +179,7 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                     else{
                         uint address=b.startAddress,kind=arm_block_bus_kind(address,dataLimit);
                         auto read=[&](uint a){
-                            if(kind==1u)return mem[block_index(a)];
+                            if(kind==1u||kind==4u)return mem[mixed_data_index(a)];
                             uint ix=kind==2u?romLength+(a>>1):rom_data_word(a,dataLimit)*2u;
                             return rom_join_word(code[ix],code[ix+1u]);
                         };
@@ -190,7 +191,7 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                             }
                         }
                         for(uint r=0;r<16;++r)if(b.mask&(1u<<r)){
-                            if(!b.load)mem[block_index(address)]=arm_block_store_value(s,r);
+                            if(!b.load)mem[mixed_data_index(address)]=arm_block_store_value(s,r);
                             else if(r!=15u)ext_write(s,r,read(address));
                             address+=4;
                         }
@@ -515,8 +516,9 @@ public:
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&clockShader),"Create hardware clock shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!graphicsEnabled||(mixedMode&&fullRam&&ram&&!clockMode),"invalid graphics memory dimensions");
         require(!clockMode||(ext&&budget&&!ram&&!fullRam&&!tiled&&!armMode&&!mixedMode&&!biosEnabled),"invalid clock dimensions");
         require(!biosEnabled||(mixedMode&&program.size()>8192&&!tiled),"invalid BIOS image parameters");
         require(!mixedMode||(ext&&ram&&fullRam&&budget&&!armMode),"mixed mode dimensions");
@@ -559,12 +561,12 @@ public:
         ComPtr<ID3D11Buffer> ramBuffer;
         ComPtr<ID3D11UnorderedAccessView> ramView;
         if(ram) {
-            require(ram->size()==in.size()*(fullRam?workramWords:ramWords)&&budget>0,"invalid GPU RAM dimensions");
+            require(ram->size()==in.size()*(fullRam?workramWords+(graphicsEnabled?512u:0u):ramWords)&&budget>0,"invalid GPU RAM dimensions");
             ramBuffer=buffer((UINT)(gpuRam->size()*sizeof(uint)),sizeof(uint),D3D11_BIND_UNORDERED_ACCESS,gpuRam->data());
             ud.Buffer.NumElements=(UINT)gpuRam->size();
             check(device->CreateUnorderedAccessView(ramBuffer.Get(),&ud,&ramView),"Create RAM UAV");
         }
-        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),biosEnabled?3u:tiled?2u:budget?1u:0u};
+        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),graphicsEnabled?(biosEnabled?5u:4u):biosEnabled?3u:tiled?2u:budget?1u:0u};
         D3D11_BUFFER_DESC cd{};cd.ByteWidth=sizeof(params);cd.Usage=D3D11_USAGE_DEFAULT;cd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SUBRESOURCE_DATA pd{};pd.pSysMem=params;
         ComPtr<ID3D11Buffer> constants;check(device->CreateBuffer(&cd,&pd,&constants),"Create parameters");
@@ -1100,6 +1102,54 @@ int main(int argc,char** argv) try {
     auto b8FaultCpu=b8ClockFaults;for(auto& s:b8FaultCpu)clock_advance(s);
     compare(b8FaultExpected,b8FaultCpu);
     std::cout<<"B8 CPU verification: four timers, cascades, prescalers, reloads, IRQ flags, video phase and atomic faults matched independent cycle reference.\n";
+    // B9: graphics memory resident per lane; block write across 1KiB mirror,
+    // load back, then halfword store/load. Byte write and VRAM remain faults.
+    const std::vector<uint> b9Code={
+        0x0005u,0xe8a1u, // STMIA r1!,{r0,r2}
+        0x0018u,0xe8b3u, // LDMIA r3!,{r3,r4} base in list
+        0x20b0u,0xe1c1u, // STRH r2,[r1]
+        0x50b0u,0xe1d1u, // LDRH r5,[r1]
+        0x0000u,0xe5c1u  // STRB r0,[r1] unsupported
+    };
+    constexpr size_t b9Stride=74240;
+    std::vector<ExtendedState> b9In(4);
+    std::vector<uint> b9Ram(4*b9Stride,0xdeadbeefu);
+    for(size_t i=0;i<b9In.size();++i){
+        auto& s=b9In[i];s.padding=1;
+        s.low.r[0]=0x11223344u+(uint)i;s.low.r[2]=0xaabbccddu+(uint)i;
+        s.low.r[1]=(i&1u?0x07000000u:0x05000000u)+0x3fcu;
+        s.low.r[3]=s.low.r[1]+0x400u;
+    }
+    auto b9Mem=b9Ram;
+    auto b9Expected=mixed_cpu(b9In,b9Code,4,b9Mem,false,true);
+    auto b9Check=b9Ram;
+    for(size_t i=0;i<b9Expected.size();++i){
+        const auto& s=b9Expected[i];const auto& before=b9In[i];
+        uint addr=before.low.r[1];
+        auto slot=i*b9Stride+graphics_word_index(addr);
+        auto mirror=i*b9Stride+graphics_word_index(addr+4u);
+        auto half=i*b9Stride+graphics_word_index(addr+8u);
+        b9Check[slot]=before.low.r[0];b9Check[mirror]=before.low.r[2];
+        b9Check[half]=(b9Check[half]&0xffff0000u)|(before.low.r[2]&65535u);
+        require(!s.low.fault&&s.low.steps==4&&s.low.reserved==8&&
+            s.low.r[1]==addr+8u&&s.low.r[3]==before.low.r[0]&&
+            s.low.r[4]==before.low.r[2]&&s.low.r[5]==(before.low.r[2]&65535u),
+            "B9 graphics memory known trace");
+    }
+    require(b9Mem==b9Check,"B9 graphics memory isolation");
+    auto b9Fault=b9Expected;
+    b9Fault[1].low.reserved=0;b9Fault[1].low.r[1]=0x06000000u;
+    auto b9FaultMem=b9Mem;
+    auto b9Rejected=mixed_cpu(b9Fault,b9Code,1,b9FaultMem,false,true);
+    for(size_t i=0;i<b9Fault.size();++i){
+        auto expected=b9Fault[i];expected.low.fault=0xfffffffdu;
+        require(identical(expected,b9Rejected[i]),"B9 unsupported graphics write atomicity");
+    }
+    require(b9FaultMem==b9Mem,"B9 rejected write mutated graphics RAM");
+    std::vector<uint> b9Disabled(workramWords,0);
+    auto b9DisabledState=mixed_cpu({b9In[0]},b9Code,1,b9Disabled);
+    require(b9DisabledState[0].low.fault==0xfffffffdu,"B9 disabled graphics memory");
+    std::cout<<"B9 CPU verification: palette/OAM block and halfword transfers, mirrored addresses, private lane isolation and atomic faults matched.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -1391,6 +1441,12 @@ int main(int argc,char** argv) try {
         compare(b8ClockExpected,gpu.run(b8ClockIn,{0u},1,nullptr,3,false,false,false,false,false,true));
         compare(b8FaultExpected,gpu.run(b8ClockFaults,{0u},1,nullptr,1,false,false,false,false,false,true));
         std::cout<<"B8 GPU verification: independent four-timer and video clock model matched cycle reference across three resident dispatches.\n";
+        auto b9ActualMem=b9Ram;
+        compare(b9Expected,gpu.run(b9In,b9Code,2,&b9ActualMem,2,false,true,false,true,false,false,true));
+        require(b9ActualMem==b9Mem,"B9 GPU graphics memory mismatch");
+        compare(b9Rejected,gpu.run(b9Fault,b9Code,1,&b9ActualMem,1,false,true,false,true,false,false,true));
+        require(b9ActualMem==b9Mem,"B9 GPU graphics fault mutated memory");
+        std::cout<<"B9 GPU verification: private palette and OAM memory, block/halfword transfers, mirrors and atomic faults matched.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif

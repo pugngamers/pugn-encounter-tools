@@ -243,9 +243,20 @@ FN bool workram_opcode(uint op) {
 // B4: bounded immutable cartridge data reads. The shared image uses one
 // uint per halfword. Exclude EEPROM/e-reader region and GPIO header words.
 // No cartridge writes or out-of-image/open-bus reads.
+// B9 optional graphics data memory: 1 KiB palette + 1 KiB OAM per lane.
+FN bool graphics_data_region(uint address){
+    return (address>>24)==5u||(address>>24)==7u;
+}
+FN uint graphics_word_index(uint address){
+    return 73728u+((address>>24)==7u?256u:0u)+((address&1023u)>>2);
+}
+FN uint mixed_data_index(uint address){
+    if(graphics_data_region(address))return graphics_word_index(address);
+    return (address>>24)==2u?(address&0x3ffffu)>>2:65536u+((address&0x7fffu)>>2);
+}
 FN bool rom_data_region(uint address){uint region=address>>24;return region>=8u&&region<=12u;}
 FN uint rom_data_word(uint address,uint halfwords){
-    halfwords&=0x3fffffffu;
+    halfwords&=0x1fffffffu;
     if(!rom_data_region(address))return 0xffffffffu;
     uint offset=address&0x01fffffcu;
     if(offset==0xc4u||offset==0xc8u)return 0xffffffffu;
@@ -277,13 +288,16 @@ FN MemoryAccess decode_workram_bus(State s,uint op,uint romHalfwords,INOUT uint 
     uint romWord=rom_data_word(address,romHalfwords);
     bool cartridge=a.load!=0u&&romWord!=0xffffffffu;
     bool bios=a.load!=0u&&(romHalfwords&0x40000000u)!=0u&&bios_code_region(address);
-    if(region!=2u&&region!=3u&&!cartridge&&!bios)return a;
+    bool graphics=(romHalfwords&0x20000000u)!=0u&&graphics_data_region(address)&&size>=2u;
+    // Byte writes and signed-byte behavior are not modeled for graphics RAM.
+    if(graphics&&a.load==2u&&(address&1u)!=0u)graphics=false;
+    if(region!=2u&&region!=3u&&!cartridge&&!bios&&!graphics)return a;
     // ARM7 stores align down; unsigned unaligned loads rotate the aligned value.
     // LDRSH at an odd address behaves as a signed byte load.
     if(a.load==2u&&size==2u&&(address&1u)!=0u)size=1u;
     if(a.load==1u)a.rotate=(address&(size-1u))*8u;
     address&=~(size-1u);
-    uint physical=bios?address:cartridge?(address&0x01ffffffu):region==2u?(address&0x3ffffu):0x40000u+(address&0x7fffu);
+    uint physical=graphics?(graphics_word_index(address)*4u+(address&3u)):bios?address:cartridge?(address&0x01ffffffu):region==2u?(address&0x3ffffu):0x40000u+(address&0x7fffu);
     a.wordIndex=physical>>2;a.shift=(physical&3u)*8u;
     a.mask=size==4u?0xffffffffu:(size==2u?0xffffu:0xffu);
     a.valid=1u;return a;
@@ -648,11 +662,13 @@ FN ArmTransfer arm_decode_bus(ExtendedState s,uint op,uint romHalfwords,INOUT ui
     uint region=address>>24,romWord=rom_data_word(address,romHalfwords);
     bool cartridge=t.load!=0u&&romWord!=0xffffffffu;
     bool bios=t.load!=0u&&(romHalfwords&0x40000000u)!=0u&&bios_code_region(address);
-    if(region!=2u&&region!=3u&&!cartridge&&!bios)return t;
+    bool graphics=(romHalfwords&0x20000000u)!=0u&&graphics_data_region(address)&&size>=2u;
+    if(graphics&&t.load==2u&&(address&1u)!=0u)graphics=false;
+    if(region!=2u&&region!=3u&&!cartridge&&!bios&&!graphics)return t;
     if(t.load==2u&&size==2u&&(address&1u)!=0u)size=1u;
     if(t.load==1u)t.rotate=(address&(size-1u))*8u;
     address&=~(size-1u);
-    t.index=bios?(address>>2):cartridge?romWord:block_index(address);t.shift=(address&3u)*8u;
+    t.index=graphics?graphics_word_index(address):bios?(address>>2):cartridge?romWord:block_index(address);t.shift=(address&3u)*8u;
     t.mask=size==4u?0xffffffffu:size==2u?65535u:255u;
     t.valid=1u;return t;
 }
@@ -715,6 +731,7 @@ FN void finish_arm_block(INOUT ExtendedState REF s,ArmBlock b){
 // transfers. All ranges/targets preflighted before any register or RAM change.
 FN uint arm_block_bus_kind(uint address,uint dataLimit){
     if(ram_code_region(address))return 1u;
+    if(graphics_data_region(address)&&(dataLimit&0x20000000u)!=0u)return 4u;
     if(bios_code_region(address)&&(dataLimit&0x40000000u)!=0u)return 2u;
     if(rom_data_word(address,dataLimit)!=0xffffffffu)return 3u;
     return 0u;
@@ -740,7 +757,7 @@ FN ArmBlock decode_arm_block_bus(ExtendedState s,uint op,uint dataLimit){
     uint last=b.startAddress+bytes-1u;
     if(last<b.startAddress||(last>>24)!=(b.startAddress>>24))return b;
     uint kind=arm_block_bus_kind(b.startAddress,dataLimit);
-    if(kind==0u||(b.load==0u&&kind!=1u))return b;
+    if(kind==0u||(b.load==0u&&kind!=1u&&kind!=4u))return b;
     for(uint i=0u;i<b.count;++i)
         if(arm_block_bus_kind(b.startAddress+4u*i,dataLimit)!=kind)return b;
     b.valid=1u;return b;

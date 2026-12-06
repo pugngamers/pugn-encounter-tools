@@ -126,6 +126,8 @@ struct Prediction {
     bool eligible=false;
 };
 static uint ram_address(uint index){
+    if(index>=73984u)return 0x07000000u+4u*(index-73984u);
+    if(index>=73728u)return 0x05000000u+4u*(index-73728u);
     return index<65536u?0x02000000u+4u*index:0x03000000u+4u*(index-65536u);
 }
 static uint native_word(mCore* core,uint index){return core->rawRead32(core,ram_address(index),0);}
@@ -153,7 +155,7 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
     auto& s=p.s;
     uint halfwords=(uint)rom.size()/2;
     uint limit=halfwords|0xc0000000u,armLimit=(halfwords>>1)|0xc0000000u;
-    uint dataLimit=halfwords|(bios_code_region(pc)?0x40000000u:0u);
+    uint dataLimit=halfwords|(bios_code_region(pc)?0x40000000u:0u)|0x20000000u;
     if(!mapped_code_target(pc,thumb?2u:4u,(uint)rom.size()|0x40000000u)){
         p.group="outside-mapped-code";return p;
     }
@@ -189,7 +191,7 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
             }
             uint address=b.startAddress,kind=arm_block_bus_kind(address,dataLimit);
             auto read=[&](uint a){
-                if(kind==1u)return native_word(core,block_index(a));
+                if(kind==1u||kind==4u)return native_word(core,mixed_data_index(a));
                 if(kind==2u)return core->rawRead32(core,a,0);
                 return cartridge_word(rom,rom_data_word(a,dataLimit));
             };
@@ -200,9 +202,10 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
             }
             if(kind==2u)p.group="ARM-block-BIOS-load";
             else if(kind==3u)p.group="ARM-block-ROM-load";
+            else if(kind==4u)p.group=(address>>24)==5u?"ARM-block-palette":"ARM-block-OAM";
             else if(b.mask&0x8000u)p.group="ARM-block-PC-transfer";
             for(uint r=0;r<16;++r)if(b.mask&(1u<<r)){
-                if(!b.load)predicted_write(p,block_index(address),arm_block_store_value(s,r));
+                if(!b.load)predicted_write(p,mixed_data_index(address),arm_block_store_value(s,r));
                 else if(r!=15u)ext_write(s,r,read(address));
                 address+=4;
             }
@@ -217,6 +220,7 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
             }else if(rom_data_region(p.dataAddress)){
                 p.group="ARM-ROM-data";arm_apply_transfer(s,t,cartridge_word(rom,t.index));
             } else{
+                if(graphics_data_region(p.dataAddress))p.group="ARM-graphics-memory";
                 auto value=arm_apply_transfer(s,t,native_word(core,t.index));
                 if(!t.load)predicted_write(p,t.index,value);
             }
@@ -277,6 +281,7 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
             }else if(rom_data_region(p.dataAddress)){
                 p.group="Thumb-ROM-data";apply_workram(s.low,a,cartridge_word(rom,a.wordIndex));
             } else{
+                if(graphics_data_region(p.dataAddress))p.group="Thumb-graphics-memory";
                 auto value=apply_workram(s.low,a,native_word(core,a.wordIndex));
                 if(!a.load)predicted_write(p,a.wordIndex,value);
             }
@@ -403,7 +408,7 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     TraceCounts total;
     const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
     unsigned steps=self?4096:250000;
-    std::cout<<"B8 real ROM instruction trace: block-region and timing diagnostics\n"
+    std::cout<<"B9 real ROM instruction trace: palette and OAM memory\n"
              <<"No GPU dispatch, cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
     for(unsigned at:windows){
         auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio,blockRegions);
