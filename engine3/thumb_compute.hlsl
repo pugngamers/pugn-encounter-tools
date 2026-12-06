@@ -149,9 +149,12 @@ void arm_ram_main(uint3 id : SV_DispatchThreadID) {
 void mixed_main(uint3 id : SV_DispatchThreadID) {
     if(id.x>=lanes)return;
     ExtendedState s=extendedInitial[id.x];
+    bool timedReplay=branchMode==14u;
     bool graphicsEnabled=branchMode>=4u;
-    uint base=id.x*(graphicsEnabled?74240u:73728u);
-    bool biosEnabled=branchMode==3u||branchMode==5u;
+    uint base=id.x*(timedReplay?74241u:graphicsEnabled?74240u:73728u);
+    bool biosEnabled=branchMode==3u||branchMode==5u||timedReplay;
+    uint elapsed=0u;
+    if(timedReplay)elapsed=scratchRam[base+74240u];
     uint romLength=biosEnabled?length-8192u:length;
     uint biosFlag=biosEnabled?0x40000000u:0u;
     [loop] for(uint i=0;i<budget;++i){
@@ -169,6 +172,15 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
             uint fetchIndex=bios_code_region(addressPC)?romLength+(addressPC>>1):pc;
             op=program[fetchIndex]&65535u;
             if(s.padding==1u)op|=(program[fetchIndex+1u]&65535u)<<16;
+        }
+        if(timedReplay){
+            TimedRamAccess a=timed_ram_access(s,op);
+            uint oldWord=0u;
+            if(a.valid!=0u&&a.index<73728u)oldWord=scratchRam[base+a.index];
+            uint result=oldWord;
+            if(!replay24_step(s,op,romLength,oldWord,result,elapsed))break;
+            if(a.valid!=0u&&a.index<73728u&&a.load==0u)scratchRam[base+a.index]=result;
+            continue;
         }
         // BIOS data is only visible to code currently executing inside BIOS.
         uint dataLimit=romLength|(bios_code_region(addressPC)?biosFlag:0u)|(graphicsEnabled?0x20000000u:0u);
@@ -273,6 +285,7 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
             } else extended_step(s,op,limit);
         }
     }
+    if(timedReplay)scratchRam[base+74240u]=elapsed;
     extendedOutput[id.x]=s;
 }
 

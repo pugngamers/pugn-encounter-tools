@@ -5,8 +5,8 @@
 #include <stdexcept>
 #include <vector>
 namespace replay22 {
-constexpr uint stride=74240u,maxRecords=32u,maxRom=32u*1024u*1024u,biosBytes=16384u,magic=0x33325250u;
-struct Record {uint frame=0,budget=0,biosSteps=0;ExtendedState initial{},expected{};std::vector<uint> before,after;};
+constexpr uint stride=74240u,maxRecords=48u,maxRom=32u*1024u*1024u,biosBytes=16384u,magic=0x34325250u;
+struct Record {uint frame=0,budget=0,biosSteps=0,nativeCycles=0;ExtendedState initial{},expected{};std::vector<uint> before,after;};
 struct Packet {std::vector<uint8_t> rom,bios;std::vector<Record> records;};
 inline void check(bool b,const char* what){if(!b)throw std::runtime_error(what);}
 inline bool valid_budget(uint n){return n==8u||n==32u||n==128u||n==256u;}
@@ -17,8 +17,8 @@ inline void write(const std::filesystem::path& path,const Packet& p){
     std::ofstream f(path,std::ios::binary|std::ios::trunc);check(bool(f),"cannot write local replay packet");
     uint h[]={magic,(uint)p.rom.size(),(uint)p.records.size()};put(f,h,sizeof(h));put(f,p.rom.data(),p.rom.size());put(f,p.bios.data(),p.bios.size());
     for(const auto& r:p.records){
-        check(valid_budget(r.budget)&&r.biosSteps<=r.budget&&r.before.size()==stride&&r.after.size()==stride,"invalid replay record");
-        uint m[]={r.frame,r.budget,r.biosSteps};put(f,m,sizeof(m));put(f,&r.initial,sizeof(r.initial));put(f,&r.expected,sizeof(r.expected));
+        check(valid_budget(r.budget)&&r.biosSteps<=r.budget&&r.nativeCycles<=128u*r.budget&&r.before.size()==stride&&r.after.size()==stride,"invalid replay record");
+        uint m[]={r.frame,r.budget,r.biosSteps,r.nativeCycles};put(f,m,sizeof(m));put(f,&r.initial,sizeof(r.initial));put(f,&r.expected,sizeof(r.expected));
         put(f,r.before.data(),stride*sizeof(uint));put(f,r.after.data(),stride*sizeof(uint));
     }
     f.flush();check(bool(f),"replay flush failed");
@@ -27,11 +27,11 @@ inline Packet read(const std::filesystem::path& path){
     std::ifstream f(path,std::ios::binary);check(bool(f),"cannot open local replay packet");
     uint h[3]{};get(f,h,sizeof(h));
     check(h[0]==magic&&h[1]>=192u&&h[1]<=maxRom&&h[1]%4u==0u&&h[2]>0u&&h[2]<=maxRecords,"invalid replay header");
-    auto size=uint64_t(sizeof(h))+h[1]+biosBytes+uint64_t(h[2])*(12u+2u*sizeof(ExtendedState)+2u*stride*sizeof(uint));
+    auto size=uint64_t(sizeof(h))+h[1]+biosBytes+uint64_t(h[2])*(16u+2u*sizeof(ExtendedState)+2u*stride*sizeof(uint));
     check(std::filesystem::file_size(path)==size,"replay size mismatch");
     Packet p;p.rom.resize(h[1]);get(f,p.rom.data(),p.rom.size());p.bios.resize(biosBytes);get(f,p.bios.data(),p.bios.size());p.records.resize(h[2]);
     for(auto& r:p.records){
-        uint m[3];get(f,m,sizeof(m));r.frame=m[0];r.budget=m[1];r.biosSteps=m[2];check(valid_budget(r.budget)&&r.biosSteps<=r.budget,"invalid budget");
+        uint m[4];get(f,m,sizeof(m));r.frame=m[0];r.budget=m[1];r.biosSteps=m[2];r.nativeCycles=m[3];check(valid_budget(r.budget)&&r.biosSteps<=r.budget&&r.nativeCycles<=128u*r.budget,"invalid budget");
         get(f,&r.initial,sizeof(r.initial));get(f,&r.expected,sizeof(r.expected));
         check(r.initial.low.steps==0u&&r.initial.low.fault==0u&&r.initial.padding<=1u&&r.expected.low.steps==r.budget&&r.expected.low.fault==0u&&r.expected.padding<=1u,"invalid replay state");
         check(mapped_code_target(mapped_half_address(r.initial.low.reserved),r.initial.padding?4u:2u,h[1]|0x40000000u)&&mapped_code_target(mapped_half_address(r.expected.low.reserved),r.expected.padding?4u:2u,h[1]|0x40000000u),"invalid replay PC");

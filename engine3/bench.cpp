@@ -144,8 +144,9 @@ static std::vector<ExtendedState> arm_ram_cpu(const std::vector<ExtendedState>& 
     return out;
 }
 static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in,
-    const std::vector<uint>& code,uint budget,std::vector<uint>& ram,bool biosEnabled=false,bool graphicsEnabled=false){
-    size_t stride=workramWords+(graphicsEnabled?512u:0u);
+    const std::vector<uint>& code,uint budget,std::vector<uint>& ram,bool biosEnabled=false,bool graphicsEnabled=false,bool timedReplay=false){
+    require(!timedReplay||(biosEnabled&&graphicsEnabled),"timed replay mode");
+    size_t stride=workramWords+(graphicsEnabled?512u:0u)+(timedReplay?1u:0u);
     require(ram.size()==in.size()*stride,"mixed RAM dimensions");
     require(!biosEnabled||code.size()>8192,"missing BIOS image");
     const uint romLength=(uint)code.size()-(biosEnabled?8192u:0u);
@@ -167,6 +168,13 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                 uint fetchIndex=bios_code_region(addressPC)?romLength+(addressPC>>1):pc;
                 op=code[fetchIndex]&65535u;
                 if(s.padding==1)op|=(code[fetchIndex+1]&65535u)<<16;
+            }
+            if(timedReplay){
+                auto a=timed_ram_access(s,op);
+                uint oldWord=(a.valid&&a.index<73728u)?mem[a.index]:0u,result=oldWord;
+                if(!replay24_step(s,op,romLength,oldWord,result,mem[74240u]))break;
+                if(a.valid&&a.index<73728u&&!a.load)mem[a.index]=result;
+                continue;
             }
             uint dataLimit=romLength|(bios_code_region(addressPC)?biosFlag:0u)|(graphicsEnabled?0x20000000u:0u);
             if(s.padding==1){
@@ -542,8 +550,9 @@ public:
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&fifoShader),"Create direct sound FIFO shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false,bool irqMode=false,bool timedIrq=false,bool dmaMode=false,bool timedDma=false,bool romDma=false,bool fifoMode=false,bool unifiedMode=false,bool integratedAudio=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false,bool irqMode=false,bool timedIrq=false,bool dmaMode=false,bool timedDma=false,bool romDma=false,bool fifoMode=false,bool unifiedMode=false,bool integratedAudio=false,bool timedReplay=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!timedReplay||(mixedMode&&fullRam&&biosEnabled&&graphicsEnabled&&!timedMode),"invalid timed replay dimensions");
         require(!integratedAudio||unifiedMode,"invalid integrated audio dimensions");
         require(!unifiedMode||(timedIrq&&timedDma&&romDma&&!fifoMode),"invalid unified mode dimensions");
         require(!fifoMode||(ext&&fullRam&&ram&&budget&&!tiled&&!armMode&&!mixedMode&&!biosEnabled&&!clockMode&&!graphicsEnabled&&!timedMode&&!irqMode&&!dmaMode&&!romDma),"invalid FIFO dimensions");
@@ -599,12 +608,12 @@ public:
         ComPtr<ID3D11Buffer> ramBuffer;
         ComPtr<ID3D11UnorderedAccessView> ramView;
         if(ram) {
-            require(ram->size()==in.size()*(fifoMode?73768u:timedMemory?(timedDma?(unifiedMode?(integratedAudio?98890u:98850u):98844u):workramWords+(timedIrq?26u:20u)):fullRam?workramWords+(graphicsEnabled?512u:0u):ramWords)&&budget>0,"invalid GPU RAM dimensions");
+            require(ram->size()==in.size()*(fifoMode?73768u:timedMemory?(timedDma?(unifiedMode?(integratedAudio?98890u:98850u):98844u):workramWords+(timedIrq?26u:20u)):fullRam?workramWords+(graphicsEnabled?512u:0u)+(timedReplay?1u:0u):ramWords)&&budget>0,"invalid GPU RAM dimensions");
             ramBuffer=buffer((UINT)(gpuRam->size()*sizeof(uint)),sizeof(uint),D3D11_BIND_UNORDERED_ACCESS,gpuRam->data());
             ud.Buffer.NumElements=(UINT)gpuRam->size();
             check(device->CreateUnorderedAccessView(ramBuffer.Get(),&ud,&ramView),"Create RAM UAV");
         }
-        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),integratedAudio?13u:unifiedMode?12u:romDma?11u:timedDma?10u:timedIrq?9u:timedControl?8u:timedIo?7u:timedMemory?6u:graphicsEnabled?(biosEnabled?5u:4u):biosEnabled?3u:tiled?2u:budget?1u:0u};
+        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),timedReplay?14u:integratedAudio?13u:unifiedMode?12u:romDma?11u:timedDma?10u:timedIrq?9u:timedControl?8u:timedIo?7u:timedMemory?6u:graphicsEnabled?(biosEnabled?5u:4u):biosEnabled?3u:tiled?2u:budget?1u:0u};
         D3D11_BUFFER_DESC cd{};cd.ByteWidth=sizeof(params);cd.Usage=D3D11_USAGE_DEFAULT;cd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SUBRESOURCE_DATA pd{};pd.pSysMem=params;
         ComPtr<ID3D11Buffer> constants;check(device->CreateBuffer(&cd,&pd,&constants),"Create parameters");
@@ -662,32 +671,42 @@ static int replay_bench(const std::filesystem::path& path,const std::filesystem:
     (void)shader;(void)warp;(void)adapter;
     require(cpuOnly,"GPU replay requires Windows");
 #endif
-    uint total=0,matched=0,cpuMatched=0,maxBudget=0;uint64_t instructions=0,wordsCompared=0,biosMatched=0;uint biosSegments=0;
-    for(uint budget:{8u,32u,128u,256u}){
+    uint total=0,matched=0,cpuMatched=0,maxBudget=0;uint64_t instructions=0,wordsCompared=0,biosMatched=0;uint biosSegments=0,timedTotal=0,timedMatched=0;uint64_t nativeCycleTotal=0;
+    for(bool timed:{false,true})for(uint budget:{8u,32u,128u,256u}){
+        size_t stride=replay22::stride+(timed?1u:0u);
         std::vector<ExtendedState> in,expected;
-        std::vector<uint> ram,expectedRam,frames,biosSteps;
-        for(const auto& r:packet.records)if(r.budget==budget){
+        std::vector<uint> ram,expectedRam,frames,biosSteps,cycles;
+        for(const auto& r:packet.records)if(r.budget==budget&&(r.nativeCycles!=0u)==timed){
             in.push_back(r.initial);expected.push_back(r.expected);frames.push_back(r.frame);biosSteps.push_back(r.biosSteps);
             ram.insert(ram.end(),r.before.begin(),r.before.end());expectedRam.insert(expectedRam.end(),r.after.begin(),r.after.end());
+            cycles.push_back(r.nativeCycles);
+            if(timed){ram.push_back(0u);expectedRam.push_back(r.nativeCycles);}
         }
         if(in.empty())continue;
-        auto cpuRam=ram;auto cpu=mixed_cpu(in,code,budget,cpuRam,true,true);
+        auto cpuRam=ram;auto cpu=mixed_cpu(in,code,budget,cpuRam,true,true,timed);
         auto actual=cpu;auto actualRam=cpuRam;
 #ifdef _WIN32
-        if(gpu){actualRam=ram;actual=gpu->run(in,code,budget,&actualRam,1,false,true,false,true,true,false,true);}
+        if(gpu){
+            actualRam=ram;
+            actual=gpu->run(in,code,budget/2u,&actualRam,2,false,true,false,true,true,false,true,false,false,false,false,false,false,false,false,false,false,false,false,timed);
+        }
 #endif
         for(size_t i=0;i<in.size();++i){
-            auto start=i*replay22::stride;
-            bool cpuOk=identical(cpu[i],expected[i])&&std::equal(cpuRam.begin()+start,cpuRam.begin()+start+replay22::stride,expectedRam.begin()+start);
+            auto start=i*stride;
+            bool cpuOk=identical(cpu[i],expected[i])&&std::equal(cpuRam.begin()+start,cpuRam.begin()+start+stride,expectedRam.begin()+start);
             bool registers=identical(actual[i],expected[i]);
             bool memory=std::equal(actualRam.begin()+start,actualRam.begin()+start+replay22::stride,expectedRam.begin()+start);
-            bool ok=registers&&memory;
+            bool timing=!timed||actualRam[start+replay22::stride]==cycles[i];
+            bool ok=registers&&memory&&timing;
+            if(timed){++timedTotal;nativeCycleTotal+=cycles[i];if(ok&&cpuOk)++timedMatched;}
             ++total;if(cpuOk)++cpuMatched;
             if(ok){++matched;instructions+=budget;maxBudget=std::max(maxBudget,budget);if(biosSteps[i]){++biosSegments;biosMatched+=biosSteps[i];}}
             wordsCompared+=replay22::stride;
             std::cout<<"REPLAY frame="<<frames[i]<<" budget="<<budget<<" bios_steps="<<biosSteps[i]<<" cpu="<<(cpuOk?"match":"mismatch")
                 <<" registers="<<(registers?"match":"mismatch")<<" memory="<<(memory?"match":"mismatch")
-                <<" completed="<<actual[i].low.steps<<" fault="<<(actual[i].low.fault?1:0)<<"\n";
+                <<" completed="<<actual[i].low.steps<<" fault="<<(actual[i].low.fault?1:0);
+            if(timed)std::cout<<" native_cycles="<<cycles[i]<<" modeled_cycles="<<actualRam[start+replay22::stride]<<" timing="<<(timing?"match":"mismatch");
+            std::cout<<"\n";
         }
     }
     std::cout<<"REPLAY_SUMMARY backend="<<(cpuOnly?"CPU":warp?"WARP":"hardware-GPU")
@@ -695,7 +714,8 @@ static int replay_bench(const std::filesystem::path& path,const std::filesystem:
         <<" matched_instructions="<<instructions<<" longest_matched="<<maxBudget<<" bios_segments_matched="<<biosSegments<<" bios_instructions_matched="<<biosMatched<<" memory_words_compared="<<wordsCompared<<"\n";
     bool ok=total>0&&total==matched&&total==cpuMatched;
     std::cout<<(ok?"PASS: selected consecutive instruction replay matched native endpoints.":"FAIL: replay mismatch; do not enable offload.")
-        <<" Untimed, event-free segments only; no frames, encounters or hunt throughput.\n";
+        <<" Event-free segments only; no frames, encounters or hunt throughput.\n";
+    std::cout<<"TIMED_REPLAY_SUMMARY selected="<<timedTotal<<" matched="<<timedMatched<<" native_cycles="<<nativeCycleTotal<<" (fixed-wait subset; no event scheduling)\n";
     return ok?0:2;
 }
 

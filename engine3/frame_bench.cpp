@@ -707,9 +707,26 @@ static std::vector<uint> replay_ram(mCore* core){
     for(uint i=0;i<replay22::stride;++i)m[i]=native_word(core,i);
     return m;
 }
+// Fixed wait eligibility; native cycle delta is measured only after stepping.
+static bool replay24_eligible(mCore* core,ExtendedState before,const Prediction& p,uint op){
+    auto* cpu=static_cast<ARMCore*>(core->cpu);auto* gba=static_cast<GBA*>(core->board);
+    uint region=mapped_half_address(before.low.reserved)>>24;
+    uint shape=register_cycle_shape(before,op);
+    if(!replay24_cost(before,p.s,op))return false;
+    bool arm=before.padding==1u;
+    if(region>=8u&&gba->memory.prefetch)return false;
+    if((uint)(arm?cpu->memory.activeSeqCycles32:cpu->memory.activeSeqCycles16)!=replay24_wait(region,arm,false)||
+       (uint)(arm?cpu->memory.activeNonseqCycles32:cpu->memory.activeNonseqCycles16)!=replay24_wait(region,arm,true))return false;
+    if(shape!=0xffffffffu){
+        bool targetArm=p.s.padding==1u;
+        return (uint)(targetArm?cpu->memory.activeSeqCycles32:cpu->memory.activeSeqCycles16)==replay24_wait(region,targetArm,false)&&
+            (uint)(targetArm?cpu->memory.activeNonseqCycles32:cpu->memory.activeNonseqCycles16)==replay24_wait(region,targetArm,true);
+    }
+    return memory_cycle_probe(core,!arm,op,mapped_half_address(before.low.reserved),p)==replay24_cost(before,p.s,op);
+}
 static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::filesystem::path& output,bool self){
     replay22::Packet packet;packet.rom=rom;
-    std::map<std::string,uint64_t> reasons;uint64_t candidates=0,discarded=0,biosInstructions=0;uint longest=0,biosSegments=0;
+    std::map<std::string,uint64_t> reasons;uint64_t candidates=0,discarded=0,biosInstructions=0;uint longest=0,biosSegments=0,timedSegments=0;
     for(uint frame:{0u,60u,300u,1200u}){
         if(self&&frame!=0u)break;
         Instance inst(rom,-1,state);
@@ -722,12 +739,12 @@ static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uin
         if(packet.bios.empty())packet.bios=std::move(bios);
         else require(packet.bios==bios,"native BIOS image differs between checkpoints");
         uint codeBytes=(uint)rom.size()|0x40000000u;
-        for(uint budget:{8u,32u,128u,256u}){
+        for(bool timed:{false,true})for(uint budget:{8u,32u,128u,256u}){
             uint captured=0;
-            for(uint attempt=0;attempt<96u&&captured<2u;++attempt){
+            for(uint attempt=0;attempt<96u&&captured<(timed?1u:2u);++attempt){
                 for(uint skip=0,n=7u+(attempt*13u+budget+frame)%37u;skip<n;++skip)core->step(core);
                 ++candidates;replay22::Record r;r.frame=frame;r.budget=budget;
-                uint completed=0;
+                uint completed=0,elapsed=0;
                 for(;completed<budget;++completed){
                     if(cpu->halted||cpu->cycles>=cpu->nextEvent){++reasons["native-event"];break;}
                     auto before=replay_state(core,0);uint pc=mapped_half_address(before.low.reserved);
@@ -738,8 +755,14 @@ static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uin
                     auto p=predict(core,rom,before.padding==0u,pc,op);
                     if(!p.eligible||p.flagMask!=15u){++reasons[p.eligible?"undefined-flags":p.group];break;}
                     if(!mapped_code_target(mapped_half_address(p.s.low.reserved),p.s.padding?4u:2u,codeBytes)){++reasons["unmapped-target"];break;}
+                    if(timed&&!replay24_eligible(core,before,p,op)){++reasons["timing-subset-or-waits"];break;}
                     if(completed==0u){r.initial=before;r.before=replay_ram(core);}
-                    uint cpsr=(uint)cpu->cpsr.packed;core->step(core);
+                    uint cpsr=(uint)cpu->cpsr.packed,cycles=(uint)cpu->cycles;core->step(core);
+                    if(timed){
+                        uint delta=(uint)cpu->cycles-cycles;
+                        require(delta>0u&&delta<=128u,"unexpected native timed replay cycle delta");
+                        elapsed+=delta;
+                    }
                     if(bios_code_region(pc))++r.biosSteps;
                     if(((cpsr^(uint)cpu->cpsr.packed)&0x0fffffdfu)!=0u){++reasons["native-mode-or-control-change"];break;}
                 }
@@ -749,16 +772,18 @@ static void capture_replay(const std::vector<uint8_t>& rom,const std::vector<uin
                     if(!mapped_code_target(mapped_half_address(r.expected.low.reserved),r.expected.padding?4u:2u,codeBytes)){
                         ++reasons["native-unmapped-endpoint"];++discarded;continue;
                     }
+                    r.nativeCycles=timed?elapsed:0u;if(timed)++timedSegments;
                     r.after=replay_ram(core);if(r.biosSteps){++biosSegments;biosInstructions+=r.biosSteps;}
                     packet.records.push_back(std::move(r));++captured;
                 }else ++discarded;
             }
-            std::cout<<"CAPTURE frame="<<frame<<" budget="<<budget<<" segments="<<captured<<"\n";
+            std::cout<<"CAPTURE frame="<<frame<<" budget="<<budget<<" timed="<<(timed?1:0)<<" segments="<<captured<<"\n";
         }
     }
     for(const auto& r:reasons)std::cout<<"CAPTURE_STOP "<<r.first<<" count="<<r.second<<"\n";
-    std::cout<<"CAPTURE_SUMMARY candidates="<<candidates<<" discarded="<<discarded<<" selected="<<packet.records.size()<<" bios_segments="<<biosSegments<<" bios_instructions="<<biosInstructions<<" longest_candidate_steps="<<longest<<"\n";
+    std::cout<<"CAPTURE_SUMMARY candidates="<<candidates<<" discarded="<<discarded<<" selected="<<packet.records.size()<<" bios_segments="<<biosSegments<<" bios_instructions="<<biosInstructions<<" timed_segments="<<timedSegments<<" longest_candidate_steps="<<longest<<"\n";
     require(!packet.records.empty(),"no eligible consecutive replay segments found");
+    if(self)require(timedSegments>0u,"fixture captured no timed segments");
     replay22::write(output,packet);
     std::cout<<"PASS: native checkpoints prepared in private temporary packet; never upload it.\n";
 }

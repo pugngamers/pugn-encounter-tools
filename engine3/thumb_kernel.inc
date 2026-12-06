@@ -1402,3 +1402,61 @@ FN bool fifo21_prepare(ExtendedState hw,INOUT ExtendedState REF q,INOUT uint REF
     }
     q=next;return true;
 }
+
+// B24: fixed-default-wait mapped timing subset. No event delivery,
+// prefetch stalls, block/multiply timing, or crossing fetch regions.
+// Native capture checks wait metadata, not measured cycle results.
+FN uint replay24_wait(uint region,bool arm,bool nonseq){
+    if(region==0u||region==3u)return 0u;
+    if(region==2u)return arm?5u:2u;
+    if(region==8u||region==9u)return arm?(nonseq?7u:5u):(nonseq?4u:2u);
+    return 0xffffffffu;
+}
+FN uint replay24_cost(ExtendedState before,ExtendedState after,uint op){
+    uint region=mapped_half_address(before.low.reserved)>>24;
+    if(region!=(mapped_half_address(after.low.reserved)>>24))return 0u;
+    uint seq=replay24_wait(region,before.padding==1u,false);
+    uint ns=replay24_wait(region,before.padding==1u,true);
+    if(seq>32u||ns>32u)return 0u;
+    uint shape=register_cycle_shape(before,op);
+    if(shape!=0xffffffffu){
+        return register_cycle_cost(shape,seq,replay24_wait(region,after.padding==1u,false),
+            replay24_wait(region,after.padding==1u,true));
+    }
+    TimedRamAccess a=timed_ram_access(before,op);
+    if(a.valid==0u||a.index>=73728u)return 0u;
+    uint wait=replay24_wait(a.address>>24,a.mask==0xffffffffu,true);
+    if(wait>32u)return 0u;
+    return single_transfer_cycles(ns,wait,a.load);
+}
+FN bool replay24_step(INOUT ExtendedState REF s,uint op,uint words,uint oldWord,
+    INOUT uint REF newWord,INOUT uint REF elapsed){
+    ExtendedState next=s;
+    uint result=oldWord,limit=words|0xc0000000u,armLimit=(words>>1)|0xc0000000u;
+    uint shape=register_cycle_shape(s,op);
+    if(shape!=0xffffffffu){
+        if(s.padding==1u){
+            next.low.reserved>>=1;
+            if(arm_executes(next,op)&&(op&0x0ffffff0u)==0x012fff10u){
+                uint target=arm_reg(next,op&15u);next.low.reserved=s.low.reserved;
+                mixed_bx_target(next,target,limit);
+            }else{arm_step(next,op,armLimit);next.low.reserved*=2u;}
+        }else if((op&0xff87u)==0x4700u)mixed_bx_target(next,ext_read(next,(op>>3)&15u),limit);
+        else extended_step(next,op,limit);
+    }else{
+        TimedRamAccess a=timed_ram_access(s,op);
+        if(a.valid==0u||a.index>=73728u){s.low.fault=0xfffffffdu;return false;}
+        if(next.padding==1u){
+            next.low.reserved>>=1;
+            ArmTransfer t=arm_decode_transfer(next,op);
+            result=arm_apply_transfer(next,t,oldWord);next.low.reserved*=2u;
+        }else{
+            MemoryAccess t=decode_extended_memory(next,op);
+            result=apply_workram(next.low,t,oldWord);
+        }
+    }
+    if(next.low.fault!=0u){s.low.fault=next.low.fault;return false;}
+    uint cost=replay24_cost(s,next,op);
+    if(cost==0u||elapsed>0xffffffffu-cost){s.low.fault=0xfffffffdu;return false;}
+    s=next;newWord=result;elapsed+=cost;return true;
+}
