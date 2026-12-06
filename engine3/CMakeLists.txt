@@ -34,6 +34,12 @@ if(MGBA_SOURCE)
   set(BUILD_LTO OFF CACHE BOOL "" FORCE)
   set(BUILD_PERF ON CACHE BOOL "" FORCE)
   add_subdirectory("${MGBA_SOURCE}" "${CMAKE_BINARY_DIR}/mgba-reference" EXCLUDE_FROM_ALL)
+  # Upstream ARM instruction implementations use signed C arithmetic for
+  # hardware wrapping operations (e.g. NEG INT32_MIN). Define two's-complement
+  # overflow for the reference compilation, not just for our test harness.
+  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(mgba PRIVATE -fwrapv)
+  endif()
   add_executable(mgba_differential mgba_differential.cpp)
   target_link_libraries(mgba_differential PRIVATE mgba)
   add_test(NAME mgba_reference COMMAND mgba_differential)

@@ -27,7 +27,9 @@ int main() {
             step(s,op);
             _thumbTable[op>>6](&core,op);
             if(s.flags!=(static_cast<uint>(core.cpsr.packed)>>28)||s.steps!=1||s.fault) {
-                std::cerr<<"flags/fault mismatch opcode "<<std::hex<<op<<" trial "<<trial<<"\n";return 1;
+                std::cerr<<"flags/fault mismatch opcode "<<std::hex<<op<<" trial "<<trial
+                         <<" actual NZCV "<<s.flags<<" upstream NZCV "<<(static_cast<uint>(core.cpsr.packed)>>28)
+                         <<" result "<<s.r[op&7u]<<" upstream result "<<static_cast<uint>(core.gprs[op&7u])<<"\n";return 1;
             }
             for(int j=0;j<8;++j)if(s.r[j]!=static_cast<uint>(core.gprs[j])) {
                 std::cerr<<"register mismatch opcode "<<std::hex<<op<<" trial "<<trial<<" r"<<j<<"\n";return 1;
