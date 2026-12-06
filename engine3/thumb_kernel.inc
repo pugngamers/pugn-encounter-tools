@@ -15,13 +15,16 @@ FN uint add_flags(uint a, uint b, uint v) {
 FN uint sub_flags(uint a, uint b, uint v) {
     return nz(v) | (a >= b ? 2u : 0u) | ((((a ^ b) & (a ^ v)) >> 31) & 1u);
 }
-FN bool supported(uint op) {
+FN bool legacy_supported(uint op) {
     if (op > 0xffffu) return false;
     if ((op & 0xe000u) == 0u || (op & 0xe000u) == 0x2000u) return true;
     if ((op & 0xfc00u) != 0x4000u) return false;
     uint k = (op >> 6) & 15u;
     return k == 0u || k == 1u || k == 8u || k == 10u || k == 11u ||
            k == 12u || k == 14u || k == 15u;
+}
+FN bool supported(uint op) {
+    return legacy_supported(op)||(op<=0xffffu&&(op&0xfc00u)==0x4000u);
 }
 // Explicit constant register indices: FXC cannot reliably lower dynamically
 // indexed local struct arrays inside a runtime compute loop (X3531).
@@ -77,10 +80,47 @@ FN void step(INOUT State REF s, uint op) {
         a = read_reg(s,rd); b = read_reg(s,rs); v = 0u;
         if (k == 10u) s.flags = sub_flags(a,b,a-b); // CMP
         else if (k == 11u) s.flags = add_flags(a,b,a+b); // CMN
-        else {
+        else if (k==5u || k==6u || k==9u) {
+            // ADC/SBC/NEG, including carry/borrow and signed overflow.
+            c=(s.flags>>1)&1u;
+            if(k==5u) {
+                uint partial=a+b;
+                v=partial+c;
+                s.flags=nz(v)|((partial<a||v<partial)?2u:0u)|((~(a^b)&(a^v))>>31);
+            } else if(k==6u) {
+                uint borrow=1u-c;
+                v=a-b-borrow;
+                s.flags=nz(v)|((a>b||(a==b&&borrow==0u))?2u:0u)|(((a^b)&(a^v))>>31);
+            } else {
+                v=0u-b;s.flags=sub_flags(0u,b,v);
+            }
+            write_reg(s,rd,v);
+        } else if(k==2u || k==3u || k==4u || k==7u) {
+            n=b&255u;c=s.flags&2u;v=a;
+            if(n!=0u) {
+                if(k==2u) { // LSL
+                    if(n<32u){c=((a>>(32u-n))&1u)<<1;v=a<<n;}
+                    else {c=n==32u?(a&1u)<<1:0u;v=0u;}
+                } else if(k==3u) { // LSR
+                    if(n<32u){c=((a>>(n-1u))&1u)<<1;v=a>>n;}
+                    else {c=n==32u?(a>>31)<<1:0u;v=0u;}
+                } else if(k==4u) { // ASR
+                    if(n<32u){
+                        c=((a>>(n-1u))&1u)<<1;v=a>>n;
+                        if((a&0x80000000u)!=0u)v|=0xffffffffu<<(32u-n);
+                    } else {c=(a>>31)<<1;v=c!=0u?0xffffffffu:0u;}
+                } else { // ROR; nonzero multiples of 32 update carry
+                    n&=31u;
+                    if(n!=0u)v=(a>>n)|(a<<(32u-n));
+                    c=(v>>31)<<1;
+                }
+            }
+            write_reg(s,rd,v);s.flags=nz(v)|c|(s.flags&1u);
+        } else {
             if (k == 0u || k == 8u) v = a & b;
             else if (k == 1u) v = a ^ b;
             else if (k == 12u) v = a | b;
+            else if (k == 13u) v = a*b; // low 32-bit product; preserve C/V (mGBA)
             else if (k == 14u) v = a & ~b;
             else v = ~b;
             s.flags = nz(v) | (s.flags & 3u);
@@ -145,11 +185,12 @@ struct MemoryAccess {
     uint rd;
     uint load;
     uint valid;
+    uint rotate; // mapped RAM unaligned load, 0 for scratch/aligned
 };
 FN MemoryAccess decode_memory(State s,uint op) {
     MemoryAccess a;
     a.wordIndex=0u;a.shift=0u;a.mask=0u;a.rd=op&7u;
-    a.load=(op>>11)&1u;a.valid=0u;
+    a.load=(op>>11)&1u;a.valid=0u;a.rotate=0u;
     uint size=(op&0xf000u)==0x8000u?2u:((op&0x1000u)!=0u?1u:4u);
     uint base=read_reg(s,(op>>3)&7u);
     uint imm=((op>>6)&31u)*size;
@@ -170,13 +211,13 @@ FN uint apply_memory(INOUT State REF s,MemoryAccess a,uint oldWord) {
 
 
 // A5: mapped EWRAM and IWRAM with mirrors, separate from the A3 scratch decoder.
-// No BIOS, ROM bus, MMIO, timing or unaligned accesses yet.
+// A6 adds ARM7 unaligned mapped RAM value semantics; no BIOS, ROM, MMIO or timing.
 FN bool workram_opcode(uint op) {
     return memory_opcode(op)||(op<=0xffffu&&(op&0xf000u)==0x5000u);
 }
 FN MemoryAccess decode_workram(State s,uint op) {
     MemoryAccess a;
-    a.wordIndex=0u;a.shift=0u;a.mask=0u;a.rd=op&7u;a.load=0u;a.valid=0u;
+    a.wordIndex=0u;a.shift=0u;a.mask=0u;a.rd=op&7u;a.load=0u;a.valid=0u;a.rotate=0u;
     uint size=4u, offset=0u;
     uint base=read_reg(s,(op>>3)&7u);
     if((op&0xf000u)==0x5000u) {
@@ -193,7 +234,12 @@ FN MemoryAccess decode_workram(State s,uint op) {
     }
     uint address=base+offset; // ARM register address addition wraps at 32 bits
     uint region=address>>24;
-    if((region!=2u&&region!=3u)||(address&(size-1u))!=0u)return a;
+    if(region!=2u&&region!=3u)return a;
+    // ARM7 stores align down; unsigned unaligned loads rotate the aligned value.
+    // LDRSH at an odd address behaves as a signed byte load.
+    if(a.load==2u&&size==2u&&(address&1u)!=0u)size=1u;
+    if(a.load==1u)a.rotate=(address&(size-1u))*8u;
+    address&=~(size-1u);
     uint physical=region==2u?(address&0x3ffffu):0x40000u+(address&0x7fffu);
     a.wordIndex=physical>>2;a.shift=(physical&3u)*8u;
     a.mask=size==4u?0xffffffffu:(size==2u?0xffffu:0xffu);
@@ -206,6 +252,12 @@ FN uint apply_workram(INOUT State REF s,MemoryAccess a,uint oldWord) {
         write_reg(s,a.rd,(value^sign)-sign);
         s.steps+=1u;s.reserved+=1u;
         return oldWord;
+    }
+    if(a.load==1u&&a.rotate!=0u) {
+        uint value=(oldWord>>a.shift)&a.mask;
+        value=(value>>a.rotate)|(value<<(32u-a.rotate));
+        write_reg(s,a.rd,value);
+        s.steps+=1u;s.reserved+=1u;return oldWord;
     }
     return apply_memory(s,a,oldWord);
 }

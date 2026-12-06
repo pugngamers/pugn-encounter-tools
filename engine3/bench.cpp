@@ -84,6 +84,18 @@ static void vectors() {
     s={}; s.r[1]=0; s.flags=3; step(s,0x0008);
     require(s.r[0]==0 && s.flags==7,"LSL zero preserves carry");
     s={}; s.r[0]=7; step(s,0x2807); require(s.r[0]==7 && s.flags==6,"CMP no write");
+    s={};s.r[0]=0xffffffffu;s.r[1]=0;s.flags=2;step(s,0x4148);
+    require(s.r[0]==0&&s.flags==6,"ADC carry from carry-in");
+    s={};s.r[0]=0x80000000u;s.r[1]=0;s.flags=0;step(s,0x4188);
+    require(s.r[0]==0x7fffffffu&&s.flags==3,"SBC borrow and overflow");
+    s={};s.r[0]=0x80000001u;s.r[1]=32;s.flags=1;step(s,0x41c8);
+    require(s.r[0]==0x80000001u&&s.flags==11,"ROR multiple of 32");
+    s={};s.r[0]=0x80000000u;s.r[1]=255;step(s,0x4108);
+    require(s.r[0]==0xffffffffu&&s.flags==10,"register ASR >32");
+    s={};s.r[0]=0xffffffffu;s.r[1]=2;s.flags=3;step(s,0x4348);
+    require(s.r[0]==0xfffffffeu&&s.flags==11,"MUL low word");
+    s={};s.r[1]=0x80000000u;step(s,0x4248);
+    require(s.r[0]==0x80000000u&&s.flags==9,"NEG overflow");
     auto before=s; step(s,0xe000); require(s.fault==0xe001 && s.steps==before.steps,"unsupported stops");
     auto stopped=s; step(s,0x2000); require(identical(s,stopped),"fault is sticky");
     // Independent truth-table masks indexed by the NZCV nibble.
@@ -144,7 +156,15 @@ static void vectors() {
     require(s.r[3]==0xffffffefu,"signed byte");
     s.r[4]=1;
     workram_step(s,0x5f0b,wram.data(),32);
-    require(s.fault==0xfffffffdu,"unaligned access fail closed");
+    require(!s.fault&&s.r[3]==0xffffffcdu,"odd LDRSH sign extends byte");
+    s={};s.r[1]=0x03007ffdu;
+    workram_step(s,0x680b,wram.data(),32);
+    require(!s.fault&&s.r[3]==0xef89abcdu,"unaligned LDR rotates word");
+    workram_step(s,0x880b,wram.data(),32);
+    require(s.r[3]==0xef0000cdu,"unaligned LDRH rotates zero-extended halfword");
+    s.r[2]=0x12345678u;
+    workram_step(s,0x600a,wram.data(),32);
+    require(wram.back()==0x12345678u,"unaligned STR aligns down");
     s={};s.r[1]=0x04000000u;
     workram_step(s,0x680a,wram.data(),32);
     require(s.fault==0xfffffffdu&&!s.steps,"MMIO not implemented");
@@ -345,9 +365,13 @@ int main(int argc,char** argv) try {
     std::vector<State> input(lanes);
     for(auto& s:input) { for(auto& r:s.r)r=rng();s.flags=rng()&15; }
     std::vector<uint> encodings;
-    for(uint op=0;op<65536;++op)if(supported(op))encodings.push_back(op);
+    std::vector<uint> legacy;
+    for(uint op=0;op<65536;++op)if(supported(op)) {
+        encodings.push_back(op);if(legacy_supported(op))legacy.push_back(op);
+    }
     std::vector<uint> program(length);
-    for(auto& op:program)op=encodings[rng()%encodings.size()];
+    for(auto& op:program)op=legacy[rng()%legacy.size()];
+    std::cout<<"A6 Thumb low-register ALU coverage: "<<encodings.size()<<" encodings (legacy benchmark preserved)\n";
     auto start=Clock::now();auto reference=cpu_run(input,program,1);report("Native CPU (one thread)",seconds(start),lanes,length);
     unsigned threads=std::min(64u,std::max(1u,std::thread::hardware_concurrency()));
     start=Clock::now();auto parallel=cpu_run(input,program,threads);
@@ -518,11 +542,25 @@ int main(int argc,char** argv) try {
             std::cout<<"Resident tiled vs lane-major: "<<resident/tiledResident<<"x\n";
             std::cout<<"Resident CPU-parallel/GPU ratio (best layout): "<<cpuResident/std::min(resident,tiledResident)<<"x (not game or hunt speed)\n";
         }
+        // A6: verify each of the 16 register ALU operations independently across
+        // carry/overflow and shift boundary inputs; sequential blocks alone can
+        // mask transient differences.
+        const uint edgeValues[]={0,1,31,32,33,63,64,255,256,0x7fffffffu,0x80000000u,0xffffffffu};
+        std::vector<State> aluProbes;
+        for(uint a:edgeValues)for(uint b:edgeValues)for(uint flags=0;flags<16;++flags){
+            State s{};s.r[0]=a;s.r[1]=b;s.flags=flags;aluProbes.push_back(s);
+        }
+        for(uint op=0;op<16;++op){
+            std::vector<uint> single={0x4008u|(op<<6)};
+            compare(cpu_run(aluProbes,single,1),gpu.run(aluProbes,single));
+        }
+        std::cout<<"Expanded GPU ALU verification: "<<aluProbes.size()*16
+                 <<" independent edge-case states matched.\n";
         // Full 288 KiB/lane, three resident chunks, exact final full RAM compare.
         auto fullActualRam=fullInitial;
         auto fullActual=gpu.run(fullInput,fullProgram,fullSteps,&fullActualRam,3,false,true);
         compare(fullRef,fullActual);require(fullRefRam==fullActualRam,"mapped GPU RAM mismatch");
-        // Targeted signed load / unimplemented MMIO / alignment probes.
+        // Targeted signed loads, unaligned rotation and unimplemented MMIO probes.
         std::vector<State> mapProbes(4);
         for(auto& s:mapProbes){s.r[2]=0x89abcdefu;s.r[4]=0;}
         mapProbes[0].r[1]=0x02fffffcu;mapProbes[1].r[1]=0x03fffffcu;
@@ -532,12 +570,25 @@ int main(int argc,char** argv) try {
         compare(cpu_run(mapProbes,mapProgram,1,8,&mapExpectedRam,true),
                 gpu.run(mapProbes,mapProgram,4,&mapActualRam,2,false,true));
         require(mapExpectedRam==mapActualRam,"mapped GPU fault RAM mismatch");
+        // Independently exercise every alignment and RAM region, with immediate
+        // and register-offset opcodes. Compare entire RAM after each program.
+        std::vector<State> unaligned(8);
+        for(size_t i=0;i<unaligned.size();++i) {
+            unaligned[i].r[1]=(i<4?0x02fffffcu:0x03fffffcu)+(uint)(i%4);
+            unaligned[i].r[2]=0x89abcdefu;unaligned[i].r[4]=0;
+        }
+        std::vector<uint> unalignedProgram={0x600a,0x680b,0x880b,0x5f0b,0x570b,0x800a,0x700a,0xe7fe};
+        std::vector<uint> unalignedRam(8*workramWords,0x11223344u),unalignedGpu=unalignedRam;
+        compare(cpu_run(unaligned,unalignedProgram,1,16,&unalignedRam,true),
+                gpu.run(unaligned,unalignedProgram,8,&unalignedGpu,2,false,true));
+        require(unalignedRam==unalignedGpu,"unaligned mapped RAM mismatch");
+        std::cout<<"Unaligned GPU work RAM verification: rotated loads, signed loads and aligned stores matched.\n";
         std::cout<<"Mapped GPU verification: every register, PC, fault and all "<<fullActualRam.size()
                  <<" work RAM words matched across three resident dispatches.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
     }
-    std::cout<<"PASS: isolated Thumb ALU, branch, scratch and mapped work RAM prototype; no GBA frames or encounters executed.\n";
+    std::cout<<"PASS: expanded Thumb ALU and mapped work RAM prototype; no GBA frames or encounters executed.\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<"FAILED: "<<e.what()<<"\n";return 1; }

@@ -18,6 +18,7 @@ int main() {
         if(!supported(op))continue;
         for(unsigned trial=0;trial<32;++trial) {
             State s{}; ARMCore core{};
+            core.memory.stall=[](ARMCore*,int32_t wait){return wait;};
             for(int j=0;j<8;++j) {
                 s.r[j]=trial<16?edges[(trial+j)%8]:rng();
                 core.gprs[j]=static_cast<int32_t>(s.r[j]);
@@ -35,6 +36,21 @@ int main() {
         }
     }
     std::cout<<"PASS: "<<count<<" instruction/state comparisons against mGBA 0.10.5 (registers and NZCV only)\n";
+    // Additional independent ALU flag/shift edges, including all 16 NZCV combinations.
+    const uint aluEdges[]={0,1,31,32,33,63,64,255,256,0x7fffffffu,0x80000000u,0xffffffffu};
+    uint64_t edgeCount=0;
+    for(uint k=0;k<16;++k)for(uint a:aluEdges)for(uint b:aluEdges)for(uint flags=0;flags<16;++flags){
+        State s{};ARMCore core{};
+        core.memory.stall=[](ARMCore*,int32_t wait){return wait;};
+        s.r[0]=a;s.r[1]=b;s.flags=flags;
+        core.gprs[0]=(int32_t)a;core.gprs[1]=(int32_t)b;core.cpsr.packed=(int32_t)(flags<<28);
+        uint op=0x4008u|(k<<6);step(s,op);_thumbTable[op>>6](&core,op);
+        if(s.r[0]!=(uint)core.gprs[0]||s.r[1]!=(uint)core.gprs[1]||s.flags!=((uint)core.cpsr.packed>>28)){
+            std::cerr<<"ALU edge mismatch opcode "<<std::hex<<op<<" a "<<a<<" b "<<b<<" flags "<<flags<<"\n";return 1;
+        }
+        ++edgeCount;
+    }
+    std::cout<<"PASS: "<<edgeCount<<" independent ALU edge comparisons against mGBA (no timing)\n";
     // Independent upstream memory implementation, actual Thumb opcode dispatch.
     // Pass null timing pointers to the upstream bus; no event scheduling claims.
     auto gba=std::make_unique<GBA>();
@@ -57,8 +73,8 @@ int main() {
     for(uint region:{0x02000000u,0x03000000u})for(uint op:opcodes)for(unsigned trial=0;trial<256;++trial) {
         State s{};
         s.r[0]=rng();
-        s.r[1]=region|(rng()&0x00fffffcu); // aligned, includes mirrors
-        s.r[2]=(rng()&0xfcu);
+        s.r[1]=region|(rng()&0x00ffffffu); // all alignments, includes mirrors
+        s.r[2]=(rng()&0xffu);
         // Prevent random register-offset addition from crossing to a different region.
         s.r[1]&=~0x100u;
         s.r[1]&=~0x200u;
@@ -66,7 +82,7 @@ int main() {
         for(int j=0;j<8;++j)arm.gprs[j]=static_cast<int32_t>(s.r[j]);
         arm.cpsr.packed=static_cast<int32_t>(s.flags<<28);arm.cycles=0;
         auto a=decode_workram(s,op);
-        if(!a.valid){std::cerr<<"invalid aligned mapped test\n";return 1;}
+        if(!a.valid){std::cerr<<"invalid mapped test\n";return 1;}
         auto result=apply_workram(s,a,ours[a.wordIndex]);
         if(!a.load)ours[a.wordIndex]=result;
         _thumbTable[op>>6](&arm,op);
@@ -80,5 +96,5 @@ int main() {
         ++mappedCount;
     }
     if(ours!=upstream){std::cerr<<"mapped full RAM mismatch\n";return 1;}
-    std::cout<<"PASS: "<<mappedCount<<" aligned mapped Thumb memory comparisons against mGBA; all RAM matched (no timing)\n";
+    std::cout<<"PASS: "<<mappedCount<<" mapped Thumb memory comparisons (aligned and unaligned) against mGBA; all RAM matched (no timing)\n";
 }
