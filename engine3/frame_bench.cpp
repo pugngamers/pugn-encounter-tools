@@ -148,20 +148,21 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
     auto* cpu=static_cast<ARMCore*>(core->cpu);
     auto& s=p.s;
     uint halfwords=(uint)rom.size()/2;
-    if(pc<0x08000000u||pc-0x08000000u>=rom.size()||
-        (pc&(thumb?1u:3u))!=0u){p.group="outside-primary-ROM";return p;}
-    s.low.reserved=(pc-0x08000000u)>>1;s.padding=thumb?0u:1u;
+    uint limit=halfwords|0x80000000u,armLimit=(halfwords>>1)|0x80000000u;
+    if(!mapped_code_target(pc,thumb?2u:4u,(uint)rom.size())){
+        p.group="outside-mapped-code";return p;
+    }
+    s.low.reserved=mapped_half_index(pc);s.padding=thumb?0u:1u;
     for(uint r=0;r<15;++r)ext_write(s,r,(uint)cpu->gprs[r]);
     s.low.flags=(uint)cpu->cpsr.packed>>28;
     if(!thumb){
-        if(s.low.reserved+1u>=halfwords){p.group="truncated-fetch";return p;}
         s.low.reserved>>=1;
         if(!arm_executes(s,op)){
             p.group="ARM-condition-skipped";
-            arm_step(s,op,halfwords>>1);
+            arm_step(s,op,armLimit);
         } else if((op&0x0ffffff0u)==0x012fff10u){
             p.group="ARM-BX";uint target=arm_reg(s,op&15u);
-            s.low.reserved*=2;mixed_bx_target(s,target,halfwords);
+            s.low.reserved*=2;mixed_bx_target(s,target,limit);
             p.eligible=!s.low.fault;return p;
         } else if(arm_mul_opcode(op)){
             p.group="ARM-multiply";arm_multiply(s,op);
@@ -192,19 +193,19 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
             if((op&0x0e000000u)==0x0a000000u)p.group="ARM-branch";
             else if(arm_dp_opcode(op))p.group="ARM-data-processing";
             else p.group="ARM-other";
-            arm_step(s,op,halfwords>>1);
+            arm_step(s,op,armLimit);
         }
         s.low.reserved*=2;
     } else {
         if((op&0xff87u)==0x4700u){
-            p.group="Thumb-BX";mixed_bx_target(s,ext_read(s,(op>>3)&15u),halfwords);
+            p.group="Thumb-BX";mixed_bx_target(s,ext_read(s,(op>>3)&15u),limit);
         } else if(block_opcode(op)){
             p.group="Thumb-block-transfer";auto b=decode_block(s,op);
             if(!b.valid){p.group="Thumb-block-fallback";return p;}
             uint target=0;
             if(b.mask&0x8000u){
                 target=native_word(core,block_index(b.startAddress+(b.count-1u)*4u));
-                if(!ext_target(target,halfwords)){p.group="Thumb-block-target-fallback";return p;}
+                if(!ext_target(target,limit)){p.group="Thumb-block-target-fallback";return p;}
             }
             uint address=b.startAddress;
             for(uint r=0;r<16;++r)if(b.mask&(1u<<r)){
@@ -213,15 +214,21 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
                 else if(r!=15)ext_write(s,r,native_word(core,index));
                 address+=4;
             }
-            finish_block(s,b,target,halfwords);
+            finish_block(s,b,target,limit);
         } else if(literal_opcode(op)){
-            p.group="Thumb-ROM-literal";
-            uint index=literal_index(s,op);
-            if(index>=halfwords||halfwords-index<2)return p;
-            uint off=index*2;
-            uint lo=uint(rom[off])|(uint(rom[off+1])<<8);
-            uint hi=uint(rom[off+2])|(uint(rom[off+3])<<8);
-            apply_literal(s,op,lo,hi);
+            uint address=(ext_pc(s)&~3u)+((op&255u)<<2);
+            p.dataAddress=address;
+            if(ram_code_region(address)){
+                p.group="Thumb-RAM-literal";
+                uint word=native_word(core,block_index(address));
+                apply_literal(s,op,word&65535u,word>>16);
+            }else{
+                p.group="Thumb-ROM-literal";
+                uint index=literal_index(s,op);
+                if(index>=halfwords||halfwords-index<2)return p;
+                uint word=cartridge_word(rom,index>>1);
+                apply_literal(s,op,word&65535u,word>>16);
+            }
         } else if(extended_memory_opcode(op)){
             p.group="Thumb-work-RAM-transfer";auto a=decode_extended_bus(s,op,halfwords,p.dataAddress);
             if(!a.valid){p.group="Thumb-other-memory-or-unsupported-transfer";return p;}
@@ -233,7 +240,7 @@ static Prediction predict(mCore* core,const std::vector<uint8_t>& rom,bool thumb
             }
         } else {
             p.group="Thumb-register-or-control";
-            extended_step(s,op,halfwords);
+            extended_step(s,op,limit);
         }
     }
     p.eligible=!s.low.fault;return p;
@@ -286,7 +293,7 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     TraceCounts total;
     const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
     unsigned steps=self?4096:250000;
-    std::cout<<"B4 real ROM instruction trace: cartridge reads and memory-region diagnostics\n"
+    std::cout<<"B5 real ROM instruction trace: mapped RAM code and cartridge reads\n"
              <<"No GPU dispatch, cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
     for(unsigned at:windows){
         auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions);
@@ -301,7 +308,7 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
         <<" fallback="<<row.second[0]-row.second[1]<<" mismatches="<<row.second[1]-row.second[2]<<"\n";
     for(const auto& row:fetchRegions)std::cout<<"FETCH_REGION "<<row.first<<" sampled="<<row.second[0]
         <<" eligible="<<row.second[1]<<" matched="<<row.second[2]<<" fallback="<<row.second[0]-row.second[1]<<"\n";
-    // Data regions cover decoded primary-ROM single transfers only, not all bus traffic.
+    // Data regions cover mapped-code single transfers and literals only, not all bus traffic.
     for(const auto& row:dataRegions)std::cout<<"DATA_REGION "<<row.first<<" sampled="<<row.second[0]
         <<" eligible="<<row.second[1]<<" matched="<<row.second[2]<<" fallback="<<row.second[0]-row.second[1]<<"\n";
     std::cout<<std::fixed<<std::setprecision(2)<<"SUMMARY sampled="<<total.sampled

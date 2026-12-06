@@ -145,6 +145,18 @@ FN bool branch_condition(uint condition, uint flags) {
         default: return false;
     }
 }
+// High-bit execution limit tags the mixed mapped-code mode only.
+FN bool ram_code_region(uint address){
+    uint region=address>>24;return region==2u||region==3u;
+}
+FN bool mapped_code_target(uint address,uint bytes,uint romBytes){
+    if((address&(bytes-1u))!=0u)return false;
+    if(ram_code_region(address))return true;
+    return address>=0x08000000u&&address-0x08000000u<romBytes&&
+        romBytes-(address-0x08000000u)>=bytes;
+}
+FN uint mapped_half_index(uint address){return (address-0x08000000u)>>1;}
+FN uint mapped_half_address(uint index){return 0x08000000u+2u*index;}
 FN void branch_step(INOUT State REF s, uint op, uint words) {
     if(s.fault!=0u)return;
     uint pc=s.reserved;
@@ -161,7 +173,12 @@ FN void branch_step(INOUT State REF s, uint op, uint words) {
             // architectural Thumb PC+4 byte base. Wrapped negative targets fail.
             next=pc+2u+((offset^sign)-sign);
         }
-        if(next>=words) {s.fault=0xfffffffeu;return;}
+        if((words&0x80000000u)!=0u){
+            if(!mapped_code_target(mapped_half_address(next),2u,(words&0x7fffffffu)*2u)){
+                s.fault=0xfffffffeu;return;
+            }
+            next&=0x7fffffffu;
+        } else if(next>=words) {s.fault=0xfffffffeu;return;}
         s.steps+=1u;
     } else {
         step(s,op);
@@ -312,6 +329,7 @@ FN void ext_write(INOUT ExtendedState REF s,uint r,uint value) {
 }
 FN bool ext_target(uint address,uint words) {
     address&=~1u;
+    if((words&0x80000000u)!=0u)return mapped_code_target(address,2u,(words&0x7fffffffu)*2u);
     return address>=0x08000000u && ((address-0x08000000u)>>1)<words;
 }
 FN bool ext_jump(INOUT ExtendedState REF s,uint target,uint words) {
@@ -428,7 +446,9 @@ FN uint arm_pc(ExtendedState s){return 0x08000008u+4u*s.low.reserved;}
 FN uint arm_reg(ExtendedState s,uint r){return r==15u?arm_pc(s):ext_read(s,r);}
 FN bool arm_jump(INOUT ExtendedState REF s,uint target,uint words){
     target&=~3u;
-    if(target<0x08000000u||((target-0x08000000u)>>2)>=words){
+    if((words&0x80000000u)!=0u?
+        !mapped_code_target(target,4u,(words&0x7fffffffu)*4u):
+        (target<0x08000000u||((target-0x08000000u)>>2)>=words)){
         s.low.fault=0xfffffffeu;return false;
     }
     s.low.reserved=(target-0x08000000u)>>2;s.low.steps+=1u;return true;
@@ -648,9 +668,10 @@ FN uint arm_apply_transfer(INOUT ExtendedState REF s,ArmTransfer t,uint oldWord)
 FN bool mixed_bx_target(INOUT ExtendedState REF s,uint target,uint halfwords){
     uint mode=(target&1u)!=0u?0u:1u;
     uint address=target& (mode==1u?~3u:~1u);
-    if(address<0x08000000u){s.low.fault=0xfffffffeu;return false;}
     uint index=(address-0x08000000u)>>1;
-    if(index>=halfwords||(mode==1u&&halfwords-index<2u)){
+    if((halfwords&0x80000000u)!=0u?
+       !mapped_code_target(address,mode==1u?4u:2u,(halfwords&0x7fffffffu)*2u):
+       (address<0x08000000u||index>=halfwords||(mode==1u&&halfwords-index<2u))){
         s.low.fault=0xfffffffeu;return false;
     }
     s.padding=mode;s.low.reserved=index;s.low.steps+=1u;return true;

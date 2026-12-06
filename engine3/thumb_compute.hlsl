@@ -152,17 +152,25 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
     uint base=id.x*73728u;
     [loop] for(uint i=0;i<budget;++i){
         if(s.low.fault!=0u)break;
-        uint pc=s.low.reserved;
-        if(pc>=length||s.padding>1u){s.low.fault=0xfffffffeu;break;}
-        uint op=program[pc]&65535u;
+        uint pc=s.low.reserved,addressPC=mapped_half_address(pc);
+        uint limit=length|0x80000000u,armLimit=(length>>1)|0x80000000u;
+        if(s.padding>1u||!mapped_code_target(addressPC,s.padding==1u?4u:2u,length*2u)){
+            s.low.fault=0xfffffffeu;break;
+        }
+        uint op=0u;
+        if(ram_code_region(addressPC)){
+            uint word=scratchRam[base+block_index(addressPC)];
+            op=s.padding==1u?word:(word>>((addressPC&2u)*8u))&65535u;
+        }else{
+            op=program[pc]&65535u;
+            if(s.padding==1u)op|=(program[pc+1u]&65535u)<<16;
+        }
         if(s.padding==1u){
-            if((pc&1u)!=0u||length-pc<2u){s.low.fault=0xfffffffeu;break;}
-            op|=(program[pc+1u]&65535u)<<16;
             s.low.reserved=pc>>1;
             if(arm_executes(s,op)&&(op&0x0ffffff0u)==0x012fff10u){
                 uint target=arm_reg(s,op&15u);
                 s.low.reserved=pc;
-                mixed_bx_target(s,target,length);
+                mixed_bx_target(s,target,limit);
                 continue;
             }
             if(arm_executes(s,op)&&arm_block_opcode(op)){
@@ -191,18 +199,18 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
                     uint value=arm_apply_transfer(s,t,scratchRam[index]);
                     if(t.load==0u)scratchRam[index]=value;
                 }
-            } else arm_step(s,op,length>>1);
+            } else arm_step(s,op,armLimit);
             s.low.reserved*=2u;
         } else {
             if((op&0xff87u)==0x4700u){
-                mixed_bx_target(s,ext_read(s,(op>>3)&15u),length);
+                mixed_bx_target(s,ext_read(s,(op>>3)&15u),limit);
             } else if(block_opcode(op)){
                 BlockTransfer b=decode_block(s,op);
                 if(b.valid==0u){s.low.fault=0xfffffffdu;break;}
                 uint target=0u;
                 if((b.mask&0x8000u)!=0u){
                     target=scratchRam[base+block_index(b.startAddress+(b.count-1u)*4u)];
-                    if(!ext_target(target,length)){s.low.fault=0xfffffffeu;break;}
+                    if(!ext_target(target,limit)){s.low.fault=0xfffffffeu;break;}
                 }
                 uint address=b.startAddress;
                 [loop] for(uint r=0u;r<16u;++r)if((b.mask&(1u<<r))!=0u){
@@ -211,11 +219,17 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
                     else if(r!=15u)ext_write(s,r,scratchRam[index]);
                     address+=4u;
                 }
-                finish_block(s,b,target,length);
+                finish_block(s,b,target,limit);
             } else if(literal_opcode(op)){
-                uint index=literal_index(s,op);
-                if(index>=length||length-index<2u){s.low.fault=0xfffffffeu;break;}
-                apply_literal(s,op,program[index],program[index+1u]);
+                uint address=(ext_pc(s)&~3u)+((op&255u)<<2);
+                if(ram_code_region(address)){
+                    uint word=scratchRam[base+block_index(address)];
+                    apply_literal(s,op,word&65535u,word>>16);
+                }else{
+                    uint index=literal_index(s,op);
+                    if(index>=length||length-index<2u){s.low.fault=0xfffffffeu;break;}
+                    apply_literal(s,op,program[index],program[index+1u]);
+                }
             } else if(extended_memory_opcode(op)){
                 uint address=0xffffffffu;
                 MemoryAccess a=decode_extended_bus(s,op,length,address);
@@ -228,7 +242,7 @@ void mixed_main(uint3 id : SV_DispatchThreadID) {
                     uint value=apply_workram(s.low,a,scratchRam[index]);
                     if(a.load==0u)scratchRam[index]=value;
                 }
-            } else extended_step(s,op,length);
+            } else extended_step(s,op,limit);
         }
     }
     extendedOutput[id.x]=s;

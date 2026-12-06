@@ -148,15 +148,24 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
     for(size_t i=0;i<out.size();++i){
         auto& s=out[i];auto* mem=ram.data()+i*workramWords;
         for(uint j=0;j<budget&&!s.low.fault;++j){
-            uint pc=s.low.reserved,words=(uint)code.size();
-            if(pc>=words||s.padding>1){s.low.fault=0xfffffffeu;break;}
-            uint op=code[pc]&65535u;
+            uint pc=s.low.reserved,words=(uint)code.size(),addressPC=mapped_half_address(pc);
+            uint limit=words|0x80000000u,armLimit=(words>>1)|0x80000000u;
+            if(s.padding>1||!mapped_code_target(addressPC,s.padding==1?4u:2u,words*2u)){
+                s.low.fault=0xfffffffeu;break;
+            }
+            uint op=0;
+            if(ram_code_region(addressPC)){
+                uint word=mem[block_index(addressPC)];
+                op=s.padding==1?word:(word>>((addressPC&2u)*8u))&65535u;
+            }else{
+                op=code[pc]&65535u;
+                if(s.padding==1)op|=(code[pc+1]&65535u)<<16;
+            }
             if(s.padding==1){
-                if((pc&1u)||words-pc<2){s.low.fault=0xfffffffeu;break;}
-                op|=(code[pc+1]&65535u)<<16;s.low.reserved=pc>>1;
+                s.low.reserved=pc>>1;
                 if(arm_executes(s,op)&&(op&0x0ffffff0u)==0x012fff10u){
                     uint target=arm_reg(s,op&15u);s.low.reserved=pc;
-                    mixed_bx_target(s,target,words);continue;
+                    mixed_bx_target(s,target,limit);continue;
                 }
                 if(arm_executes(s,op)&&arm_block_opcode(op)){
                     auto b=decode_arm_block(s,op);
@@ -182,17 +191,17 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                         auto value=arm_apply_transfer(s,t,mem[t.index]);
                         if(!t.load)mem[t.index]=value;
                     }
-                } else arm_step(s,op,words>>1);
+                } else arm_step(s,op,armLimit);
                 s.low.reserved*=2;
             } else {
-                if((op&0xff87u)==0x4700u)mixed_bx_target(s,ext_read(s,(op>>3)&15u),words);
+                if((op&0xff87u)==0x4700u)mixed_bx_target(s,ext_read(s,(op>>3)&15u),limit);
                 else if(block_opcode(op)){
                     auto b=decode_block(s,op);
                     if(!b.valid){s.low.fault=0xfffffffdu;break;}
                     uint target=0;
                     if(b.mask&0x8000u){
                         target=mem[block_index(b.startAddress+(b.count-1)*4)];
-                        if(!ext_target(target,words)){s.low.fault=0xfffffffeu;break;}
+                        if(!ext_target(target,limit)){s.low.fault=0xfffffffeu;break;}
                     }
                     uint address=b.startAddress;
                     for(uint r=0;r<16;++r)if(b.mask&(1u<<r)){
@@ -201,11 +210,17 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                         else if(r!=15)ext_write(s,r,mem[index]);
                         address+=4;
                     }
-                    finish_block(s,b,target,words);
+                    finish_block(s,b,target,limit);
                 } else if(literal_opcode(op)){
-                    uint index=literal_index(s,op);
-                    if(index>=words||words-index<2){s.low.fault=0xfffffffeu;break;}
-                    apply_literal(s,op,code[index],code[index+1]);
+                    uint address=(ext_pc(s)&~3u)+((op&255u)<<2);
+                    if(ram_code_region(address)){
+                        uint word=mem[block_index(address)];
+                        apply_literal(s,op,word&65535u,word>>16);
+                    }else{
+                        uint index=literal_index(s,op);
+                        if(index>=words||words-index<2){s.low.fault=0xfffffffeu;break;}
+                        apply_literal(s,op,code[index],code[index+1]);
+                    }
                 } else if(extended_memory_opcode(op)){
                     uint address=0xffffffffu;
                     auto a=decode_extended_bus(s,op,words,address);
@@ -217,7 +232,7 @@ static std::vector<ExtendedState> mixed_cpu(const std::vector<ExtendedState>& in
                         auto value=apply_workram(s.low,a,mem[a.wordIndex]);
                         if(!a.load)mem[a.wordIndex]=value;
                     }
-                } else extended_step(s,op,words);
+                } else extended_step(s,op,limit);
             }
         }
     }
@@ -851,6 +866,51 @@ int main(int argc,char** argv) try {
     require(romFaultExpected==romFaultRam&&rom_data_word(0x080000c4u,256u)==0xffffffffu,
         "B4 ROM/GPIO protection");
     std::cout<<"B4 CPU verification: cartridge reads, mirrors, PC literal and rejection matched.\n";
+    // ROM ARM BX -> RAM Thumb literal/branch -> RAM ARM ADD/BX LR -> ROM.
+    std::vector<uint> ramCodeRom={0xff17u,0xe12fu,0x0000u,0xe1a0u};
+    std::vector<ExtendedState> ramCodeInput(3);
+    std::vector<uint> ramCodeInitial(3*workramWords,0);
+    for(size_t i=0;i<ramCodeInput.size();++i){
+        uint address=i==0?0x03001000u:i==1?0x02001000u:0x03009000u;
+        auto& s=ramCodeInput[i];s.padding=1;s.low.r[7]=address|1u;
+        s.low.r[6]=address+16u;s.lr=0x08000000u;
+        auto* mem=ramCodeInitial.data()+i*workramWords;
+        auto base=block_index(address);
+        mem[base]=0xe0004802u; // LDR r0,[PC,#8]; B +0 -> offset 6
+        mem[base+1]=0x473646c0u; // NOP; BX r6
+        mem[base+3]=0x12345678u+(uint)i; // literal
+        mem[base+4]=0xe2800001u; // ADD
+        mem[base+5]=0xe12fff1eu; // BX LR
+    }
+    auto ramCodeExpectedMem=ramCodeInitial;
+    auto ramCodeExpected=mixed_cpu(ramCodeInput,ramCodeRom,6,ramCodeExpectedMem);
+    for(size_t i=0;i<ramCodeExpected.size();++i){
+        auto& s=ramCodeExpected[i];
+        require(!s.low.fault&&s.low.steps==6&&s.padding==1&&s.low.reserved==0&&
+            s.low.r[0]==0x12345679u+(uint)i,"B5 RAM-code known trace");
+    }
+    require(ramCodeExpectedMem==ramCodeInitial,"B5 RAM fetch altered memory");
+    auto ramPcInput=ramCodeInput;
+    auto ramPcInitial=ramCodeInitial;
+    for(size_t i=0;i<ramPcInput.size();++i){
+        auto& s=ramPcInput[i];uint address=s.low.r[7]&~1u;
+        s.low.reserved=mapped_half_index(address);
+        auto* mem=ramPcInitial.data()+i*workramWords;
+        auto base=block_index(address);
+        mem[base]=0xe1a0200fu; // MOV r2,PC
+        mem[base+1]=0xe59f0000u; // LDR r0,[PC,#0]
+        mem[base+2]=0xeafffffcu; // B to offset 0
+        mem[base+3]=0x89abcdefu;
+    }
+    auto ramPcExpectedMem=ramPcInitial;
+    auto ramPcExpected=mixed_cpu(ramPcInput,ramCodeRom,9,ramPcExpectedMem);
+    for(size_t i=0;i<ramPcExpected.size();++i){
+        const auto& s=ramPcExpected[i];
+        require(!s.low.fault&&s.low.steps==9&&s.low.reserved==ramPcInput[i].low.reserved&&
+            s.low.r[2]==(ramPcInput[i].low.r[7]&~1u)+8u&&s.low.r[0]==0x89abcdefu,
+            "B5 RAM PC-relative trace");
+    }
+    std::cout<<"B5 CPU verification: IWRAM/EWRAM code, RAM mirrors, branches, mode changes and PC-relative loads matched.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -1124,10 +1184,17 @@ int main(int argc,char** argv) try {
         compare(romFaultTrace,gpu.run(romFaultInput,romCode,1,&romFaultActual,1,false,true,false,true));
         require(romFaultActual==romFaultExpected,"B4 GPU cartridge fault RAM mismatch");
         std::cout<<"B4 GPU verification: immutable cartridge loads, mirrors, PC literal, rotation and fault protection matched.\n";
+        auto ramCodeActualMem=ramCodeInitial;
+        compare(ramCodeExpected,gpu.run(ramCodeInput,ramCodeRom,2,&ramCodeActualMem,3,false,true,false,true));
+        require(ramCodeActualMem==ramCodeExpectedMem,"B5 GPU RAM code memory mismatch");
+        auto ramPcActualMem=ramPcInitial;
+        compare(ramPcExpected,gpu.run(ramPcInput,ramCodeRom,3,&ramPcActualMem,3,false,true,false,true));
+        require(ramPcActualMem==ramPcExpectedMem,"B5 GPU RAM PC memory mismatch");
+        std::cout<<"B5 GPU verification: private IWRAM/EWRAM instruction fetch, RAM mirrors, PC-relative operations and mode changes matched.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif
     }
-    std::cout<<"PASS: mixed ARM/Thumb and bounded cartridge-data prototype; no GBA frames or encounters executed.\n";
+    std::cout<<"PASS: mixed ARM/Thumb mapped RAM-code and cartridge-data prototype; no GBA frames or encounters executed.\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<"FAILED: "<<e.what()<<"\n";return 1; }
