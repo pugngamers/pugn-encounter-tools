@@ -439,7 +439,7 @@ static void check(HRESULT hr,const char* message) {
 class DirectCompute {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader,mixedShader,clockShader,timedShader,irqShader;
+    ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader,mixedShader,clockShader,timedShader,irqShader,dmaShader;
 public:
     explicit DirectCompute(const std::filesystem::path& source,bool warp,int adapterIndex) {
         ComPtr<IDXGIAdapter1> adapter;
@@ -526,10 +526,17 @@ public:
         if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
         check(hr,"Compile IRQ transition shader");
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&irqShader),"Create IRQ transition shader");
+        code.Reset();errors.Reset();
+        hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
+            "dma_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+        if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
+        check(hr,"Compile immediate DMA shader");
+        check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&dmaShader),"Create immediate DMA shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false,bool irqMode=false,bool timedIrq=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false,bool irqMode=false,bool timedIrq=false,bool dmaMode=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!dmaMode||(ext&&fullRam&&ram&&budget&&!tiled&&!armMode&&!mixedMode&&!biosEnabled&&!clockMode&&!graphicsEnabled&&!timedMode&&!irqMode),"invalid DMA dimensions");
         require(!timedIrq||(timedControl&&program.size()>8196u&&((program.size()-8196u)&1u)==0u),"invalid timed IRQ dimensions");
         require(!irqMode||(ext&&ram&&budget&&!fullRam&&!tiled&&!armMode&&!mixedMode&&!biosEnabled&&!clockMode&&!graphicsEnabled&&!timedMode&&!timedControl&&!timedIo&&!timedMemory),"invalid IRQ harness dimensions");
         require(!timedControl||timedIo,"invalid timed control dimensions");
@@ -591,7 +598,7 @@ public:
         ID3D11ShaderResourceView* views[]={ext?nullptr:inView.Get(),codeView.Get(),ext?inView.Get():nullptr};
         ID3D11UnorderedAccessView* outputs[]={ext?nullptr:outView.Get(),ramView.Get(),ext?outView.Get():nullptr};
         ID3D11Buffer* cb[]={constants.Get()};
-        context->CSSetShader(irqMode?irqShader.Get():timedMode?timedShader.Get():clockMode?clockShader.Get():mixedMode?mixedShader.Get():armMode?(ram?armRamShader.Get():armShader.Get()):ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
+        context->CSSetShader(dmaMode?dmaShader.Get():irqMode?irqShader.Get():timedMode?timedShader.Get():clockMode?clockShader.Get():mixedMode?mixedShader.Get():armMode?(ram?armRamShader.Get():armShader.Get()):ext?extendedShader.Get():fullRam?workramShader.Get():ram?memoryShader.Get():shader.Get(),nullptr,0);
         context->CSSetConstantBuffers(0,1,cb);
         ID3D11ShaderResourceView* emptyViews[3]={};ID3D11UnorderedAccessView* emptyOut[3]={};
         // Immediate context orders the dispatches. Unbind both views between
@@ -1430,6 +1437,76 @@ int main(int argc,char** argv) try {
         b14Pack(b,b15Mem.data()+i*b15Stride+73748u);
     }
     std::cout<<"B15 CPU verification: timer overflow delivered to synthetic BIOS, IF acknowledged, status/banks restored, ROM resumed in exactly 20 modeled cycles.\n";
+    // B16 independent byte-wise reference; mixed widths, direction, fixed
+    // addresses, mirrors, same-word halfwords and overlapping transfers.
+    constexpr size_t b16Stride=73728u;
+    std::vector<ExtendedState> b16Input(33);
+    std::vector<uint> b16Ram(b16Input.size()*b16Stride);
+    for(size_t i=0;i<b16Input.size();++i){
+        auto& s=b16Input[i];
+        uint bytes=i&1u?4u:2u,sm=(uint)(i/2)%3u,dm=(uint)(i/6)%3u;
+        s.padding=(uint)i%4u;
+        s.low.r[0]=0x02040020u+(sm==1u?8u*bytes:0u);
+        s.low.r[1]=0x03008040u+(dm==1u?8u*bytes:0u);
+        if(i%5u==0u){s.low.r[0]=0x02000100u;s.low.r[1]=0x02000100u+bytes;sm=dm=0;}
+        s.low.r[2]=9u;s.low.r[3]=0xc000u|(bytes==4u?1024u:0u)|(sm<<7)|(dm<<5);
+        for(size_t w=0;w<b16Stride;++w)
+            b16Ram[i*b16Stride+w]=0x9e3779b9u*(uint)(w+1u)+0x10001u*(uint)i;
+    }
+    // Invalid descriptor probes: region crossing, timing mode, misalignment,
+    // source mode 3, zero count, excessive count and unsupported IO target.
+    b16Input[26].low.r[0]=0x02fffffcu;b16Input[26].low.r[3]=0xc400u;
+    b16Input[27].low.r[3]|=0x1000u;
+    b16Input[28].low.r[0]|=1u;
+    b16Input[29].low.r[3]|=0x180u;
+    b16Input[30].low.r[2]=0u;
+    b16Input[31].low.r[2]=1025u;
+    b16Input[32].low.r[1]=0x04000000u;
+    auto b16Expected=b16Input;auto b16ExpectedRam=b16Ram;
+    for(size_t i=0;i<b16Input.size();++i){
+        auto& s=b16Expected[i];
+        if(i>=26u){s.low.fault=0xfffffffdu;continue;}
+        uint c=s.low.r[3],bytes=c&1024u?4u:2u,sm=(c>>7)&3u,dm=(c>>5)&3u;
+        uint source=s.low.r[0],dest=s.low.r[1];
+        auto phys=[](uint a){return (a>>24)==2u?(a&0x3ffffu):0x40000u+(a&0x7fffu);};
+        auto* mem=b16ExpectedRam.data()+i*b16Stride;
+        uint cycles=0;
+        for(uint n=0;n<9u;++n){
+            uint value=0;
+            for(uint k=0;k<bytes;++k){
+                uint off=phys(source+k);
+                value|=((mem[off/4u]>>(8u*(off%4u)))&255u)<<(8u*k);
+            }
+            for(uint k=0;k<bytes;++k){
+                uint off=phys(dest+k),shift=8u*(off%4u);
+                mem[off/4u]=(mem[off/4u]&~(255u<<shift))|(((value>>(8u*k))&255u)<<shift);
+            }
+            cycles+=2u;
+            if((source>>24)==2u)cycles+=bytes==4u?5u:2u;
+            if((dest>>24)==2u)cycles+=bytes==4u?5u:2u;
+            if(sm==0u)source+=bytes;else if(sm==1u)source-=bytes;
+            if(dm==0u)dest+=bytes;else if(dm==1u)dest-=bytes;
+        }
+        s.low.r[0]=source;s.low.r[1]=dest;s.low.r[2]=0;s.low.r[3]=c&0x7fffu;
+        s.low.r[4]=1u<<(8u+s.padding);s.low.r[5]=9;s.low.r[6]=cycles;s.low.r[7]=1;s.low.steps=9;
+    }
+    auto b16Cpu=b16Input;auto b16CpuRam=b16Ram;
+    for(uint pass=0;pass<3u;++pass)for(size_t i=0;i<b16Cpu.size();++i){
+        auto& s=b16Cpu[i];
+        if(s.low.fault||(s.low.r[3]&0x8000u)==0u)continue;
+        if(!dma_valid(s)){s.low.fault=0xfffffffdu;continue;}
+        for(uint k=0;k<3u&&s.low.r[2]!=0u;++k){
+            uint a=s.low.r[0],d=s.low.r[1],bytes=s.low.r[3]&1024u?4u:2u;
+            auto* mem=b16CpuRam.data()+i*b16Stride;
+            uint value=dma_read_unit(mem[block_index(a)],a,bytes);
+            uint ix=block_index(d);
+            mem[ix]=dma_write_unit(mem[ix],value,d,bytes);
+            dma_finish_unit(s);
+        }
+    }
+    compare(b16Expected,b16Cpu);
+    require(b16ExpectedRam==b16CpuRam,"B16 byte reference memory mismatch");
+    std::cout<<"B16 CPU verification: immediate DMA halfword/word transfers, increment/decrement/fixed addresses, overlap, mirrors, completion flags and atomic faults matched byte reference.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -1786,6 +1863,10 @@ int main(int argc,char** argv) try {
         compare(b15Stopped,gpu.run(b15Input,b15BadProgram,3,&b15BadActual,1,false,false,false,false,false,false,false,true,true,true,true,false,true));
         require(b15Partial==b15BadActual,"B15 rejected handler mutated state");
         std::cout<<"B15 GPU verification: continuous timed timer IRQ entry, synthetic BIOS instructions, acknowledgement, return and resumed ROM matched across three resident dispatches.\n";
+        auto b16Actual=b16Ram;
+        compare(b16Expected,gpu.run(b16Input,{0u},3,&b16Actual,3,false,true,false,false,false,false,false,false,false,false,false,false,false,true));
+        require(b16Actual==b16ExpectedRam,"B16 GPU DMA full memory mismatch");
+        std::cout<<"B16 GPU verification: private immediate DMA memory, address progression, completion/IRQ flags and atomic faults matched independent byte reference across three resident dispatches.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif

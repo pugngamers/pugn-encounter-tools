@@ -1181,3 +1181,49 @@ FN bool timed_irq_handler_step(INOUT ExtendedState REF s,INOUT ExtendedState REF
 FN void irq_sync_status(ExtendedState s,INOUT IrqBank REF bank){
     bank.cpsr=(bank.cpsr&0x0fffffdfu)|(s.low.flags<<28)|(s.padding==0u?32u:0u);
 }
+
+// B16 restricted immediate DMA descriptor. State r0/r1=current byte
+// addresses, r2=remaining units, r3=control, r4=completion IF bits,
+// r5=completed units, r6=modeled bus cycles, r7=completion count.
+// padding=channel 0..3. Explicit nonzero count <=1024, work RAM only.
+// No MMIO trigger, delayed start, repeat, FIFO, cartridge or PPU traffic.
+// The cost is a fixed-wait bus model, NOT measured native DMA timing.
+FN uint dma_next(uint address,uint mode,uint bytes){
+    return mode==0u?address+bytes:mode==1u?address-bytes:address;
+}
+FN bool dma_range(uint address,uint mode,uint bytes,uint count){
+    if(!ram_code_region(address)||(address&(bytes-1u))!=0u)return false;
+    uint span=(count-1u)*bytes;
+    uint last=mode==0u?address+span:mode==1u?address-span:address;
+    return (last>>24)==(address>>24);
+}
+FN bool dma_valid(ExtendedState s){
+    uint control=s.low.r[3],count=s.low.r[2];
+    uint srcMode=(control>>7)&3u,dstMode=(control>>5)&3u;
+    uint bytes=(control&1024u)!=0u?4u:2u;
+    return s.padding<4u&&(control&0x8000u)!=0u&&(control&~0xc5e0u)==0u&&
+        count>0u&&count<=1024u&&srcMode<3u&&dstMode<3u&&
+        dma_range(s.low.r[0],srcMode,bytes,count)&&dma_range(s.low.r[1],dstMode,bytes,count);
+}
+FN uint dma_read_unit(uint word,uint address,uint bytes){
+    return bytes==4u?word:(word>>((address&2u)*8u))&65535u;
+}
+FN uint dma_write_unit(uint word,uint value,uint address,uint bytes){
+    if(bytes==4u)return value;
+    uint shift=(address&2u)*8u,mask=65535u<<shift;
+    return (word&~mask)|((value&65535u)<<shift);
+}
+FN uint dma_ram_wait(uint address,uint bytes){
+    return (address>>24)==2u?(bytes==4u?5u:2u):0u;
+}
+FN void dma_finish_unit(INOUT ExtendedState REF s){
+    uint control=s.low.r[3],bytes=(control&1024u)!=0u?4u:2u;
+    s.low.r[6]+=2u+dma_ram_wait(s.low.r[0],bytes)+dma_ram_wait(s.low.r[1],bytes);
+    s.low.r[0]=dma_next(s.low.r[0],(control>>7)&3u,bytes);
+    s.low.r[1]=dma_next(s.low.r[1],(control>>5)&3u,bytes);
+    --s.low.r[2];++s.low.r[5];++s.low.steps;
+    if(s.low.r[2]==0u){
+        s.low.r[3]&=~0x8000u;++s.low.r[7];
+        if((control&0x4000u)!=0u)s.low.r[4]|=1u<<(8u+s.padding);
+    }
+}

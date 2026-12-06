@@ -381,3 +381,25 @@ void irq_main(uint3 id : SV_DispatchThreadID){
     scratchRam[base+3u]=b.irqSP;scratchRam[base+4u]=b.irqLR;scratchRam[base+5u]=b.spsr;
     extendedOutput[id.x]=s;
 }
+
+// B16 resident DMA work units. Preflight the entire remaining range before
+// any writes. A single lane transfers serially to preserve overlap semantics.
+[numthreads(128,1,1)]
+void dma_main(uint3 id : SV_DispatchThreadID){
+    if(id.x>=lanes)return;
+    ExtendedState s=extendedInitial[id.x];
+    uint base=id.x*73728u;
+    if(s.low.fault==0u&&(s.low.r[3]&0x8000u)!=0u){
+        if(!dma_valid(s))s.low.fault=0xfffffffdu;
+        else {
+            [loop] for(uint i=0u;i<budget&&s.low.r[2]!=0u;++i){
+                uint a=s.low.r[0],d=s.low.r[1],bytes=(s.low.r[3]&1024u)!=0u?4u:2u;
+                uint value=dma_read_unit(scratchRam[base+block_index(a)],a,bytes);
+                uint ix=base+block_index(d);
+                scratchRam[ix]=dma_write_unit(scratchRam[ix],value,d,bytes);
+                dma_finish_unit(s);
+            }
+        }
+    }
+    extendedOutput[id.x]=s;
+}

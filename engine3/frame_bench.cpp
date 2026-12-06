@@ -415,7 +415,8 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
     std::map<std::string,std::array<uint64_t,3>>& dataRegions,
     std::map<uint,std::array<uint64_t,6>>& mmio,
     std::map<std::string,std::array<uint64_t,4>>& blockRegions,
-    std::map<std::string,std::array<uint64_t,4>>& cycleGroups){
+    std::map<std::string,std::array<uint64_t,4>>& cycleGroups,
+    std::map<uint,std::array<uint64_t,8>>& dmaControls){
     Instance inst(rom,-1,state);
     for(unsigned f=0;f<at;++f)inst.frame();
     auto* core=inst.core;auto* cpu=static_cast<ARMCore*>(core->cpu);
@@ -461,6 +462,22 @@ static TraceCounts trace_window(const std::vector<uint8_t>& rom,const std::vecto
             }
             auto& counts=mmio[p.dataAddress&0x00ffffffu];
             ++counts[(load?0u:3u)+(width==1u?0u:width==2u?1u:2u)];
+            // Aggregate requested DMA control writes, not actual transfers.
+            uint off=p.dataAddress&0x00ffffffu;
+            if(!load&&(width==2u||width==4u)){
+                uint controlOff=width==4u?off+2u:off;
+                if(controlOff>=0xbau&&controlOff<=0xdeu&&(controlOff-0xbau)%12u==0u){
+                    uint value=thumb?(uint)cpu->gprs[op&7u]:(uint)cpu->gprs[(op>>12)&15u];
+                    uint control=width==4u?value>>16:value&65535u;
+                    auto& dc=dmaControls[(controlOff-0xbau)/12u];
+                    ++dc[0];
+                    if(control&0x8000u){
+                        ++dc[1];++dc[2u+((control>>12)&3u)];
+                        if(control&1024u)++dc[6];
+                        if(control&0x4000u)++dc[7];
+                    }
+                }
+            }
         }
         auto timing=timing_probe(core,thumb,op,p.dataAddress);
         uint beforeCpsr=(uint)cpu->cpsr.packed,beforeCycles=(uint)cpu->cycles;
@@ -577,13 +594,14 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     std::map<std::string,std::array<uint64_t,3>> groups,fetchRegions,dataRegions;
     std::map<uint,std::array<uint64_t,6>> mmio;
     std::map<std::string,std::array<uint64_t,4>> blockRegions,cycleGroups;
+    std::map<uint,std::array<uint64_t,8>> dmaControls;
     TraceCounts total;
     const std::vector<unsigned> windows=self?std::vector<unsigned>{0,2}:std::vector<unsigned>{0,60,300,1200};
     unsigned steps=self?4096:250000;
-    std::cout<<"B15 real ROM instruction trace: IRQ return state and cycle shadows\n"
+    std::cout<<"B16 real ROM instruction trace: DMA control diagnostics\n"
              <<"No GPU dispatch, full cycle parity, gameplay inputs or encounters measured. Only aggregate counts exported.\n";
     for(unsigned at:windows){
-        auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio,blockRegions,cycleGroups);
+        auto r=trace_window(rom,state,at,steps,groups,fetchRegions,dataRegions,mmio,blockRegions,cycleGroups,dmaControls);
         total.cycleSamples+=r.cycleSamples;total.cycleMatches+=r.cycleMatches;
         total.memoryCycleSamples+=r.memoryCycleSamples;total.memoryCycleMatches+=r.memoryCycleMatches;
         total.prefetchSamples+=r.prefetchSamples;total.prefetchMatches+=r.prefetchMatches;
@@ -609,6 +627,10 @@ static bool profile_trace(const std::vector<uint8_t>& rom,const std::vector<uint
     for(const auto& row:mmio)std::cout<<"MMIO_REGISTER offset=0x"<<std::hex<<row.first<<std::dec
         <<" read8="<<row.second[0]<<" read16="<<row.second[1]<<" read32="<<row.second[2]
         <<" write8="<<row.second[3]<<" write16="<<row.second[4]<<" write32="<<row.second[5]<<"\n";
+    for(const auto& row:dmaControls)std::cout<<"DMA_CONTROL channel="<<row.first
+        <<" writes="<<row.second[0]<<" enable_writes="<<row.second[1]
+        <<" immediate="<<row.second[2]<<" vblank="<<row.second[3]<<" hblank="<<row.second[4]
+        <<" special="<<row.second[5]<<" word="<<row.second[6]<<" irq="<<row.second[7]<<"\n";
     for(const auto& row:blockRegions)std::cout<<"BLOCK_REGION "<<row.first<<" instructions="<<row.second[0]
         <<" requested_words="<<row.second[1]<<" fallback="<<row.second[2]<<" unaligned_base="<<row.second[3]<<"\n";
     for(unsigned k=0;k<2;++k)std::cout<<"TIMING_SHADOW "<<(k==0?"VCOUNT":"TM3CNT_L")
