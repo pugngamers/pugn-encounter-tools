@@ -540,11 +540,12 @@ public:
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&fifoShader),"Create direct sound FIFO shader");
     }
     template<class S>
-    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false,bool irqMode=false,bool timedIrq=false,bool dmaMode=false,bool timedDma=false,bool romDma=false,bool fifoMode=false) {
+    std::vector<S> run(const std::vector<S>& in,const std::vector<uint>& program,uint budget=0,std::vector<uint>* ram=nullptr,unsigned dispatches=1,bool tiled=false,bool fullRam=false,bool armMode=false,bool mixedMode=false,bool biosEnabled=false,bool clockMode=false,bool graphicsEnabled=false,bool timedMode=false,bool timedMemory=false,bool timedIo=false,bool timedControl=false,bool irqMode=false,bool timedIrq=false,bool dmaMode=false,bool timedDma=false,bool romDma=false,bool fifoMode=false,bool unifiedMode=false) {
         constexpr bool ext=std::is_same<S,ExtendedState>::value;
+        require(!unifiedMode||(timedIrq&&timedDma&&romDma&&!fifoMode),"invalid unified mode dimensions");
         require(!fifoMode||(ext&&fullRam&&ram&&budget&&!tiled&&!armMode&&!mixedMode&&!biosEnabled&&!clockMode&&!graphicsEnabled&&!timedMode&&!irqMode&&!dmaMode&&!romDma),"invalid FIFO dimensions");
         require(!romDma||timedDma,"invalid ROM DMA dimensions");
-        require(!timedDma||(timedControl&&!timedIrq&&!dmaMode),"invalid timed DMA dimensions");
+        require(!timedDma||(timedControl&&(!timedIrq||unifiedMode)&&!dmaMode),"invalid timed DMA dimensions");
         require(!dmaMode||(ext&&fullRam&&ram&&budget&&!tiled&&!armMode&&!mixedMode&&!biosEnabled&&!clockMode&&!graphicsEnabled&&!timedMode&&!irqMode),"invalid DMA dimensions");
         require(!timedIrq||(timedControl&&program.size()>8196u&&((program.size()-8196u)&1u)==0u),"invalid timed IRQ dimensions");
         require(!irqMode||(ext&&ram&&budget&&!fullRam&&!tiled&&!armMode&&!mixedMode&&!biosEnabled&&!clockMode&&!graphicsEnabled&&!timedMode&&!timedControl&&!timedIo&&!timedMemory),"invalid IRQ harness dimensions");
@@ -595,12 +596,12 @@ public:
         ComPtr<ID3D11Buffer> ramBuffer;
         ComPtr<ID3D11UnorderedAccessView> ramView;
         if(ram) {
-            require(ram->size()==in.size()*(fifoMode?73768u:timedMemory?(timedDma?98844u:workramWords+(timedIrq?26u:20u)):fullRam?workramWords+(graphicsEnabled?512u:0u):ramWords)&&budget>0,"invalid GPU RAM dimensions");
+            require(ram->size()==in.size()*(fifoMode?73768u:timedMemory?(timedDma?(unifiedMode?98850u:98844u):workramWords+(timedIrq?26u:20u)):fullRam?workramWords+(graphicsEnabled?512u:0u):ramWords)&&budget>0,"invalid GPU RAM dimensions");
             ramBuffer=buffer((UINT)(gpuRam->size()*sizeof(uint)),sizeof(uint),D3D11_BIND_UNORDERED_ACCESS,gpuRam->data());
             ud.Buffer.NumElements=(UINT)gpuRam->size();
             check(device->CreateUnorderedAccessView(ramBuffer.Get(),&ud,&ramView),"Create RAM UAV");
         }
-        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),romDma?11u:timedDma?10u:timedIrq?9u:timedControl?8u:timedIo?7u:timedMemory?6u:graphicsEnabled?(biosEnabled?5u:4u):biosEnabled?3u:tiled?2u:budget?1u:0u};
+        uint params[4]={(uint)in.size(),(uint)program.size(),budget?budget:(uint)program.size(),unifiedMode?12u:romDma?11u:timedDma?10u:timedIrq?9u:timedControl?8u:timedIo?7u:timedMemory?6u:graphicsEnabled?(biosEnabled?5u:4u):biosEnabled?3u:tiled?2u:budget?1u:0u};
         D3D11_BUFFER_DESC cd{};cd.ByteWidth=sizeof(params);cd.Usage=D3D11_USAGE_DEFAULT;cd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SUBRESOURCE_DATA pd{};pd.pSysMem=params;
         ComPtr<ID3D11Buffer> constants;check(device->CreateBuffer(&cd,&pd,&constants),"Create parameters");
@@ -1707,6 +1708,88 @@ int main(int argc,char** argv) try {
     compare(b19Expected,b19Cpu);
     require(b19ExpectedMem==b19CpuMem,"B19 independent byte queue reference mismatch");
     std::cout<<"B19 CPU verification: dual timer-selected audio FIFO queues, 32-byte ring wrapping, four-word work-RAM refills, disabled refill/underflow, and atomic bad-source rejection matched independent byte reference.\n";
+    // B20: three setup stores (18 cycles), three EWRAM->palette
+    // halfword beats (12 cycles), IRQ entry (2), BIOS ack/add/return
+    // (12), resumed ROM ADD (3). Timer overflow at cycle 20, during
+    // DMA; DMA completion IRQ at cycle 30. Three lanes vary IF sources.
+    constexpr uint b20Words=6u;
+    constexpr size_t b20Stride=98850u,b20Bank=98844u;
+    std::vector<uint> b20Program={2,4,5,7,0x6018u,0x6059u,0x609au,0x3701u,0xe7feu,0x46c0u};
+    b20Program.resize(4u+b20Words+8192u,0u);
+    uint b20Vector=4u+b20Words+12u;
+    b20Program[b20Vector]=0x40b0u;b20Program[b20Vector+1]=0xe1c5u;
+    b20Program[b20Vector+2]=0x6001u;b20Program[b20Vector+3]=0xe296u;
+    b20Program[b20Vector+4]=0xf004u;b20Program[b20Vector+5]=0xe25eu;
+    std::vector<ExtendedState> b20Input(3);
+    std::vector<uint> b20Ram(b20Input.size()*b20Stride,0xdeadbeefu);
+    auto b20Expected=b20Input;auto b20Mem=b20Ram;
+    auto b20MidExpected=b20Input;auto b20MidMem=b20Ram;
+    for(size_t i=0;i<b20Input.size();++i){
+        auto& s=b20Input[i];
+        s.low.r[0]=0x02000000u;s.low.r[1]=0x05000000u;
+        s.low.r[2]=(i==1?0x80000000u:0xc0000000u)|3u;
+        s.low.r[3]=0x040000d4u;s.low.r[4]=0x808u;s.low.r[5]=0x04000202u;
+        s.low.r[6]=10u+(uint)i;s.low.r[7]=20u+(uint)i;
+        s.sp=0x03007000u-4u*(uint)i;s.lr=0x08001000u;
+        ExtendedState hw{},d{};d.padding=3u;
+        ext_write(hw,2,0xffecu);ext_write(hw,6,i==2?0x80u:0xc0u);
+        hw.padding=0x10808u;
+        IrqBank bank{};bank.cpsr=0x3fu;bank.irqSP=0x03007fa0u;
+        auto* original=b20Ram.data()+i*b20Stride;
+        b10Pack(hw,original);b14Pack(bank,original+b20Bank);
+        std::fill(original+b17Desc,original+b17Desc+8,0u);
+        original[20u]=0x22221111u;original[21u]=0x44443333u;
+        auto* mem=b20Mem.data()+i*b20Stride;
+        auto* mid=b20MidMem.data()+i*b20Stride;
+        std::copy(original,original+b20Stride,mem);std::copy(original,original+b20Stride,mid);
+        auto next=s;
+        for(uint op:{0x6018u,0x6059u,0x609au}){
+            require(dma17_program(next,hw,d,op,4,b20Words),"B20 setup");
+            irq_sync_status(next,bank);
+        }
+        require(hw.low.reserved==18u&&!timer_irq_pending(hw),"B20 setup timing");
+        for(uint j=0;j<3u;++j){
+            uint a=d.low.r[0],dst=d.low.r[1];
+            uint ix=20u+dma17_index(dst);
+            uint value=dma_read_unit(mem[20u+block_index(a)],a,2u);
+            uint result=dma_write_unit(mem[ix],value,dst,2u);
+            require(dma17_beat(d,hw,2,4,5,7),"B20 DMA beat");
+            mem[ix]=result;dma20_latch(hw,d);
+            if(j==1u){
+                require(next.low.steps==3u&&next.low.reserved==3u&&
+                    d.low.r[2]==1u&&hw.low.reserved==26u&&modeled_if(hw)==(i==2?0u:8u),
+                    "B20 pending timer during active DMA");
+                b20MidExpected[i]=next;
+                std::copy(mem,mem+b20Stride,mid);b10Pack(hw,mid);b14Pack(bank,mid+b20Bank);
+                for(uint r=0;r<8u;++r)mid[b17Desc+r]=d.low.r[r];
+            }
+        }
+        uint expectedIF=i==0?0x808u:i==1?8u:0x800u;
+        require(hw.low.reserved==30u&&modeled_if(hw)==expectedIF&&timer_irq_pending(hw)&&
+            d.low.r[2]==0u&&d.low.r[4]==0u&&d.low.r[6]==12u&&d.low.r[7]==1u&&
+            mem[20u+73728u]==0x22221111u&&mem[21u+73728u]==0xdead3333u,
+            "B20 known DMA completion");
+        require(timed_irq_enter(next,hw,bank,b20Words)&&next.lr==0x0800000au&&
+            hw.low.reserved==32u,"B20 IRQ after DMA");
+        for(uint op:{0xe1c540b0u,0xe2966001u,0xe25ef004u})
+            require(timed_irq_handler_step(next,hw,bank,op,b20Words,2,4,5,7),"B20 handler");
+        require(!timer_irq_pending(hw)&&modeled_if(hw)==0u&&next.low.reserved==3u&&
+            next.padding==0u&&hw.low.reserved==44u,"B20 return after acknowledgement");
+        require(timed_register_step(next,hw,0x3701u,b20Words,2,4,5,7),"B20 CPU resume");
+        irq_sync_status(next,bank);
+        require(next.low.steps==8u&&next.low.reserved==4u&&next.low.r[6]==11u+i&&
+            next.low.r[7]==21u+i&&next.sp==s.sp&&next.lr==s.lr&&bank.cpsr==0x3fu&&
+            bank.spsr==0x3fu&&bank.irqLR==0x0800000au&&
+            hw.low.reserved==47u&&ext_read(hw,0)==47u&&ext_read(hw,2)==27u&&
+            ext_read(hw,10)==1u&&hw.low.flags==0u,"B20 known combined sequence");
+        // Selective acknowledgement must preserve the other source.
+        auto ack=hw;ack.low.flags=0x801u;modeled_if_ack(ack,8u);
+        require(modeled_if(ack)==0x800u,"B20 timer-only ack");modeled_if_ack(ack,0x800u);
+        require(modeled_if(ack)==0u,"B20 DMA-only ack");
+        b20Expected[i]=next;b10Pack(hw,mem);b14Pack(bank,mem+b20Bank);
+        for(uint r=0;r<8u;++r)mem[b17Desc+r]=d.low.r[r];
+    }
+    std::cout<<"B20 CPU verification: combined DMA3 and timer IRQ, bus ownership until DMA completion, simultaneous IF flags, acknowledgement and CPU resume matched known 47-cycle trace.\n";
     if(!cpuOnly) {
 #ifdef _WIN32
         DirectCompute gpu(shader,warp,adapter);
@@ -2085,6 +2168,17 @@ int main(int argc,char** argv) try {
         compare(b19Expected,gpu.run(b19Input,{0u},16,&b19Actual,4,false,true,false,false,false,false,false,false,false,false,false,false,false,false,false,false,true));
         require(b19Actual==b19ExpectedMem,"B19 GPU dual FIFO queue/RAM mismatch");
         std::cout<<"B19 GPU verification: dual private audio queues, timer-selected consumption, four-word refills, clock and atomic rejection matched byte reference across four resident dispatches.\n";
+        auto b20Actual=b20Ram;
+        // 11 work units, then split across a mid-DMA boundary.
+        compare(b20Expected,gpu.run(b20Input,b20Program,11,&b20Actual,1,false,false,false,false,false,false,false,true,true,true,true,false,true,false,true,true,false,true));
+        require(b20Actual==b20Mem,"B20 unified GPU memory/clock/banks mismatch");
+        b20Actual=b20Ram;
+        auto b20Partial=gpu.run(b20Input,b20Program,5,&b20Actual,1,false,false,false,false,false,false,false,true,true,true,true,false,true,false,true,true,false,true);
+        compare(b20MidExpected,b20Partial);
+        require(b20Actual==b20MidMem,"B20 mid-DMA interrupt boundary mismatch");
+        compare(b20Expected,gpu.run(b20Partial,b20Program,2,&b20Actual,3,false,false,false,false,false,false,false,true,true,true,true,false,true,false,true,true,false,true));
+        require(b20Actual==b20Mem,"B20 unified partition mismatch");
+        std::cout<<"B20 GPU verification: unified DMA3/timer IRQ execution, deferred entry during active DMA, shared IF acknowledgement, synthetic BIOS return and CPU resume matched known trace across dispatch boundaries.\n";
 #else
         throw std::runtime_error("DirectCompute requires Windows; rerun with --cpu-only");
 #endif

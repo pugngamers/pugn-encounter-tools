@@ -1015,9 +1015,17 @@ FN uint prefetch_single_cycles(uint seq16,uint nonseq16,uint fetchNonseq,
 // B13: bounded timer configuration and timer-only interrupt register model.
 // hw.padding: low 16 = IE, bit 16 = IME. hw.low.flags bits 0..3 = timer IF.
 // Writes take effect at instruction entry; no asynchronous IRQ delivery.
+// B20 extends the clock record with DMA IF bits 8..11. Timer flags
+// remain in the low nibble for compatibility with B8-B19.
+FN uint modeled_if(ExtendedState hw){
+    return ((hw.low.flags&15u)<<3)|(hw.low.flags&0xf00u);
+}
+FN void modeled_if_ack(INOUT ExtendedState REF hw,uint value){
+    hw.low.flags&=~(((value>>3)&15u)|(value&0xf00u));
+}
 FN bool timer_irq_pending(ExtendedState hw){
     return (hw.padding&0x10000u)!=0u&&
-        ((hw.padding&65535u)&((hw.low.flags&15u)<<3))!=0u;
+        ((hw.padding&65535u)&modeled_if(hw))!=0u;
 }
 FN uint timer_control_address(ExtendedState s,uint op){
     if(s.padding!=0u||!extended_memory_opcode(op))return 0xffffffffu;
@@ -1044,8 +1052,8 @@ FN bool timed_timer_control_step(INOUT ExtendedState REF s,INOUT ExtendedState R
         if(load)value=hw.padding&65535u;
         else clock.padding=(hw.padding&0x10000u)|value;
     }else if(address==0x04000202u){
-        if(load)value=(hw.low.flags&15u)<<3;
-        else clock.low.flags&=~((value>>3)&15u);
+        if(load)value=modeled_if(hw);
+        else modeled_if_ack(clock,value);
     }else if(address==0x04000208u){
         if(load)value=(hw.padding>>16)&1u;
         else clock.padding=(hw.padding&65535u)|((value&1u)<<16);
@@ -1159,7 +1167,7 @@ FN bool timed_irq_handler_step(INOUT ExtendedState REF s,INOUT ExtendedState REF
         if(rn==15u||rd==15u||ext_read(s,rn)+offset!=0x04000202u){
             s.low.fault=0xfffffffdu;return false;
         }
-        clock.low.flags&=~((ext_read(s,rd)>>3)&15u);
+        modeled_if_ack(clock,ext_read(s,rd));
         next.low.reserved+=2u;next.low.steps+=1u;cost=2u;
     }else{
         uint shape=register_cycle_shape(s,op);
@@ -1365,4 +1373,11 @@ FN bool fifo19_tick(INOUT ExtendedState REF hw,INOUT ExtendedState REF a,
     if(((mask&1u)!=0u&&!dma_range(qa.r10,0u,4u,4u))||
         ((mask&2u)!=0u&&!dma_range(qb.r10,0u,4u,4u)))return false;
     hw=clock;a=qa;b=qb;requestMask=mask;return true;
+}
+
+// B20: transfer completed DMA IF into the common interrupt latch. DMA
+// work takes priority over IRQ entry until the final beat has committed.
+FN void dma20_latch(INOUT ExtendedState REF hw,INOUT ExtendedState REF d){
+    hw.low.flags|=d.low.r[4]&0xf00u;
+    d.low.r[4]&=~0xf00u;
 }

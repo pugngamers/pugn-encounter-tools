@@ -295,12 +295,14 @@ void timed_main(uint3 id : SV_DispatchThreadID){
     if(id.x>=lanes)return;
     ExtendedState s=extendedInitial[id.x],hw=s;
     bool ramEnabled=branchMode>=6u;
-    bool dmaEnabled=branchMode==10u||branchMode==11u;
-    bool romDmaEnabled=branchMode==11u;
-    bool irqEnabled=branchMode==9u;
+    bool unified=branchMode==12u;
+    bool dmaEnabled=branchMode==10u||branchMode==11u||unified;
+    bool romDmaEnabled=branchMode==11u||unified;
+    bool irqEnabled=branchMode==9u||unified;
     bool ioEnabled=branchMode>=7u;
     bool controlEnabled=branchMode>=8u;
-    uint base=id.x*(dmaEnabled?98844u:irqEnabled?73754u:ramEnabled?73748u:64u),words=length-4u-(irqEnabled?8192u:0u);
+    uint base=id.x*(unified?98850u:dmaEnabled?98844u:irqEnabled?73754u:ramEnabled?73748u:64u),words=length-4u-(irqEnabled?8192u:0u);
+    uint bankOffset=unified?98844u:73748u;
     ExtendedState d=s;d.padding=3u;d.low.steps=0u;
     if(dmaEnabled){
         [unroll] for(uint r=0u;r<8u;++r)d.low.r[r]=scratchRam[base+98836u+r];
@@ -308,7 +310,7 @@ void timed_main(uint3 id : SV_DispatchThreadID){
     IrqBank bank;
     bank.cpsr=0u;bank.userSP=0u;bank.userLR=0u;bank.irqSP=0u;bank.irqLR=0u;bank.spsr=0u;
     if(irqEnabled){
-        uint bi=base+73748u;
+        uint bi=base+bankOffset;
         bank.cpsr=scratchRam[bi];bank.userSP=scratchRam[bi+1u];bank.userLR=scratchRam[bi+2u];
         bank.irqSP=scratchRam[bi+3u];bank.irqLR=scratchRam[bi+4u];bank.spsr=scratchRam[bi+5u];
     }
@@ -334,9 +336,12 @@ void timed_main(uint3 id : SV_DispatchThreadID){
                 }else value=dma_read_unit(scratchRam[base+20u+block_index(a)],a,bytes);
                 uint result=dma_write_unit(scratchRam[ix],value,dst,bytes);
                 if(!dma17_beat(d,hw,program[0],program[1],program[2],program[3])){s.low.fault=0xfffffffdu;break;}
-                scratchRam[ix]=result;continue;
+                scratchRam[ix]=result;
+                if(unified)dma20_latch(hw,d);
+                continue;
             }
-            if(d.low.r[4]!=0u){s.low.fault=0xfffffff6u;break;}
+            if(unified)dma20_latch(hw,d);
+            else if(d.low.r[4]!=0u){s.low.fault=0xfffffff6u;break;}
         }
         if(irqEnabled){
             if(!irq_state_valid(s,bank)){s.low.fault=0xfffffff6u;break;}
@@ -382,7 +387,7 @@ void timed_main(uint3 id : SV_DispatchThreadID){
         [unroll] for(uint r=0u;r<8u;++r)scratchRam[base+98836u+r]=d.low.r[r];
     }
     if(irqEnabled){
-        uint bi=base+73748u;
+        uint bi=base+bankOffset;
         scratchRam[bi]=bank.cpsr;scratchRam[bi+1u]=bank.userSP;scratchRam[bi+2u]=bank.userLR;
         scratchRam[bi+3u]=bank.irqSP;scratchRam[bi+4u]=bank.irqLR;scratchRam[bi+5u]=bank.spsr;
     }
