@@ -1,5 +1,5 @@
 from modules.gui.ally_xinput import GamepadPoller
-from modules.gui.fullscreen_layout import fit_game
+from modules.gui.fullscreen_layout import fit_game, playback_settings, restore_playback_settings
 import os
 import time
 from collections import deque
@@ -267,9 +267,31 @@ class EmulatorScreen:
         if self._use_opengl:
             context.message = "Fullscreen is available in the standard (non-OpenGL) display."
             return "break"
+        if not self._fullscreen and self._stepping_mode:
+            return "break"
+        if getattr(self, '_fullscreen_transition', False):
+            return "break"
+        emulator = context.emulator
+        if emulator is None:
+            return "break"
+        settings = playback_settings(emulator)
+        bot_mode = context.bot_mode
+        self._fullscreen_transition = True
+        try:
+            # A hidden speed button must not keep keyboard focus during the swap.
+            self.canvas.focus_set()
+            self._toggle_fullscreen_layout()
+            self.canvas.focus_set()
+        finally:
+            self._fullscreen_transition = False
+            # Never undo a real mode switch (e.g. safety/manual handoff).
+            if context.emulator is emulator and context.bot_mode == bot_mode:
+                restore_playback_settings(emulator, settings)
+                self.on_settings_updated()
+        return "break"
+
+    def _toggle_fullscreen_layout(self):
         if not self._fullscreen:
-            if self._stepping_mode:
-                return "break"
             self.window.update_idletasks()
             # Keep controls alive (including debug tabs and current menu state).
             hidden = [w for w in (self.frame, self._controls.frame,

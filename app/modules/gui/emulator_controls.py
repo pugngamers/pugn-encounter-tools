@@ -253,6 +253,8 @@ class EmulatorControls:
             speed_text = "Max ▾"
         elif context.emulation_speed == 0 and context.emulator.get_render_frameskip():
             speed_text = "Turbo ▾"
+        elif context.emulation_speed == 0:
+            speed_text = "Fast ▾"
         elif context.emulation_speed > 1:
             speed_text = f"{context.emulation_speed}× ▾"
         else:
@@ -260,7 +262,7 @@ class EmulatorControls:
         self.speed_menu_button.config(text=speed_text)
 
         self._set_button_colour(self.speed_1x_button, active_condition=context.emulation_speed == 1)
-        self._set_button_colour(self.speed_menu_button, active_condition=context.emulation_speed > 1)
+        self._set_button_colour(self.speed_menu_button, active_condition=context.emulation_speed > 1 or context.emulation_speed == 0)
         self._set_button_colour(self.unthrottled_button, active_condition=context.emulation_speed == 0)
 
         self._set_button_colour(self.toggle_video_button, active_condition=context.video)
