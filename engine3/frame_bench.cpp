@@ -971,12 +971,12 @@ static bool chain_allowed(const Prediction& p,const ExtendedState& s){
     }
     return true;
 }
-struct ChainSchedule { const char* name; uint small,large,gap; };
+struct ChainSchedule { const char* name; uint small,large,gap; bool recoverPrefix; };
 using ChainEndpoints=std::map<uint,std::vector<uint8_t>>;
 static int verify_chain_schedule(const std::filesystem::path& input,const std::filesystem::path& shader,bool self,bool cpuOnly,bool warp,
     const ChainSchedule& schedule,ChainEndpoints& endpoints,bool baseline){
     std::cout<<"SCHEDULE_BEGIN name="<<schedule.name<<" small_budget="<<schedule.small
-        <<" large_budget="<<schedule.large<<" native_gap="<<schedule.gap<<std::endl;
+        <<" large_budget="<<schedule.large<<" native_gap="<<schedule.gap<<" recover_prefix="<<schedule.recoverPrefix<<std::endl;
     auto packet=replay22::read(input);
     const uint bytes=(uint)packet.rom.size();
     constexpr size_t stride=74247u;
@@ -1009,6 +1009,7 @@ static int verify_chain_schedule(const std::filesystem::path& input,const std::f
     double prepareSeconds=std::chrono::duration<double>(Clock::now()-prepareStart).count();
     std::map<std::string,uint64_t> rejected;
     uint64_t attempts=0,accepted=0,dispatches=0;
+    uint64_t unsupportedResults=0,prefixCandidates=0,prefixAccepted=0,prefixSteps=0;
     double dispatchSeconds=0;
     auto wallStart=Clock::now();
     auto native_pair=[&](ChainLane& l,uint count){
@@ -1054,12 +1055,23 @@ static int verify_chain_schedule(const std::filesystem::path& input,const std::f
                 auto& l=lanes[indices[k]];auto* a=l.reference->core;auto* b=l.hybrid->core;
                 auto* ac=static_cast<ARMCore*>(a->cpu);auto* bc=static_cast<ARMCore*>(b->cpu);
                 auto* ag=static_cast<GBA*>(a->board);auto* bg=static_cast<GBA*>(b->board);
-                const auto& g=actual[k];size_t base=k*stride;
+                auto g=actual[k];size_t base=k*stride;
                 uint elapsed=ram[base+74240u],deadline=before[base+74245u],last=ram[base+74244u],stop=ram[base+74246u];
-                if(g.low.fault||!g.low.steps){++rejected[g.low.fault?"gpu-unsupported":"gpu-zero-progress"];continue;}
-                require(g.low.steps<=budget&&stop<=1u&&(g.low.steps==budget||stop==1u)&&elapsed>0u&&elapsed<deadline&&
-                    ram[base+74245u]==deadline&&std::equal(ram.begin()+base+74241u,ram.begin()+base+74244u,before.begin()+base+74241u),
-                    "B29 invalid GPU result metadata");
+                if(g.low.fault)++unsupportedResults;
+                // Only attempt recovery of a nonempty prefix stopped by the unsupported
+                // operation sentinel. Never recover invalid target/other fault codes.
+                const bool recovering=schedule.recoverPrefix&&g.low.fault==0xfffffffdu&&g.low.steps>0u;
+                if(recovering)++prefixCandidates;
+                if((g.low.fault&&!recovering)||!g.low.steps){++rejected[g.low.fault?"gpu-unsupported":"gpu-zero-progress"];continue;}
+                const bool metadata=g.low.steps<=budget&&stop<=1u&&
+                    (recovering?(g.low.steps<budget&&stop==0u):(g.low.steps==budget||stop==1u))&&
+                    elapsed>0u&&elapsed<deadline&&ram[base+74245u]==deadline&&
+                    std::equal(ram.begin()+base+74241u,ram.begin()+base+74244u,before.begin()+base+74241u);
+                if(recovering&&!metadata){++rejected["recovery-metadata"];continue;}
+                require(metadata,"B29 invalid GPU result metadata");
+                // Clear only the local candidate's diagnostic flag, not GPU memory.
+                // Its entire prefix must independently match the native reference.
+                if(recovering)g.low.fault=0u;
                 uint region=mapped_half_address(initial[k].low.reserved)>>24;
                 if(g.padding!=initial[k].padding||(mapped_half_address(g.low.reserved)>>24)!=region||
                    !std::equal(ram.begin()+base+73728u,ram.begin()+base+74240u,before.begin()+base+73728u)||
@@ -1093,8 +1105,17 @@ static int verify_chain_schedule(const std::filesystem::path& input,const std::f
                     ++rejected["native-unsupported-prefix"];continue;
                 }
                 auto m=replay_ram(a);
-                require(same_replay_state(replay_state(a,advanced),g)&&std::equal(m.begin(),m.end(),ram.begin()+base)&&
-                    (uint)ac->cycles-(uint)startCycles==elapsed&&ag->memory.lastPrefetchedPc==last,"B29 eligible GPU prefix mismatch");
+                const bool prefixMatches=same_replay_state(replay_state(a,advanced),g)&&
+                    std::equal(m.begin(),m.end(),ram.begin()+base)&&
+                    (uint)ac->cycles-(uint)startCycles==elapsed&&ag->memory.lastPrefetchedPc==last;
+                if(recovering&&!prefixMatches){
+                    // The terminal fault may have altered output; discard the entire
+                    // candidate, catch up from the original native core, and verify.
+                    for(uint n=0;n<advanced;++n){b->step(b);++l.nativeSteps;}
+                    require(handoff_snapshot(a)==handoff_snapshot(b),"B34 rejected recovery native catchup divergence");
+                    ++rejected["recovery-state-mismatch"];continue;
+                }
+                require(prefixMatches,"B29 eligible GPU prefix mismatch");
                 if(!chain_pipeline(a,g,bytes)){
                     for(uint n=0;n<advanced;++n){b->step(b);++l.nativeSteps;}
                     require(handoff_snapshot(a)==handoff_snapshot(b),"B29 endpoint-pipeline fallback divergence");
@@ -1109,6 +1130,7 @@ static int verify_chain_schedule(const std::filesystem::path& input,const std::f
                 bc->cycles+=(int32_t)elapsed;bg->memory.lastPrefetchedPc=last;
                 require(handoff_snapshot(a)==handoff_snapshot(b),"B29 injected serialized endpoint mismatch");
                 ++accepted;++l.accepted;l.gpuSteps+=g.low.steps;
+                if(recovering){++prefixAccepted;prefixSteps+=g.low.steps;}
             }
         }
         for(auto& l:lanes){
@@ -1153,6 +1175,13 @@ static int verify_chain_schedule(const std::filesystem::path& input,const std::f
             <<" partial_uploads="<<stats.partialRamUploads<<" empty_uploads="<<stats.emptyRamUploads
             <<" update_ranges="<<stats.ramUpdateRanges<<" (logical upload bytes; full readback retained)\n";
     }
+    require(prefixAccepted<=prefixCandidates&&prefixCandidates<=unsupportedResults&&
+        prefixAccepted<=accepted&&prefixSteps<=gpuSteps,"B34 recovery accounting");
+    require(schedule.recoverPrefix||prefixCandidates==0u,"B34 recovery disabled");
+    std::cout<<"PREFIX_RECOVERY_SUMMARY schedule="<<schedule.name<<" enabled="<<schedule.recoverPrefix
+        <<" unsupported_results="<<unsupportedResults<<" candidates="<<prefixCandidates
+        <<" accepted="<<prefixAccepted<<" rejected="<<(prefixCandidates-prefixAccepted)
+        <<" recovered_steps="<<prefixSteps<<" (full native state validation before handoff)\n";
     std::cout<<"SCHEDULE_SUMMARY name="<<schedule.name<<" fixed_steps="<<gpuSteps+nativeSteps
         <<" offloaded_steps="<<gpuSteps<<" accepted="<<accepted<<" attempts="<<attempts
         <<" dispatches="<<dispatches<<" dispatch_seconds="<<dispatchSeconds
@@ -1164,13 +1193,13 @@ static int verify_chain_schedule(const std::filesystem::path& input,const std::f
     return 0;
 }
 static int verify_chain(const std::filesystem::path& input,const std::filesystem::path& shader,bool self,bool cpuOnly,bool warp){
-    const ChainSchedule schedules[]={{"baseline",8u,32u,64u},{"dense",8u,32u,16u},{"long",32u,128u,16u}};
+    const ChainSchedule schedules[]={{"baseline",8u,32u,64u,false},{"dense",8u,32u,16u,false},{"long",32u,128u,16u,false},{"long_recover",32u,128u,16u,true}};
     ChainEndpoints endpoints;
-    for(size_t i=0;i<3u;++i){
+    for(size_t i=0;i<sizeof(schedules)/sizeof(schedules[0]);++i){
         const int result=verify_chain_schedule(input,shader,self,cpuOnly,warp,schedules[i],endpoints,i==0u);
         if(result||endpoints.empty())return result;
     }
-    std::cout<<"SCHEDULE_PARITY schedules=3 matched_lanes="<<endpoints.size()
+    std::cout<<"SCHEDULE_PARITY schedules="<<sizeof(schedules)/sizeof(schedules[0])<<" matched_lanes="<<endpoints.size()
         <<" fixed_steps_per_lane=2048 (all serialized final states equal)\n";
     return 0;
 }
