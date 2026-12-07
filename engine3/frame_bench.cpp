@@ -971,11 +971,17 @@ static bool chain_allowed(const Prediction& p,const ExtendedState& s){
     }
     return true;
 }
-static int verify_chain(const std::filesystem::path& input,const std::filesystem::path& shader,bool self,bool cpuOnly,bool warp){
+struct ChainSchedule { const char* name; uint small,large,gap; };
+using ChainEndpoints=std::map<uint,std::vector<uint8_t>>;
+static int verify_chain_schedule(const std::filesystem::path& input,const std::filesystem::path& shader,bool self,bool cpuOnly,bool warp,
+    const ChainSchedule& schedule,ChainEndpoints& endpoints,bool baseline){
+    std::cout<<"SCHEDULE_BEGIN name="<<schedule.name<<" small_budget="<<schedule.small
+        <<" large_budget="<<schedule.large<<" native_gap="<<schedule.gap<<std::endl;
     auto packet=replay22::read(input);
     const uint bytes=(uint)packet.rom.size();
     constexpr size_t stride=74247u;
-    constexpr uint rounds=32u,gap=64u;
+    constexpr uint64_t target=2048u; // same number of native-equivalent step calls per lane for all schedules
+    uint rounds=0;
     std::vector<uint> code;code.reserve((packet.rom.size()+packet.bios.size())/2u);
     for(const auto* v:{&packet.rom,&packet.bios})
         for(size_t i=0;i<v->size();i+=2u)code.push_back(uint((*v)[i])|(uint((*v)[i+1u])<<8));
@@ -1013,12 +1019,17 @@ static int verify_chain(const std::filesystem::path& input,const std::filesystem
             require(handoff_snapshot(a)==handoff_snapshot(b),"B29 native fallback/resume divergence");
         }
     };
-    for(uint round=0;round<rounds;++round){
-        uint budget=round%4u==3u?32u:8u;
+    while(std::any_of(lanes.begin(),lanes.end(),[&](const ChainLane& l){return l.gpuSteps+l.nativeSteps<target;})){
+        const uint round=rounds++;
+        require(rounds<=target,"B33 schedule failed to make progress");
+        uint budget=round%4u==3u?schedule.large:schedule.small;
         std::vector<ExtendedState> initial;
         std::vector<uint> ram;
         std::vector<size_t> indices;
         for(size_t i=0;i<lanes.size();++i){
+            const auto done=lanes[i].gpuSteps+lanes[i].nativeSteps;
+            require(done<=target,"B33 exceeded fixed workload");
+            if(target-done<budget)continue; // Finish short tails natively; never overshoot.
             auto* b=lanes[i].hybrid->core;
             auto* bc=static_cast<ARMCore*>(b->cpu);auto* bg=static_cast<GBA*>(b->board);
             if(bc->halted||bg->cpuBlocked||bc->cycles>=bc->nextEvent){++rejected["native-event-or-halt"];continue;}
@@ -1100,22 +1111,31 @@ static int verify_chain(const std::filesystem::path& input,const std::filesystem
                 ++accepted;++l.accepted;l.gpuSteps+=g.low.steps;
             }
         }
-        for(auto& l:lanes)native_pair(l,gap);
+        for(auto& l:lanes){
+            const auto done=l.gpuSteps+l.nativeSteps;
+            require(done<=target,"B33 exceeded fixed workload after dispatch");
+            native_pair(l,(uint)std::min<uint64_t>(schedule.gap,target-done));
+        }
         if((round+1u)%8u==0u)std::cout<<"CHAIN_PROGRESS round="<<round+1u<<" accepted="<<accepted<<" dispatches="<<dispatches<<std::endl;
     }
     uint repeated=0;uint64_t gpuSteps=0,nativeSteps=0,events=0;
     for(const auto& l:lanes){
         if(l.accepted>=2u)++repeated;
         gpuSteps+=l.gpuSteps;nativeSteps+=l.nativeSteps;events+=l.events;
+        require(l.gpuSteps+l.nativeSteps==target,"B33 fixed workload incomplete");
+        auto endpoint=handoff_snapshot(l.hybrid->core);
+        if(baseline)endpoints.emplace(l.frame,std::move(endpoint));
+        else require(endpoints.count(l.frame)&&endpoints.at(l.frame)==endpoint,"B33 cross-schedule serialized endpoint mismatch");
         std::cout<<"CHAIN_LANE frame="<<l.frame<<" handoffs="<<l.accepted<<" offloaded_steps="<<l.gpuSteps<<" native_steps="<<l.nativeSteps<<" native_event_steps="<<l.events<<"\n";
     }
     for(const auto& r:rejected)std::cout<<"CHAIN_FALLBACK "<<r.first<<" count="<<r.second<<"\n";
     double wall=std::chrono::duration<double>(Clock::now()-wallStart).count();
-    std::cout<<"CHAIN_SUMMARY backend="<<(cpuOnly?"CPU":warp?"WARP":"hardware-GPU")
+    require(endpoints.size()==lanes.size(),"B33 root set mismatch");
+    std::cout<<"CHAIN_SUMMARY schedule="<<schedule.name<<" backend="<<(cpuOnly?"CPU":warp?"WARP":"hardware-GPU")
         <<" lanes="<<lanes.size()<<" rounds="<<rounds<<" attempted="<<attempts<<" accepted="<<accepted<<" repeated_lanes="<<repeated
         <<" offloaded_steps="<<gpuSteps<<" native_steps="<<nativeSteps<<" native_event_steps="<<events<<" dispatches="<<dispatches
         <<" dispatch_seconds="<<dispatchSeconds<<" verification_wall_seconds="<<wall<<" offload_pct="<<100.0*gpuSteps/std::max<uint64_t>(1u,gpuSteps+nativeSteps)
-        <<" (all three GPU upload trials and validation overhead included; not frame or hunt throughput)\n";
+        <<" (fixed native-equivalent steps; validation overhead included; not frame or hunt throughput)\n";
     auto stats=backend->stats();
     if(!cpuOnly){
         require(stats.codeUploads==1u&&stats.dispatches==dispatches&&stats.bufferSets<=4u&&
@@ -1128,26 +1148,30 @@ static int verify_chain(const std::filesystem::path& input,const std::filesystem
             <<" avoided_code_upload_bytes="<<stats.codeBytes*(dispatches?dispatches-1u:0u)
             <<" prepare_seconds="<<prepareSeconds<<" parity_checks="<<stats.parityChecks
             <<" (byte counts for cached backend, not measured PCIe traffic)\n";
-        require(stats.uploadTrialParity==2u*dispatches,"B32 upload strategy parity count");
-        constexpr const char* modeNames[]={"full","sparse","coalesced"};
-        for(size_t i=0;i<3u;++i){
-            const auto& t=stats.uploadTrials[i];
-            require(t.dispatches==dispatches&&t.fullUploads+t.partialUploads==dispatches&&
-                t.ramBytes<=stats.ramBaselineBytes&&t.warmDispatches<=t.dispatches,"B32 trial accounting");
-            std::cout<<"UPLOAD_TRIAL mode="<<modeNames[i]<<" dispatches="<<t.dispatches
-                <<" seconds="<<t.seconds<<" warm_dispatches="<<t.warmDispatches<<" warm_seconds="<<t.warmSeconds
-                <<" ram_bytes="<<t.ramBytes<<" full_uploads="<<t.fullUploads<<" partial_uploads="<<t.partialUploads
-                <<" partial_ranges="<<t.ranges<<" (per-path wall time; full readback)\n";
-        }
-        std::cout<<"UPLOAD_TRIAL_SUMMARY parity_checks="<<stats.uploadTrialParity
-            <<" authoritative=full (CHAIN dispatch time includes all three trials and parity)\n";
         std::cout<<"RAM_DELTA_SUMMARY baseline_bytes="<<stats.ramBaselineBytes<<" uploaded_bytes="<<stats.ramUploadBytes
             <<" avoided_bytes="<<(stats.ramBaselineBytes-stats.ramUploadBytes)<<" full_uploads="<<stats.fullRamUploads
             <<" partial_uploads="<<stats.partialRamUploads<<" empty_uploads="<<stats.emptyRamUploads
             <<" update_ranges="<<stats.ramUpdateRanges<<" (logical upload bytes; full readback retained)\n";
     }
-    if(!repeated){std::cout<<"INCONCLUSIVE: no lane completed repeated backend handoffs.\n";return self?2:0;}
-    std::cout<<"PASS: repeated hybrid state handoffs with continuous native continuation matched; no checkpoint reloads between rounds.\n";
+    std::cout<<"SCHEDULE_SUMMARY name="<<schedule.name<<" fixed_steps="<<gpuSteps+nativeSteps
+        <<" offloaded_steps="<<gpuSteps<<" accepted="<<accepted<<" attempts="<<attempts
+        <<" dispatches="<<dispatches<<" dispatch_seconds="<<dispatchSeconds
+        <<" verification_seconds="<<wall<<" endpoint_lanes="<<lanes.size()
+        <<" cross_schedule_match="<<(baseline?"baseline":"yes")
+        <<" (diagnostic only; full native validation)\n";
+    if(!repeated){std::cout<<"INCONCLUSIVE: no lane completed repeated backend handoffs in this schedule.\n";if(self&&baseline)return 2;}
+    else std::cout<<"PASS: repeated hybrid state handoffs with continuous native continuation matched; no checkpoint reloads between rounds.\n";
+    return 0;
+}
+static int verify_chain(const std::filesystem::path& input,const std::filesystem::path& shader,bool self,bool cpuOnly,bool warp){
+    const ChainSchedule schedules[]={{"baseline",8u,32u,64u},{"dense",8u,32u,16u},{"long",32u,128u,16u}};
+    ChainEndpoints endpoints;
+    for(size_t i=0;i<3u;++i){
+        const int result=verify_chain_schedule(input,shader,self,cpuOnly,warp,schedules[i],endpoints,i==0u);
+        if(result||endpoints.empty())return result;
+    }
+    std::cout<<"SCHEDULE_PARITY schedules=3 matched_lanes="<<endpoints.size()
+        <<" fixed_steps_per_lane=2048 (all serialized final states equal)\n";
     return 0;
 }
 

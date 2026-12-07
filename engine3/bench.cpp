@@ -896,8 +896,7 @@ static int replay_bench(const std::filesystem::path& path,const std::filesystem:
 class NativeChainBackend final : public HybridBackend {
     const std::vector<uint>* prepared=nullptr;
     size_t preparedSize=0;
-    uint64_t parityChecks=0,uploadTrialParity=0,trialRound=0;
-    std::array<ChainUploadTrial,3> trials{};
+    uint64_t parityChecks=0;
 #ifdef _WIN32
     std::unique_ptr<DirectCompute> gpu;
     bool parity=false;
@@ -927,13 +926,9 @@ public:
         HybridTransferStats s{};
 #ifdef _WIN32
         if(gpu){
-            s=gpu->chain_stats();
-            s.uploadTrials=trials;s.uploadTrialParity=uploadTrialParity;
-            for(size_t mode=0;mode<3u;++mode){
-                auto m=gpu->chain_stats(mode);auto& t=s.uploadTrials[mode];
-                t.ramBytes=m.ramUploadBytes;t.fullUploads=m.fullRamUploads;
-                t.partialUploads=m.partialRamUploads;t.ranges=m.ramUpdateRanges;
-            }
+            s=gpu->chain_stats(1u);
+            const auto shared=gpu->chain_stats(0u);
+            s.codeUploads=shared.codeUploads;s.codeBytes=shared.codeBytes;
         }
 #endif
         s.parityChecks=parityChecks;return s;
@@ -943,27 +938,10 @@ public:
         require(prepared==&code&&preparedSize==code.size(),"chain program identity changed");
 #ifdef _WIN32
         if(gpu){
-            // B32: identical incoming states, independent caches, rotating execution order.
-            // Timed per path; host comparison/copy overhead excluded, full GPU readback included.
-            std::array<std::vector<uint>,3> memory{ram,ram,ram};
-            std::array<std::vector<ExtendedState>,3> output;
-            for(size_t i=0;i<3u;++i){
-                size_t mode=(i+trialRound)%3u;
-                auto before=gpu->chain_stats(mode);auto start=Clock::now();
-                output[mode]=gpu->run_chain(in,budget,memory[mode],mode);
-                double elapsed=seconds(start);auto after=gpu->chain_stats(mode);
-                auto& t=trials[mode];++t.dispatches;t.seconds+=elapsed;
-                if(after.bufferSets==before.bufferSets){++t.warmDispatches;t.warmSeconds+=elapsed;}
-            }
-            ++trialRound;
-            for(size_t mode=1;mode<3u;++mode){
-                compare(output[0],output[mode]);
-                require(memory[0]==memory[mode],"B32 upload strategy RAM parity");
-                ++uploadTrialParity;
-            }
-            // B30 full upload is authoritative; keep original B29 WARP check.
+            // B33: use the physical B32 winner, retaining full-upload fallback
+            // inside the sparse planner. WARP independently compares every dispatch.
             bool verify=parity;std::vector<uint> oldRam;if(verify)oldRam=ram;
-            auto result=std::move(output[0]);ram=std::move(memory[0]);
+            auto result=gpu->run_chain(in,budget,ram,1u);
             if(verify){
                 auto old=gpu->run(in,code,budget,&oldRam,1,false,true,false,true,true,false,true,false,false,false,false,false,false,false,false,false,false,false,false,true);
                 compare(old,result);require(oldRam==ram,"B30 cached/uncached batch parity");
