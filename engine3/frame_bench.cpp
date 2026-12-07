@@ -1120,13 +1120,18 @@ static int verify_chain(const std::filesystem::path& input,const std::filesystem
     if(!cpuOnly){
         require(stats.codeUploads==1u&&stats.dispatches==dispatches&&stats.bufferSets<=4u&&
             stats.bufferSets<=dispatches,"B30 persistent transfer accounting");
-        if(warp&&dispatches>=2u)require(stats.parityChecks>=2u,"B30 cached path reuse parity missing");
+        if(warp)require(stats.parityChecks==dispatches,"B31 full cached/uncached dispatch parity missing");
+        require(stats.fullRamUploads+stats.partialRamUploads==dispatches&&stats.ramUploadBytes<=stats.ramBaselineBytes&&stats.emptyRamUploads<=stats.partialRamUploads,"B31 RAM transfer accounting");
         std::cout<<"TRANSFER_SUMMARY code_uploads="<<stats.codeUploads<<" code_bytes="<<stats.codeBytes
             <<" buffer_sets="<<stats.bufferSets<<" dispatches="<<stats.dispatches
             <<" state_ram_upload_bytes="<<stats.uploadBytes<<" state_ram_readback_bytes="<<stats.readbackBytes
             <<" avoided_code_upload_bytes="<<stats.codeBytes*(dispatches?dispatches-1u:0u)
             <<" prepare_seconds="<<prepareSeconds<<" parity_checks="<<stats.parityChecks
             <<" (byte counts for cached backend, not measured PCIe traffic)\n";
+        std::cout<<"RAM_DELTA_SUMMARY baseline_bytes="<<stats.ramBaselineBytes<<" uploaded_bytes="<<stats.ramUploadBytes
+            <<" avoided_bytes="<<(stats.ramBaselineBytes-stats.ramUploadBytes)<<" full_uploads="<<stats.fullRamUploads
+            <<" partial_uploads="<<stats.partialRamUploads<<" empty_uploads="<<stats.emptyRamUploads
+            <<" update_ranges="<<stats.ramUpdateRanges<<" (logical upload bytes; full readback retained)\n";
     }
     if(!repeated){std::cout<<"INCONCLUSIVE: no lane completed repeated backend handoffs.\n";return self?2:0;}
     std::cout<<"PASS: repeated hybrid state handoffs with continuous native continuation matched; no checkpoint reloads between rounds.\n";

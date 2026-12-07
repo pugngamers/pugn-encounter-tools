@@ -468,6 +468,8 @@ class DirectCompute {
         ComPtr<ID3D11Buffer> input,output,ram,constants,stateRead,ramRead;
         ComPtr<ID3D11ShaderResourceView> inputView;
         ComPtr<ID3D11UnorderedAccessView> outputView,ramView;
+        // Last confirmed complete readback for this exact buffer set.
+        std::vector<uint> ramShadow;
     };
     std::array<ChainBuffers,4> chainBatches;
     ComPtr<ID3D11Buffer> chainProgram;
@@ -520,7 +522,38 @@ public:
         // and timing fields. No reliance on previous contents or lane ordering.
         uint params[4]={(uint)in.size(),chainCodeWords,budget,14u};
         context->UpdateSubresource(b.input.Get(),0,nullptr,in.data(),0,0);
-        context->UpdateSubresource(b.ram.Get(),0,nullptr,ram.data(),0,0);
+        // B31: compare against actual GPU readback, never assume native RAM is unchanged.
+        // Exact batch-shape cache may reorder lanes; compare every word including timing.
+        constexpr size_t pageWords=1024u;
+        std::vector<std::pair<size_t,size_t>> dirty;
+        size_t dirtyWords=0;
+        if(b.ramShadow.size()==ram.size()){
+            for(size_t first=0;first<ram.size();first+=pageWords){
+                size_t end=std::min(first+pageWords,ram.size());
+                if(std::memcmp(ram.data()+first,b.ramShadow.data()+first,(end-first)*sizeof(uint))==0)continue;
+                dirtyWords+=end-first;
+                if(!dirty.empty()&&dirty.back().second==first)dirty.back().second=end;
+                else dirty.emplace_back(first,end);
+            }
+        }
+        chainStats.ramBaselineBytes+=ramBytes;
+        uint64_t actualRamBytes=0;
+        if(b.ramShadow.size()!=ram.size()||dirtyWords>ram.size()/2u||dirty.size()>32u){
+            context->UpdateSubresource(b.ram.Get(),0,nullptr,ram.data(),0,0);
+            actualRamBytes=ramBytes;++chainStats.fullRamUploads;
+        }else{
+            for(const auto& range:dirty){
+                D3D11_BOX box{};
+                box.left=(UINT)(range.first*sizeof(uint));box.right=(UINT)(range.second*sizeof(uint));
+                box.bottom=1;box.back=1;
+                context->UpdateSubresource(b.ram.Get(),0,&box,ram.data()+range.first,0,0);
+                actualRamBytes+=box.right-box.left;
+            }
+            ++chainStats.partialRamUploads;
+            chainStats.ramUpdateRanges+=dirty.size();
+            if(dirty.empty())++chainStats.emptyRamUploads;
+        }
+        chainStats.ramUploadBytes+=actualRamBytes;
         context->UpdateSubresource(b.constants.Get(),0,nullptr,params,0,0);
         ID3D11ShaderResourceView* views[]={nullptr,chainCodeView.Get(),b.inputView.Get()};
         ID3D11UnorderedAccessView* outputs[]={nullptr,b.ramView.Get(),b.outputView.Get()};
@@ -541,7 +574,8 @@ public:
         check(context->Map(b.ramRead.Get(),0,D3D11_MAP_READ,0,&mapped),"Cached chain RAM readback");
         std::memcpy(ram.data(),mapped.pData,ramBytes);context->Unmap(b.ramRead.Get(),0);
         check(device->GetDeviceRemovedReason(),"Cached chain device removed");
-        ++chainStats.dispatches;chainStats.uploadBytes+=uint64_t(stateBytes)+ramBytes+sizeof(params);
+        b.ramShadow=ram; // Refresh only after complete, successful readback.
+        ++chainStats.dispatches;chainStats.uploadBytes+=uint64_t(stateBytes)+actualRamBytes+sizeof(params);
         chainStats.readbackBytes+=uint64_t(stateBytes)+ramBytes;
         return result;
     }
@@ -852,7 +886,6 @@ class NativeChainBackend final : public HybridBackend {
 #ifdef _WIN32
     std::unique_ptr<DirectCompute> gpu;
     bool parity=false;
-    std::set<std::pair<size_t,uint>> checkedShapes;
 #endif
 public:
     NativeChainBackend(const std::filesystem::path& shader,bool cpuOnly,bool warp,int adapter){
@@ -889,7 +922,7 @@ public:
         if(gpu){
             // WARP-only parity with uncached B29 path, including rejected
             // slices. First AND second use of every shape to exercise reuse.
-            bool verify=parity&&(checkedShapes.insert({in.size(),budget}).second||parityChecks<2u);
+            bool verify=parity; // Compare every cached dispatch, including sparse uploads, to full upload.
             std::vector<uint> oldRam;if(verify)oldRam=ram;
             auto result=gpu->run_chain(in,budget,ram);
             if(verify){
