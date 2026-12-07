@@ -1,6 +1,7 @@
 // Standalone native mGBA frame baseline. No profile, save, config or ROM writes.
 #include "thumb_cpu.hpp"
 #include "replay_packet.hpp"
+#include "hybrid_backend.hpp"
 #include <mgba/core/core.h>
 #include <mgba/internal/arm/arm.h>
 #include <mgba/internal/gba/gba.h>
@@ -943,6 +944,180 @@ static int verify_handoff(const std::filesystem::path& input,const std::filesyst
     return failed||(!matched&&self)?2:0;
 }
 
+
+// B29: each lane is restored once. Every subsequent dispatch reads the
+// ongoing hybrid core. Native reference validation follows actual dispatch.
+struct ChainLane {
+    uint frame=0,accepted=0;
+    uint64_t gpuSteps=0,nativeSteps=0,events=0;
+    std::unique_ptr<Instance> reference,hybrid;
+};
+static bool chain_pipeline(mCore* c,const ExtendedState& s,uint bytes){
+    auto* cpu=static_cast<ARMCore*>(c->cpu);
+    uint pc=mapped_half_address(s.low.reserved),width=s.padding?4u:2u;
+    return mapped_code_target(pc,width,bytes|0x40000000u)&&
+        mapped_code_target(pc+width,width,bytes|0x40000000u)&&
+        (pc>>24)==((pc+width)>>24)&&
+        cpu->prefetch[0]==handoff_fetch(c,pc,width==2u)&&
+        cpu->prefetch[1]==handoff_fetch(c,pc+width,width==2u);
+}
+static bool chain_allowed(const Prediction& p,const ExtendedState& s){
+    uint region=mapped_half_address(s.low.reserved)>>24;
+    if(!p.eligible||p.flagMask!=15u||p.s.padding!=s.padding||
+       (mapped_half_address(p.s.low.reserved)>>24)!=region)return false;
+    for(uint i=0;i<p.writes;++i){
+        uint w=p.index[i];
+        if(w>=73728u||(region==2u&&w<65536u)||(region==3u&&w>=65536u))return false;
+    }
+    return true;
+}
+static int verify_chain(const std::filesystem::path& input,const std::filesystem::path& shader,bool self,bool cpuOnly,bool warp){
+    auto packet=replay22::read(input);
+    const uint bytes=(uint)packet.rom.size();
+    constexpr size_t stride=74247u;
+    constexpr uint rounds=32u,gap=64u;
+    std::vector<uint> code;code.reserve((packet.rom.size()+packet.bios.size())/2u);
+    for(const auto* v:{&packet.rom,&packet.bios})
+        for(size_t i=0;i<v->size();i+=2u)code.push_back(uint((*v)[i])|(uint((*v)[i+1u])<<8));
+    std::vector<ChainLane> lanes;
+    for(const auto& r:packet.records){
+        if(!r.handoffDeadline||lanes.size()>=4u||
+            std::any_of(lanes.begin(),lanes.end(),[&](const ChainLane& l){return l.frame==r.frame;}))continue;
+        ChainLane l;l.frame=r.frame;
+        l.reference=std::make_unique<Instance>(packet.rom,-1,r.checkpoint);
+        l.hybrid=std::make_unique<Instance>(packet.rom,-1,r.checkpoint);
+        auto* a=l.reference->core;auto* b=l.hybrid->core;
+        static_cast<GBA*>(a->board)->idleOptimization=IDLE_LOOP_IGNORE;
+        static_cast<GBA*>(b->board)->idleOptimization=IDLE_LOOP_IGNORE;
+        if(!same_replay_state(replay_state(b,0),r.initial)||replay_ram(b)!=r.before||
+           handoff_snapshot(a)!=handoff_snapshot(b))continue;
+        lanes.push_back(std::move(l));
+    }
+    if(lanes.empty()){
+        std::cout<<"CHAIN_SUMMARY lanes=0 accepted=0 (inconclusive: no compatible roots)\n";
+        return self?2:0;
+    }
+    auto backend=make_hybrid_backend(shader,cpuOnly,warp,-1);
+    std::map<std::string,uint64_t> rejected;
+    uint64_t attempts=0,accepted=0,dispatches=0;
+    double dispatchSeconds=0;
+    auto wallStart=Clock::now();
+    auto native_pair=[&](ChainLane& l,uint count){
+        auto* a=l.reference->core;auto* b=l.hybrid->core;auto* ac=static_cast<ARMCore*>(a->cpu);
+        for(uint n=0;n<count;++n){
+            if(ac->cycles>=ac->nextEvent)++l.events;
+            a->step(a);b->step(b);++l.nativeSteps;
+            require(handoff_snapshot(a)==handoff_snapshot(b),"B29 native fallback/resume divergence");
+        }
+    };
+    for(uint round=0;round<rounds;++round){
+        uint budget=round%4u==3u?32u:8u;
+        std::vector<ExtendedState> initial;
+        std::vector<uint> ram;
+        std::vector<size_t> indices;
+        for(size_t i=0;i<lanes.size();++i){
+            auto* b=lanes[i].hybrid->core;
+            auto* bc=static_cast<ARMCore*>(b->cpu);auto* bg=static_cast<GBA*>(b->board);
+            if(bc->halted||bg->cpuBlocked||bc->cycles>=bc->nextEvent){++rejected["native-event-or-halt"];continue;}
+            auto s=replay_state(b,0);uint pc=mapped_half_address(s.low.reserved);
+            if(!chain_pipeline(b,s,bytes)){++rejected["pipeline"];continue;}
+            auto p=predict(b,packet.rom,s.padding==0u,pc,bc->prefetch[0]);
+            if(!chain_allowed(p,s)||!replay26_eligible(b,s,p,bc->prefetch[0],bytes/2u)){++rejected["first-instruction"];continue;}
+            uint deadline=(uint)bc->nextEvent-(uint)bc->cycles;
+            if(!deadline||deadline>1048576u){++rejected["deadline"];continue;}
+            auto m=replay_ram(b);initial.push_back(s);indices.push_back(i);
+            ram.insert(ram.end(),m.begin(),m.end());
+            ram.insert(ram.end(),{0u,(uint)bg->memory.waitstatesSeq16[8],(uint)bg->memory.waitstatesNonseq16[8],
+                bg->memory.prefetch?1u:0u,bg->memory.lastPrefetchedPc,deadline,0u});
+        }
+        if(!initial.empty()){
+            auto before=ram;auto t=Clock::now();
+            auto actual=backend->execute(initial,code,budget,ram);
+            dispatchSeconds+=std::chrono::duration<double>(Clock::now()-t).count();
+            ++dispatches;attempts+=initial.size();
+            require(actual.size()==initial.size()&&ram.size()==before.size(),"B29 backend dimensions");
+            for(size_t k=0;k<initial.size();++k){
+                auto& l=lanes[indices[k]];auto* a=l.reference->core;auto* b=l.hybrid->core;
+                auto* ac=static_cast<ARMCore*>(a->cpu);auto* bc=static_cast<ARMCore*>(b->cpu);
+                auto* ag=static_cast<GBA*>(a->board);auto* bg=static_cast<GBA*>(b->board);
+                const auto& g=actual[k];size_t base=k*stride;
+                uint elapsed=ram[base+74240u],deadline=before[base+74245u],last=ram[base+74244u],stop=ram[base+74246u];
+                if(g.low.fault||!g.low.steps){++rejected[g.low.fault?"gpu-unsupported":"gpu-zero-progress"];continue;}
+                require(g.low.steps<=budget&&stop<=1u&&(g.low.steps==budget||stop==1u)&&elapsed>0u&&elapsed<deadline&&
+                    ram[base+74245u]==deadline&&std::equal(ram.begin()+base+74241u,ram.begin()+base+74244u,before.begin()+base+74241u),
+                    "B29 invalid GPU result metadata");
+                uint region=mapped_half_address(initial[k].low.reserved)>>24;
+                if(g.padding!=initial[k].padding||(mapped_half_address(g.low.reserved)>>24)!=region||
+                   !std::equal(ram.begin()+base+73728u,ram.begin()+base+74240u,before.begin()+base+73728u)||
+                   (region==2u&&!std::equal(ram.begin()+base,ram.begin()+base+65536u,before.begin()+base))||
+                   (region==3u&&!std::equal(ram.begin()+base+65536u,ram.begin()+base+73728u,before.begin()+base+65536u))){
+                    ++rejected["gpu-unsafe-endpoint"];continue;
+                }
+                uint advanced=0;bool safe=true;int32_t startCycles=ac->cycles;
+                uint control=(uint)ac->cpsr.packed&0x0fffffffu;
+                // Validate actual GPU prefix independently, after execution.
+                for(;advanced<g.low.steps;){
+                    auto s=replay_state(a,0);uint pc=mapped_half_address(s.low.reserved);
+                    if(ac->halted||ag->cpuBlocked||ac->cycles>=ac->nextEvent||!chain_pipeline(a,s,bytes)){safe=false;break;}
+                    auto p=predict(a,packet.rom,s.padding==0u,pc,ac->prefetch[0]);
+                    if(!chain_allowed(p,s)||!replay26_eligible(a,s,p,ac->prefetch[0],bytes/2u)){safe=false;break;}
+                    uint remaining=(uint)ac->nextEvent-(uint)ac->cycles;
+                    uint cost=register_cycle_shape(s,ac->prefetch[0])!=0xffffffffu?
+                        replay26_register_cost(s,p.s,ac->prefetch[0],before[base+74241u],before[base+74242u]):
+                        memory_cycle_probe(a,s.padding==0u,ac->prefetch[0],pc,p,before[base+74243u]!=0u&&(pc>>24)>=8u);
+                    if(!cost||cost>=remaining){safe=false;break;}
+                    a->step(a);++advanced;
+                    uint spent=(uint)ac->cycles-(uint)startCycles;
+                    if(ac->halted||ag->cpuBlocked||ac->cycles>=ac->nextEvent||
+                       ((uint)ac->cpsr.packed&0x0fffffffu)!=control||spent>=deadline||
+                       (uint)ac->nextEvent-(uint)ac->cycles!=deadline-spent){safe=false;break;}
+                }
+                if(!safe){
+                    // Catch up only with native execution; never apply a rejected slice.
+                    for(uint n=0;n<advanced;++n){b->step(b);++l.nativeSteps;}
+                    require(handoff_snapshot(a)==handoff_snapshot(b),"B29 rejected-prefix fallback divergence");
+                    ++rejected["native-unsupported-prefix"];continue;
+                }
+                auto m=replay_ram(a);
+                require(same_replay_state(replay_state(a,advanced),g)&&std::equal(m.begin(),m.end(),ram.begin()+base)&&
+                    (uint)ac->cycles-(uint)startCycles==elapsed&&ag->memory.lastPrefetchedPc==last,"B29 eligible GPU prefix mismatch");
+                if(!chain_pipeline(a,g,bytes)){
+                    for(uint n=0;n<advanced;++n){b->step(b);++l.nativeSteps;}
+                    require(handoff_snapshot(a)==handoff_snapshot(b),"B29 endpoint-pipeline fallback divergence");
+                    ++rejected["endpoint-pipeline"];continue;
+                }
+                for(uint w=0;w<73728u;++w)if(before[base+w]!=ram[base+w])b->rawWrite32(b,ram_address(w),0,ram[base+w]);
+                for(uint reg=0;reg<15u;++reg)bc->gprs[reg]=(int32_t)ext_read(g,reg);
+                uint pc=mapped_half_address(g.low.reserved),width=g.padding?4u:2u;
+                bc->gprs[15]=(int32_t)(pc+width);
+                bc->cpsr.packed=(bc->cpsr.packed&0x0fffffffu)|(g.low.flags<<28);
+                bc->prefetch[0]=handoff_fetch(b,pc,width==2u);bc->prefetch[1]=handoff_fetch(b,pc+width,width==2u);
+                bc->cycles+=(int32_t)elapsed;bg->memory.lastPrefetchedPc=last;
+                require(handoff_snapshot(a)==handoff_snapshot(b),"B29 injected serialized endpoint mismatch");
+                ++accepted;++l.accepted;l.gpuSteps+=g.low.steps;
+            }
+        }
+        for(auto& l:lanes)native_pair(l,gap);
+        if((round+1u)%8u==0u)std::cout<<"CHAIN_PROGRESS round="<<round+1u<<" accepted="<<accepted<<" dispatches="<<dispatches<<std::endl;
+    }
+    uint repeated=0;uint64_t gpuSteps=0,nativeSteps=0,events=0;
+    for(const auto& l:lanes){
+        if(l.accepted>=2u)++repeated;
+        gpuSteps+=l.gpuSteps;nativeSteps+=l.nativeSteps;events+=l.events;
+        std::cout<<"CHAIN_LANE frame="<<l.frame<<" handoffs="<<l.accepted<<" offloaded_steps="<<l.gpuSteps<<" native_steps="<<l.nativeSteps<<" native_event_steps="<<l.events<<"\n";
+    }
+    for(const auto& r:rejected)std::cout<<"CHAIN_FALLBACK "<<r.first<<" count="<<r.second<<"\n";
+    double wall=std::chrono::duration<double>(Clock::now()-wallStart).count();
+    std::cout<<"CHAIN_SUMMARY backend="<<(cpuOnly?"CPU":warp?"WARP":"hardware-GPU")
+        <<" lanes="<<lanes.size()<<" rounds="<<rounds<<" attempted="<<attempts<<" accepted="<<accepted<<" repeated_lanes="<<repeated
+        <<" offloaded_steps="<<gpuSteps<<" native_steps="<<nativeSteps<<" native_event_steps="<<events<<" dispatches="<<dispatches
+        <<" dispatch_seconds="<<dispatchSeconds<<" verification_wall_seconds="<<wall<<" offload_pct="<<100.0*gpuSteps/std::max<uint64_t>(1u,gpuSteps+nativeSteps)
+        <<" (validation overhead included; not frame or hunt throughput)\n";
+    if(!repeated){std::cout<<"INCONCLUSIVE: no lane completed repeated backend handoffs.\n";return self?2:0;}
+    std::cout<<"PASS: repeated hybrid state handoffs with continuous native continuation matched; no checkpoint reloads between rounds.\n";
+    return 0;
+}
+
 struct Sample { double wall=0,minFps=0,maxFps=0; };
 static Sample run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,unsigned workers,unsigned frames,unsigned warmup,int mode,bool self){
     std::vector<std::unique_ptr<Instance>> instances;
@@ -996,13 +1171,16 @@ static unsigned number(const std::string& s,unsigned lo,unsigned hi){
     return (unsigned)n;
 }
 int main(int argc,char** argv) try{
-    bool self=false,traceOnly=false;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult;
+    bool self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult;
     unsigned frames=12000,warmup=600,trials=3,maxWorkers=24;
     std::string video="all";
     for(int i=1;i<argc;++i){
         std::string a=argv[i];
         if(a=="--self-test"){self=true;continue;}
         if(a=="--trace"){traceOnly=true;continue;}
+        if(a=="--hybrid-chain"){hybridChain=true;continue;}
+        if(a=="--chain-cpu"){chainCpu=true;continue;}
+        if(a=="--chain-warp"){chainWarp=true;continue;}
         if(a=="--help"){
             std::cout<<"Usage: pugn_frame_bench --rom PATH [--state RAW_STATE] [--frames 120..60000] [--max-workers 1..32] [--trials 1..5] [--video all|full|skip|headless] [--trace]\n";
             return 0;
@@ -1023,7 +1201,9 @@ int main(int argc,char** argv) try{
     if(!handoffInput.empty()){
         require(!handoffResult.empty()&&path.empty()&&statePath.empty()&&replayOutput.empty()&&!traceOnly,"invalid handoff arguments");
         mLogger logger{};logger.log=quiet;mLogSetDefaultLogger(&logger);
-        int result=verify_handoff(handoffInput,handoffResult,self);mLogSetDefaultLogger(nullptr);return result;
+        int result=verify_handoff(handoffInput,handoffResult,self);
+        if(!result&&hybridChain)result=verify_chain(handoffInput,std::filesystem::absolute(argv[0]).parent_path()/"thumb_compute.hlsl",self,chainCpu,chainWarp);
+        mLogSetDefaultLogger(nullptr);return result;
     }
     require(self!=(!path.empty()),"specify either --rom PATH or --self-test");
     require(!self||statePath.empty(),"self test uses its own state");

@@ -1,5 +1,6 @@
 #include "thumb_cpu.hpp"
 #include "replay_packet.hpp"
+#include "hybrid_backend.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -460,7 +461,7 @@ class DirectCompute {
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader,mixedShader,clockShader,timedShader,irqShader,dmaShader,fifoShader;
 public:
-    explicit DirectCompute(const std::filesystem::path& source,bool warp,int adapterIndex) {
+    explicit DirectCompute(const std::filesystem::path& source,bool warp,int adapterIndex,bool mixedOnly=false) {
         ComPtr<IDXGIAdapter1> adapter;
         if(!warp) {
             ComPtr<IDXGIFactory1> factory;
@@ -486,6 +487,14 @@ public:
         check(D3D11CreateDevice(adapter.Get(),warp?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_UNKNOWN,
               nullptr,0,&requested,1,D3D11_SDK_VERSION,&device,&actual,&context),"Create compute device");
         ComPtr<ID3DBlob> code,errors;
+        if(mixedOnly){
+            auto hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
+                "mixed_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+            if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
+            check(hr,"Compile hybrid mixed shader");
+            check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&mixedShader),"Create hybrid mixed shader");
+            return;
+        }
         auto hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
                  "main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
         if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
@@ -751,6 +760,36 @@ static int replay_bench(const std::filesystem::path& path,const std::filesystem:
     return ok?0:2;
 }
 
+
+class NativeChainBackend final : public HybridBackend {
+#ifdef _WIN32
+    std::unique_ptr<DirectCompute> gpu;
+#endif
+public:
+    NativeChainBackend(const std::filesystem::path& shader,bool cpuOnly,bool warp,int adapter){
+        require(!(cpuOnly&&warp),"choose one chain backend");
+#ifdef _WIN32
+        if(!cpuOnly){
+            std::cout<<"Initializing mixed-mode shader for repeated hybrid execution..."<<std::endl;
+            gpu=std::make_unique<DirectCompute>(shader,warp,adapter,true);
+        }
+#else
+        (void)shader;(void)warp;(void)adapter;
+        require(cpuOnly,"hybrid GPU chain requires Windows");
+#endif
+    }
+    std::vector<ExtendedState> execute(const std::vector<ExtendedState>& in,
+        const std::vector<uint>& code,uint budget,std::vector<uint>& ram) override {
+#ifdef _WIN32
+        if(gpu)return gpu->run(in,code,budget,&ram,1,false,true,false,true,true,false,true,false,false,false,false,false,false,false,false,false,false,false,false,true);
+#endif
+        return mixed_cpu(in,code,budget,ram,true,true,true);
+    }
+};
+std::unique_ptr<HybridBackend> make_hybrid_backend(const std::filesystem::path& shader,bool cpuOnly,bool warp,int adapter){
+    return std::make_unique<NativeChainBackend>(shader,cpuOnly,warp,adapter);
+}
+#ifndef PUGN_HYBRID_LIBRARY
 int main(int argc,char** argv) try {
     size_t lanes=65536,length=512;bool cpuOnly=false,warp=false;int adapter=-1;
     std::filesystem::path replayPath,handoffOutput;
@@ -2499,3 +2538,5 @@ int main(int argc,char** argv) try {
     std::cout<<"PASS: mixed ARM/Thumb mapped RAM-code, cartridge-data and optional BIOS prototype; no GBA frames or encounters executed.\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<"FAILED: "<<e.what()<<"\n";return 1; }
+
+#endif // PUGN_HYBRID_LIBRARY

@@ -43,8 +43,19 @@ if(MGBA_SOURCE)
   add_executable(mgba_differential mgba_differential.cpp)
   target_link_libraries(mgba_differential PRIVATE mgba)
   add_test(NAME mgba_reference COMMAND mgba_differential)
+  add_library(pugn_hybrid_backend STATIC bench.cpp)
+  target_compile_definitions(pugn_hybrid_backend PRIVATE PUGN_HYBRID_LIBRARY)
+  target_link_libraries(pugn_hybrid_backend PRIVATE Threads::Threads)
+  if(WIN32)
+    target_link_libraries(pugn_hybrid_backend PRIVATE d3d11 dxgi d3dcompiler)
+  endif()
   add_executable(pugn_frame_bench frame_bench.cpp)
-  target_link_libraries(pugn_frame_bench PRIVATE mgba Threads::Threads)
+  target_link_libraries(pugn_frame_bench PRIVATE mgba Threads::Threads pugn_hybrid_backend)
+  add_custom_command(TARGET pugn_frame_bench POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${CMAKE_CURRENT_SOURCE_DIR}/thumb_compute.hlsl"
+      "${CMAKE_CURRENT_SOURCE_DIR}/thumb_kernel.inc"
+      "$<TARGET_FILE_DIR:pugn_frame_bench>")
   target_compile_definitions(pugn_frame_bench PRIVATE $<TARGET_PROPERTY:mgba,COMPILE_DEFINITIONS>)
   add_test(NAME native_frame_reference COMMAND pugn_frame_bench --self-test)
   set_tests_properties(native_frame_reference PROPERTIES TIMEOUT 90)

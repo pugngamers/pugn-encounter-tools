@@ -1,4 +1,4 @@
-name: PugN 3.0 B28 native state handoff
+name: PugN 3.0 B29 repeated hybrid chain
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -25,14 +25,14 @@ jobs:
       - name: Native fixture to WARP consecutive replay
         shell: pwsh
         run: |
-          $tmp = Join-Path $env:RUNNER_TEMP 'pugn-b28-fixture.bin'
-          $out = Join-Path $env:RUNNER_TEMP 'pugn-b28-readback.bin'
+          $tmp = Join-Path $env:RUNNER_TEMP 'pugn-b29-fixture.bin'
+          $out = Join-Path $env:RUNNER_TEMP 'pugn-b29-readback.bin'
           try {
             & build-engine3/Release/pugn_frame_bench.exe --self-test --capture-replay $tmp
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & build-engine3/Release/pugn_compute_bench.exe --warp --replay $tmp --handoff-output $out
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & build-engine3/Release/pugn_frame_bench.exe --self-test --verify-handoff $tmp --handoff-result $out
+            & build-engine3/Release/pugn_frame_bench.exe --self-test --verify-handoff $tmp --handoff-result $out --hybrid-chain --chain-warp
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally { Remove-Item -LiteralPath @($tmp,$out) -Force -ErrorAction SilentlyContinue }
       - run: python -m py_compile engine3/baseline_mgba.py
@@ -40,12 +40,12 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-engine3 | Out-Null
-          Copy-Item build-engine3/Release/pugn_compute_bench.exe,build-engine3/Release/thumb_compute.hlsl,build-engine3/Release/thumb_kernel.inc,engine3/README.md,engine3/Run-Benchmark.cmd,engine3/baseline_mgba.py,build-engine3/Release/pugn_frame_bench.exe,engine3/Run-Frame-Baseline.cmd,engine3/Run-ROM-Trace.cmd,engine3/Run-GPU-Replay.cmd,engine3/replay_packet.hpp,engine3/thumb_cpu.hpp dist-engine3
+          Copy-Item build-engine3/Release/pugn_compute_bench.exe,build-engine3/Release/thumb_compute.hlsl,build-engine3/Release/thumb_kernel.inc,engine3/README.md,engine3/Run-Benchmark.cmd,engine3/baseline_mgba.py,build-engine3/Release/pugn_frame_bench.exe,engine3/Run-Frame-Baseline.cmd,engine3/Run-ROM-Trace.cmd,engine3/Run-GPU-Replay.cmd,engine3/replay_packet.hpp,engine3/thumb_cpu.hpp,engine3/hybrid_backend.hpp dist-engine3
           Copy-Item mgba-reference/LICENSE dist-engine3/mGBA-LICENSE.txt
           Copy-Item engine3/frame_bench.cpp dist-engine3
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B28-Windows-ROM-replay
+          name: PugN-3.0-B29-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:
@@ -70,4 +70,4 @@ jobs:
           trap 'rm -f "$tmp" "$out"' EXIT
           build-engine3/pugn_frame_bench --self-test --capture-replay "$tmp"
           build-engine3/pugn_compute_bench --cpu-only --replay "$tmp" --handoff-output "$out"
-          build-engine3/pugn_frame_bench --self-test --verify-handoff "$tmp" --handoff-result "$out"
+          build-engine3/pugn_frame_bench --self-test --verify-handoff "$tmp" --handoff-result "$out" --hybrid-chain --chain-cpu
