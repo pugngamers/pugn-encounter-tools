@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <array>
+#include <set>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -460,7 +462,89 @@ class DirectCompute {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader,mixedShader,clockShader,timedShader,irqShader,dmaShader,fifoShader;
+    // B30: immutable program buffer and reusable exact-size lane batches.
+    // Each batch size has a separate cache, avoiding stale inactive lanes.
+    struct ChainBuffers {
+        ComPtr<ID3D11Buffer> input,output,ram,constants,stateRead,ramRead;
+        ComPtr<ID3D11ShaderResourceView> inputView;
+        ComPtr<ID3D11UnorderedAccessView> outputView,ramView;
+    };
+    std::array<ChainBuffers,4> chainBatches;
+    ComPtr<ID3D11Buffer> chainProgram;
+    ComPtr<ID3D11ShaderResourceView> chainCodeView;
+    uint chainCodeWords=0;
+    HybridTransferStats chainStats{};
 public:
+    HybridTransferStats chain_stats()const{return chainStats;}
+    void prepare_chain(const std::vector<uint>& program){
+        require(!chainProgram&&program.size()>8192u&&program.size()<=16785408u,"invalid immutable chain program");
+        D3D11_BUFFER_DESC d{};d.ByteWidth=(UINT)(program.size()*sizeof(uint));
+        d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;d.StructureByteStride=sizeof(uint);
+        D3D11_SUBRESOURCE_DATA initial{};initial.pSysMem=program.data();
+        check(device->CreateBuffer(&d,&initial,&chainProgram),"Create persistent chain program");
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd{};sd.Format=DXGI_FORMAT_UNKNOWN;
+        sd.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;sd.Buffer.NumElements=(UINT)program.size();
+        check(device->CreateShaderResourceView(chainProgram.Get(),&sd,&chainCodeView),"Create persistent chain code view");
+        chainCodeWords=(uint)program.size();
+        ++chainStats.codeUploads;chainStats.codeBytes=d.ByteWidth;
+    }
+    std::vector<ExtendedState> run_chain(const std::vector<ExtendedState>& in,uint budget,std::vector<uint>& ram){
+        require(chainProgram&&mixedShader&&in.size()>=1u&&in.size()<=chainBatches.size()&&budget&&budget<=256u&&
+            ram.size()==in.size()*74247u,"invalid cached chain batch");
+        const UINT stateBytes=(UINT)(in.size()*sizeof(ExtendedState)),ramBytes=(UINT)(ram.size()*sizeof(uint));
+        auto& b=chainBatches[in.size()-1u];
+        if(!b.input){
+            auto make=[&](UINT bytes,UINT stride,UINT bind,bool staging,ComPtr<ID3D11Buffer>& out){
+                D3D11_BUFFER_DESC d{};d.ByteWidth=bytes;d.Usage=staging?D3D11_USAGE_STAGING:D3D11_USAGE_DEFAULT;
+                d.BindFlags=bind;d.CPUAccessFlags=staging?D3D11_CPU_ACCESS_READ:0;
+                if(stride){d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;d.StructureByteStride=stride;}
+                check(device->CreateBuffer(&d,nullptr,&out),"Create reusable chain buffer");
+            };
+            make(stateBytes,sizeof(ExtendedState),D3D11_BIND_SHADER_RESOURCE,false,b.input);
+            make(stateBytes,sizeof(ExtendedState),D3D11_BIND_UNORDERED_ACCESS,false,b.output);
+            make(ramBytes,sizeof(uint),D3D11_BIND_UNORDERED_ACCESS,false,b.ram);
+            make(16u,0u,D3D11_BIND_CONSTANT_BUFFER,false,b.constants);
+            make(stateBytes,0u,0u,true,b.stateRead);make(ramBytes,0u,0u,true,b.ramRead);
+            D3D11_SHADER_RESOURCE_VIEW_DESC sd{};sd.Format=DXGI_FORMAT_UNKNOWN;
+            sd.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;sd.Buffer.NumElements=(UINT)in.size();
+            check(device->CreateShaderResourceView(b.input.Get(),&sd,&b.inputView),"Create reusable chain input view");
+            D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};ud.Format=DXGI_FORMAT_UNKNOWN;
+            ud.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;ud.Buffer.NumElements=(UINT)in.size();
+            check(device->CreateUnorderedAccessView(b.output.Get(),&ud,&b.outputView),"Create reusable chain output view");
+            ud.Buffer.NumElements=(UINT)ram.size();
+            check(device->CreateUnorderedAccessView(b.ram.Get(),&ud,&b.ramView),"Create reusable chain RAM view");
+            ++chainStats.bufferSets;
+        }
+        // Refresh ALL active state/RAM words, including stopped/faulted lanes
+        // and timing fields. No reliance on previous contents or lane ordering.
+        uint params[4]={(uint)in.size(),chainCodeWords,budget,14u};
+        context->UpdateSubresource(b.input.Get(),0,nullptr,in.data(),0,0);
+        context->UpdateSubresource(b.ram.Get(),0,nullptr,ram.data(),0,0);
+        context->UpdateSubresource(b.constants.Get(),0,nullptr,params,0,0);
+        ID3D11ShaderResourceView* views[]={nullptr,chainCodeView.Get(),b.inputView.Get()};
+        ID3D11UnorderedAccessView* outputs[]={nullptr,b.ramView.Get(),b.outputView.Get()};
+        ID3D11Buffer* cb[]={b.constants.Get()};
+        context->CSSetShader(mixedShader.Get(),nullptr,0);
+        context->CSSetConstantBuffers(0,1,cb);
+        context->CSSetShaderResources(0,3,views);context->CSSetUnorderedAccessViews(0,3,outputs,nullptr);
+        context->Dispatch(((UINT)in.size()+127u)/128u,1,1);
+        ID3D11ShaderResourceView* emptyViews[3]={};ID3D11UnorderedAccessView* emptyOut[3]={};
+        ID3D11Buffer* emptyCB[]={nullptr};
+        context->CSSetShaderResources(0,3,emptyViews);context->CSSetUnorderedAccessViews(0,3,emptyOut,nullptr);
+        context->CSSetConstantBuffers(0,1,emptyCB);context->CSSetShader(nullptr,nullptr,0);
+        // Queue both readbacks before waiting at Map.
+        context->CopyResource(b.stateRead.Get(),b.output.Get());context->CopyResource(b.ramRead.Get(),b.ram.Get());
+        std::vector<ExtendedState> result(in.size());D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(context->Map(b.stateRead.Get(),0,D3D11_MAP_READ,0,&mapped),"Cached chain state readback");
+        std::memcpy(result.data(),mapped.pData,stateBytes);context->Unmap(b.stateRead.Get(),0);
+        check(context->Map(b.ramRead.Get(),0,D3D11_MAP_READ,0,&mapped),"Cached chain RAM readback");
+        std::memcpy(ram.data(),mapped.pData,ramBytes);context->Unmap(b.ramRead.Get(),0);
+        check(device->GetDeviceRemovedReason(),"Cached chain device removed");
+        ++chainStats.dispatches;chainStats.uploadBytes+=uint64_t(stateBytes)+ramBytes+sizeof(params);
+        chainStats.readbackBytes+=uint64_t(stateBytes)+ramBytes;
+        return result;
+    }
     explicit DirectCompute(const std::filesystem::path& source,bool warp,int adapterIndex,bool mixedOnly=false) {
         ComPtr<IDXGIAdapter1> adapter;
         if(!warp) {
@@ -762,8 +846,13 @@ static int replay_bench(const std::filesystem::path& path,const std::filesystem:
 
 
 class NativeChainBackend final : public HybridBackend {
+    const std::vector<uint>* prepared=nullptr;
+    size_t preparedSize=0;
+    uint64_t parityChecks=0;
 #ifdef _WIN32
     std::unique_ptr<DirectCompute> gpu;
+    bool parity=false;
+    std::set<std::pair<size_t,uint>> checkedShapes;
 #endif
 public:
     NativeChainBackend(const std::filesystem::path& shader,bool cpuOnly,bool warp,int adapter){
@@ -771,17 +860,45 @@ public:
 #ifdef _WIN32
         if(!cpuOnly){
             std::cout<<"Initializing mixed-mode shader for repeated hybrid execution..."<<std::endl;
-            gpu=std::make_unique<DirectCompute>(shader,warp,adapter,true);
+            gpu=std::make_unique<DirectCompute>(shader,warp,adapter,true);parity=warp;
         }
 #else
         (void)shader;(void)warp;(void)adapter;
         require(cpuOnly,"hybrid GPU chain requires Windows");
 #endif
     }
+    void prepare(const std::vector<uint>& code) override {
+        require(!prepared,"chain program already prepared");
+        // Caller owns a const, immutable program for the backend lifetime.
+        prepared=&code;preparedSize=code.size();
+#ifdef _WIN32
+        if(gpu)gpu->prepare_chain(code);
+#endif
+    }
+    HybridTransferStats stats()const override {
+        HybridTransferStats s{};
+#ifdef _WIN32
+        if(gpu)s=gpu->chain_stats();
+#endif
+        s.parityChecks=parityChecks;return s;
+    }
     std::vector<ExtendedState> execute(const std::vector<ExtendedState>& in,
         const std::vector<uint>& code,uint budget,std::vector<uint>& ram) override {
+        require(prepared==&code&&preparedSize==code.size(),"chain program identity changed");
 #ifdef _WIN32
-        if(gpu)return gpu->run(in,code,budget,&ram,1,false,true,false,true,true,false,true,false,false,false,false,false,false,false,false,false,false,false,false,true);
+        if(gpu){
+            // WARP-only parity with uncached B29 path, including rejected
+            // slices. First AND second use of every shape to exercise reuse.
+            bool verify=parity&&(checkedShapes.insert({in.size(),budget}).second||parityChecks<2u);
+            std::vector<uint> oldRam;if(verify)oldRam=ram;
+            auto result=gpu->run_chain(in,budget,ram);
+            if(verify){
+                auto old=gpu->run(in,code,budget,&oldRam,1,false,true,false,true,true,false,true,false,false,false,false,false,false,false,false,false,false,false,false,true);
+                compare(old,result);require(oldRam==ram,"B30 cached/uncached batch parity");
+                ++parityChecks;
+            }
+            return result;
+        }
 #endif
         return mixed_cpu(in,code,budget,ram,true,true,true);
     }

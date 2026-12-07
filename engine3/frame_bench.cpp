@@ -998,6 +998,9 @@ static int verify_chain(const std::filesystem::path& input,const std::filesystem
         return self?2:0;
     }
     auto backend=make_hybrid_backend(shader,cpuOnly,warp,-1);
+    auto prepareStart=Clock::now();
+    backend->prepare(code);
+    double prepareSeconds=std::chrono::duration<double>(Clock::now()-prepareStart).count();
     std::map<std::string,uint64_t> rejected;
     uint64_t attempts=0,accepted=0,dispatches=0;
     double dispatchSeconds=0;
@@ -1113,6 +1116,18 @@ static int verify_chain(const std::filesystem::path& input,const std::filesystem
         <<" offloaded_steps="<<gpuSteps<<" native_steps="<<nativeSteps<<" native_event_steps="<<events<<" dispatches="<<dispatches
         <<" dispatch_seconds="<<dispatchSeconds<<" verification_wall_seconds="<<wall<<" offload_pct="<<100.0*gpuSteps/std::max<uint64_t>(1u,gpuSteps+nativeSteps)
         <<" (validation overhead included; not frame or hunt throughput)\n";
+    auto stats=backend->stats();
+    if(!cpuOnly){
+        require(stats.codeUploads==1u&&stats.dispatches==dispatches&&stats.bufferSets<=4u&&
+            stats.bufferSets<=dispatches,"B30 persistent transfer accounting");
+        if(warp&&dispatches>=2u)require(stats.parityChecks>=2u,"B30 cached path reuse parity missing");
+        std::cout<<"TRANSFER_SUMMARY code_uploads="<<stats.codeUploads<<" code_bytes="<<stats.codeBytes
+            <<" buffer_sets="<<stats.bufferSets<<" dispatches="<<stats.dispatches
+            <<" state_ram_upload_bytes="<<stats.uploadBytes<<" state_ram_readback_bytes="<<stats.readbackBytes
+            <<" avoided_code_upload_bytes="<<stats.codeBytes*(dispatches?dispatches-1u:0u)
+            <<" prepare_seconds="<<prepareSeconds<<" parity_checks="<<stats.parityChecks
+            <<" (byte counts for cached backend, not measured PCIe traffic)\n";
+    }
     if(!repeated){std::cout<<"INCONCLUSIVE: no lane completed repeated backend handoffs.\n";return self?2:0;}
     std::cout<<"PASS: repeated hybrid state handoffs with continuous native continuation matched; no checkpoint reloads between rounds.\n";
     return 0;
