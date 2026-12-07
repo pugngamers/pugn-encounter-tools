@@ -3,9 +3,16 @@
 #include <filesystem>
 #include <memory>
 #include <vector>
+#include <array>
+struct ChainUploadTrial {
+    uint64_t dispatches=0,warmDispatches=0,ramBytes=0,fullUploads=0,partialUploads=0,ranges=0;
+    double seconds=0,warmSeconds=0;
+};
 struct HybridTransferStats {
     uint64_t codeUploads=0,codeBytes=0,bufferSets=0,dispatches=0,uploadBytes=0,readbackBytes=0,parityChecks=0;
     uint64_t ramBaselineBytes=0,ramUploadBytes=0,fullRamUploads=0,partialRamUploads=0,emptyRamUploads=0,ramUpdateRanges=0;
+    std::array<ChainUploadTrial,3> uploadTrials{};
+    uint64_t uploadTrialParity=0;
 };
 class HybridBackend {
 public:

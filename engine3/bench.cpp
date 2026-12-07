@@ -471,13 +471,13 @@ class DirectCompute {
         // Last confirmed complete readback for this exact buffer set.
         std::vector<uint> ramShadow;
     };
-    std::array<ChainBuffers,4> chainBatches;
+    std::array<std::array<ChainBuffers,4>,3> chainBatches;
     ComPtr<ID3D11Buffer> chainProgram;
     ComPtr<ID3D11ShaderResourceView> chainCodeView;
     uint chainCodeWords=0;
-    HybridTransferStats chainStats{};
+    std::array<HybridTransferStats,3> chainStatsByMode{};
 public:
-    HybridTransferStats chain_stats()const{return chainStats;}
+    HybridTransferStats chain_stats(size_t mode=0)const{return chainStatsByMode.at(mode);}
     void prepare_chain(const std::vector<uint>& program){
         require(!chainProgram&&program.size()>8192u&&program.size()<=16785408u,"invalid immutable chain program");
         D3D11_BUFFER_DESC d{};d.ByteWidth=(UINT)(program.size()*sizeof(uint));
@@ -489,13 +489,15 @@ public:
         sd.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;sd.Buffer.NumElements=(UINT)program.size();
         check(device->CreateShaderResourceView(chainProgram.Get(),&sd,&chainCodeView),"Create persistent chain code view");
         chainCodeWords=(uint)program.size();
-        ++chainStats.codeUploads;chainStats.codeBytes=d.ByteWidth;
+        ++chainStatsByMode[0].codeUploads;chainStatsByMode[0].codeBytes=d.ByteWidth;
     }
-    std::vector<ExtendedState> run_chain(const std::vector<ExtendedState>& in,uint budget,std::vector<uint>& ram){
-        require(chainProgram&&mixedShader&&in.size()>=1u&&in.size()<=chainBatches.size()&&budget&&budget<=256u&&
+    std::vector<ExtendedState> run_chain(const std::vector<ExtendedState>& in,uint budget,std::vector<uint>& ram,size_t mode){
+        require(mode<chainBatches.size(),"invalid chain upload mode");
+        auto& chainStats=chainStatsByMode[mode];
+        require(chainProgram&&mixedShader&&in.size()>=1u&&in.size()<=chainBatches[mode].size()&&budget&&budget<=256u&&
             ram.size()==in.size()*74247u,"invalid cached chain batch");
         const UINT stateBytes=(UINT)(in.size()*sizeof(ExtendedState)),ramBytes=(UINT)(ram.size()*sizeof(uint));
-        auto& b=chainBatches[in.size()-1u];
+        auto& b=chainBatches[mode][in.size()-1u];
         if(!b.input){
             auto make=[&](UINT bytes,UINT stride,UINT bind,bool staging,ComPtr<ID3D11Buffer>& out){
                 D3D11_BUFFER_DESC d{};d.ByteWidth=bytes;d.Usage=staging?D3D11_USAGE_STAGING:D3D11_USAGE_DEFAULT;
@@ -527,7 +529,7 @@ public:
         constexpr size_t pageWords=1024u;
         std::vector<std::pair<size_t,size_t>> dirty;
         size_t dirtyWords=0;
-        if(b.ramShadow.size()==ram.size()){
+        if(mode!=0u&&b.ramShadow.size()==ram.size()){
             for(size_t first=0;first<ram.size();first+=pageWords){
                 size_t end=std::min(first+pageWords,ram.size());
                 if(std::memcmp(ram.data()+first,b.ramShadow.data()+first,(end-first)*sizeof(uint))==0)continue;
@@ -536,9 +538,21 @@ public:
                 else dirty.emplace_back(first,end);
             }
         }
+        // Mode 2 trades a little redundant data for fewer D3D11 calls.
+        // Merge gaps of <=64 KiB; if >4 ranges or >50% of RAM remain, use full upload.
+        if(mode==2u&&!dirty.empty()){
+            std::vector<std::pair<size_t,size_t>> merged;
+            for(const auto& range:dirty){
+                if(!merged.empty()&&range.first-merged.back().second<=16u*pageWords)
+                    merged.back().second=range.second;
+                else merged.push_back(range);
+            }
+            dirty.swap(merged);dirtyWords=0;
+            for(const auto& range:dirty)dirtyWords+=range.second-range.first;
+        }
         chainStats.ramBaselineBytes+=ramBytes;
         uint64_t actualRamBytes=0;
-        if(b.ramShadow.size()!=ram.size()||dirtyWords>ram.size()/2u||dirty.size()>32u){
+        if(mode==0u||b.ramShadow.size()!=ram.size()||dirtyWords>ram.size()/2u||dirty.size()>(mode==2u?4u:32u)){
             context->UpdateSubresource(b.ram.Get(),0,nullptr,ram.data(),0,0);
             actualRamBytes=ramBytes;++chainStats.fullRamUploads;
         }else{
@@ -574,7 +588,7 @@ public:
         check(context->Map(b.ramRead.Get(),0,D3D11_MAP_READ,0,&mapped),"Cached chain RAM readback");
         std::memcpy(ram.data(),mapped.pData,ramBytes);context->Unmap(b.ramRead.Get(),0);
         check(device->GetDeviceRemovedReason(),"Cached chain device removed");
-        b.ramShadow=ram; // Refresh only after complete, successful readback.
+        if(mode!=0u)b.ramShadow=ram; // Refresh only after complete, successful readback.
         ++chainStats.dispatches;chainStats.uploadBytes+=uint64_t(stateBytes)+actualRamBytes+sizeof(params);
         chainStats.readbackBytes+=uint64_t(stateBytes)+ramBytes;
         return result;
@@ -882,7 +896,8 @@ static int replay_bench(const std::filesystem::path& path,const std::filesystem:
 class NativeChainBackend final : public HybridBackend {
     const std::vector<uint>* prepared=nullptr;
     size_t preparedSize=0;
-    uint64_t parityChecks=0;
+    uint64_t parityChecks=0,uploadTrialParity=0,trialRound=0;
+    std::array<ChainUploadTrial,3> trials{};
 #ifdef _WIN32
     std::unique_ptr<DirectCompute> gpu;
     bool parity=false;
@@ -911,7 +926,15 @@ public:
     HybridTransferStats stats()const override {
         HybridTransferStats s{};
 #ifdef _WIN32
-        if(gpu)s=gpu->chain_stats();
+        if(gpu){
+            s=gpu->chain_stats();
+            s.uploadTrials=trials;s.uploadTrialParity=uploadTrialParity;
+            for(size_t mode=0;mode<3u;++mode){
+                auto m=gpu->chain_stats(mode);auto& t=s.uploadTrials[mode];
+                t.ramBytes=m.ramUploadBytes;t.fullUploads=m.fullRamUploads;
+                t.partialUploads=m.partialRamUploads;t.ranges=m.ramUpdateRanges;
+            }
+        }
 #endif
         s.parityChecks=parityChecks;return s;
     }
@@ -920,11 +943,27 @@ public:
         require(prepared==&code&&preparedSize==code.size(),"chain program identity changed");
 #ifdef _WIN32
         if(gpu){
-            // WARP-only parity with uncached B29 path, including rejected
-            // slices. First AND second use of every shape to exercise reuse.
-            bool verify=parity; // Compare every cached dispatch, including sparse uploads, to full upload.
-            std::vector<uint> oldRam;if(verify)oldRam=ram;
-            auto result=gpu->run_chain(in,budget,ram);
+            // B32: identical incoming states, independent caches, rotating execution order.
+            // Timed per path; host comparison/copy overhead excluded, full GPU readback included.
+            std::array<std::vector<uint>,3> memory{ram,ram,ram};
+            std::array<std::vector<ExtendedState>,3> output;
+            for(size_t i=0;i<3u;++i){
+                size_t mode=(i+trialRound)%3u;
+                auto before=gpu->chain_stats(mode);auto start=Clock::now();
+                output[mode]=gpu->run_chain(in,budget,memory[mode],mode);
+                double elapsed=seconds(start);auto after=gpu->chain_stats(mode);
+                auto& t=trials[mode];++t.dispatches;t.seconds+=elapsed;
+                if(after.bufferSets==before.bufferSets){++t.warmDispatches;t.warmSeconds+=elapsed;}
+            }
+            ++trialRound;
+            for(size_t mode=1;mode<3u;++mode){
+                compare(output[0],output[mode]);
+                require(memory[0]==memory[mode],"B32 upload strategy RAM parity");
+                ++uploadTrialParity;
+            }
+            // B30 full upload is authoritative; keep original B29 WARP check.
+            bool verify=parity;std::vector<uint> oldRam;if(verify)oldRam=ram;
+            auto result=std::move(output[0]);ram=std::move(memory[0]);
             if(verify){
                 auto old=gpu->run(in,code,budget,&oldRam,1,false,true,false,true,true,false,true,false,false,false,false,false,false,false,false,false,false,false,false,true);
                 compare(old,result);require(oldRam==ram,"B30 cached/uncached batch parity");

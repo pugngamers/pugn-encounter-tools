@@ -1115,7 +1115,7 @@ static int verify_chain(const std::filesystem::path& input,const std::filesystem
         <<" lanes="<<lanes.size()<<" rounds="<<rounds<<" attempted="<<attempts<<" accepted="<<accepted<<" repeated_lanes="<<repeated
         <<" offloaded_steps="<<gpuSteps<<" native_steps="<<nativeSteps<<" native_event_steps="<<events<<" dispatches="<<dispatches
         <<" dispatch_seconds="<<dispatchSeconds<<" verification_wall_seconds="<<wall<<" offload_pct="<<100.0*gpuSteps/std::max<uint64_t>(1u,gpuSteps+nativeSteps)
-        <<" (validation overhead included; not frame or hunt throughput)\n";
+        <<" (all three GPU upload trials and validation overhead included; not frame or hunt throughput)\n";
     auto stats=backend->stats();
     if(!cpuOnly){
         require(stats.codeUploads==1u&&stats.dispatches==dispatches&&stats.bufferSets<=4u&&
@@ -1128,6 +1128,19 @@ static int verify_chain(const std::filesystem::path& input,const std::filesystem
             <<" avoided_code_upload_bytes="<<stats.codeBytes*(dispatches?dispatches-1u:0u)
             <<" prepare_seconds="<<prepareSeconds<<" parity_checks="<<stats.parityChecks
             <<" (byte counts for cached backend, not measured PCIe traffic)\n";
+        require(stats.uploadTrialParity==2u*dispatches,"B32 upload strategy parity count");
+        constexpr const char* modeNames[]={"full","sparse","coalesced"};
+        for(size_t i=0;i<3u;++i){
+            const auto& t=stats.uploadTrials[i];
+            require(t.dispatches==dispatches&&t.fullUploads+t.partialUploads==dispatches&&
+                t.ramBytes<=stats.ramBaselineBytes&&t.warmDispatches<=t.dispatches,"B32 trial accounting");
+            std::cout<<"UPLOAD_TRIAL mode="<<modeNames[i]<<" dispatches="<<t.dispatches
+                <<" seconds="<<t.seconds<<" warm_dispatches="<<t.warmDispatches<<" warm_seconds="<<t.warmSeconds
+                <<" ram_bytes="<<t.ramBytes<<" full_uploads="<<t.fullUploads<<" partial_uploads="<<t.partialUploads
+                <<" partial_ranges="<<t.ranges<<" (per-path wall time; full readback)\n";
+        }
+        std::cout<<"UPLOAD_TRIAL_SUMMARY parity_checks="<<stats.uploadTrialParity
+            <<" authoritative=full (CHAIN dispatch time includes all three trials and parity)\n";
         std::cout<<"RAM_DELTA_SUMMARY baseline_bytes="<<stats.ramBaselineBytes<<" uploaded_bytes="<<stats.ramUploadBytes
             <<" avoided_bytes="<<(stats.ramBaselineBytes-stats.ramUploadBytes)<<" full_uploads="<<stats.fullRamUploads
             <<" partial_uploads="<<stats.partialRamUploads<<" empty_uploads="<<stats.emptyRamUploads
