@@ -478,6 +478,13 @@ class DirectCompute {
     std::array<HybridTransferStats,3> chainStatsByMode{};
 public:
     HybridTransferStats chain_stats(size_t mode=0)const{return chainStatsByMode.at(mode);}
+    void reset_chain_schedule(){
+        require(bool(chainProgram),"chain program not prepared");
+        // Reuse device/shader/immutable program, but start each trial with cold RAM caches.
+        for(auto& batch:chainBatches)for(auto& b:batch)b=ChainBuffers{};
+        const auto uploads=chainStatsByMode[0].codeUploads,bytes=chainStatsByMode[0].codeBytes;
+        chainStatsByMode={};chainStatsByMode[0].codeUploads=uploads;chainStatsByMode[0].codeBytes=bytes;
+    }
     void prepare_chain(const std::vector<uint>& program){
         require(!chainProgram&&program.size()>8192u&&program.size()<=16785408u,"invalid immutable chain program");
         D3D11_BUFFER_DESC d{};d.ByteWidth=(UINT)(program.size()*sizeof(uint));
@@ -616,15 +623,19 @@ public:
             std::wcout<<L"Selected hardware adapter: "<<d.Description<<L"\n";
         } else std::cout<<"WARP software validation only (NOT GPU performance)\n";
         D3D_FEATURE_LEVEL requested=D3D_FEATURE_LEVEL_11_0,actual{};
+        if(mixedOnly)std::cout<<"CHAIN_INIT stage=device_begin"<<std::endl;
         check(D3D11CreateDevice(adapter.Get(),warp?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_UNKNOWN,
               nullptr,0,&requested,1,D3D11_SDK_VERSION,&device,&actual,&context),"Create compute device");
         ComPtr<ID3DBlob> code,errors;
         if(mixedOnly){
+            std::cout<<"CHAIN_INIT stage=compile_begin"<<std::endl;
             auto hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
                 "mixed_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
             if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
             check(hr,"Compile hybrid mixed shader");
+            std::cout<<"CHAIN_INIT stage=compile_done"<<std::endl;
             check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&mixedShader),"Create hybrid mixed shader");
+            std::cout<<"CHAIN_INIT stage=shader_ready"<<std::endl;
             return;
         }
         auto hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
@@ -920,6 +931,13 @@ public:
         prepared=&code;preparedSize=code.size();
 #ifdef _WIN32
         if(gpu)gpu->prepare_chain(code);
+#endif
+    }
+    void reset_schedule() override {
+        require(prepared!=nullptr,"reset before prepare");
+        parityChecks=0;
+#ifdef _WIN32
+        if(gpu)gpu->reset_chain_schedule();
 #endif
     }
     HybridTransferStats stats()const override {

@@ -19,6 +19,7 @@ public:
     virtual ~HybridBackend()=default;
     virtual void prepare(const std::vector<uint>& code)=0;
     virtual HybridTransferStats stats() const=0;
+    virtual void reset_schedule()=0;
     virtual std::vector<ExtendedState> execute(const std::vector<ExtendedState>& in,
         const std::vector<uint>& code,uint budget,std::vector<uint>& ram)=0;
 };
