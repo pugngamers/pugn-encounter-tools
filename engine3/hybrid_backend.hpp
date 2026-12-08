@@ -22,6 +22,9 @@ public:
     virtual void prepare(const std::vector<uint>& code)=0;
     virtual HybridTransferStats stats() const=0;
     virtual void reset_schedule(bool selectiveReadback=false)=0;
+    // B38 diagnostic: consecutive bounded chunks with no intermediate host readback.
+    virtual std::vector<ExtendedState> execute_resident(const std::vector<ExtendedState>& in,
+        const std::vector<uint>& code,uint chunkBudget,uint chunks,std::vector<uint>& ram)=0;
     virtual std::vector<ExtendedState> execute(const std::vector<ExtendedState>& in,
         const std::vector<uint>& code,uint budget,std::vector<uint>& ram)=0;
 };

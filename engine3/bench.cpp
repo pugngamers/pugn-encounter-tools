@@ -529,7 +529,8 @@ void main(uint3 id : SV_DispatchThreadID){
         chainCodeWords=(uint)program.size();
         ++chainStatsByMode[0].codeUploads;chainStatsByMode[0].codeBytes=d.ByteWidth;
     }
-    std::vector<ExtendedState> run_chain(const std::vector<ExtendedState>& in,uint budget,std::vector<uint>& ram,size_t mode,bool selective=false){
+    std::vector<ExtendedState> run_chain(const std::vector<ExtendedState>& in,uint budget,std::vector<uint>& ram,size_t mode,bool selective=false,uint chunks=1u){
+        require(chunks>=1u&&chunks<=32u&&budget<=256u/chunks,"B38 invalid resident chunk workload");
         auto pathStart=Clock::now();
         require(mode<chainBatches.size(),"invalid chain upload mode");
         auto& chainStats=chainStatsByMode[mode];
@@ -623,14 +624,19 @@ void main(uint3 id : SV_DispatchThreadID){
         ID3D11ShaderResourceView* views[]={nullptr,chainCodeView.Get(),b.inputView.Get()};
         ID3D11UnorderedAccessView* outputs[]={nullptr,b.ramView.Get(),b.outputView.Get()};
         ID3D11Buffer* cb[]={b.constants.Get()};
-        context->CSSetShader(mixedShader.Get(),nullptr,0);
-        context->CSSetConstantBuffers(0,1,cb);
-        context->CSSetShaderResources(0,3,views);context->CSSetUnorderedAccessViews(0,3,outputs,nullptr);
-        context->Dispatch(((UINT)in.size()+127u)/128u,1,1);
         ID3D11ShaderResourceView* emptyViews[3]={};ID3D11UnorderedAccessView* emptyOut[3]={};
         ID3D11Buffer* emptyCB[]={nullptr};
-        context->CSSetShaderResources(0,3,emptyViews);context->CSSetUnorderedAccessViews(0,3,emptyOut,nullptr);
-        context->CSSetConstantBuffers(0,1,emptyCB);context->CSSetShader(nullptr,nullptr,0);
+        // Each chunk starts with the prior GPU output. All RAM, timing and
+        // sticky stop/fault fields remain resident. No host Map or upload here.
+        for(uint chunk=0;chunk<chunks;++chunk){
+            if(chunk)context->CopyResource(b.input.Get(),b.output.Get());
+            context->CSSetShader(mixedShader.Get(),nullptr,0);
+            context->CSSetConstantBuffers(0,1,cb);
+            context->CSSetShaderResources(0,3,views);context->CSSetUnorderedAccessViews(0,3,outputs,nullptr);
+            context->Dispatch(((UINT)in.size()+127u)/128u,1,1);
+            context->CSSetShaderResources(0,3,emptyViews);context->CSSetUnorderedAccessViews(0,3,emptyOut,nullptr);
+            context->CSSetConstantBuffers(0,1,emptyCB);context->CSSetShader(nullptr,nullptr,0);
+        }
         // B37: scan every word against its exact pre-dispatch GPU copy.
         // No heuristics, opcode-derived dirty marks, or hash collisions.
         context->CopyResource(b.stateRead.Get(),b.output.Get());
@@ -1060,6 +1066,17 @@ public:
         }
 #endif
         s.parityChecks=parityChecks;return s;
+    }
+    std::vector<ExtendedState> execute_resident(const std::vector<ExtendedState>& in,
+        const std::vector<uint>& code,uint chunkBudget,uint chunks,std::vector<uint>& ram) override {
+        require(prepared==&code&&preparedSize==code.size()&&!selectiveReadback,"B38 resident probe requires prepared full-readback mode");
+        require(chunks>=1u&&chunks<=32u&&chunkBudget>=1u&&chunkBudget<=256u/chunks,"B38 invalid probe workload");
+#ifdef _WIN32
+        if(gpu)return gpu->run_chain(in,chunkBudget,ram,1u,false,chunks);
+#endif
+        auto out=in;
+        for(uint i=0;i<chunks;++i)out=mixed_cpu(out,code,chunkBudget,ram,true,true,true);
+        return out;
     }
     std::vector<ExtendedState> execute(const std::vector<ExtendedState>& in,
         const std::vector<uint>& code,uint budget,std::vector<uint>& ram) override {

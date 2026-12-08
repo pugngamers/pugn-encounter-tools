@@ -1260,6 +1260,75 @@ static int verify_chain_schedule(const replay22::Packet& packet,const std::vecto
     else std::cout<<"PASS: repeated hybrid state handoffs with continuous native continuation matched; no checkpoint reloads between rounds.\n";
     return 0;
 }
+// B38: compare equal bounded ROM work with independent native-captured
+// endpoints. All three paths retain the same event fences; no live writes.
+static void resident_probe(const replay22::Packet& packet,const std::vector<uint>& code,HybridBackend& backend,
+    bool cpuOnly,bool warp){
+    constexpr size_t stride=74247u;
+    uint groups=0;uint64_t checks=0;
+    for(uint budget:{128u,256u}){
+        std::vector<const replay22::Record*> roots;
+        for(const auto& r:packet.records)
+            if(r.budget==budget&&r.nativeCycles&&roots.size()<4u)roots.push_back(&r);
+        if(roots.empty())continue;
+        for(uint copies:{1u,4u}){
+            if(copies>1u&&(cpuOnly||warp))continue;
+            std::vector<ExtendedState> in,expected;
+            std::vector<uint> inputRam,expectedRam;
+            uint64_t steps=0,fenced=0;
+            for(uint copy=0;copy<copies;++copy)for(const auto* r:roots){
+                in.push_back(r->initial);expected.push_back(r->expected);
+                inputRam.insert(inputRam.end(),r->before.begin(),r->before.end());
+                expectedRam.insert(expectedRam.end(),r->after.begin(),r->after.end());
+                inputRam.insert(inputRam.end(),{0u,r->seq16,r->ns16,r->prefetch,r->initialLast,r->deadline,0u});
+                expectedRam.insert(expectedRam.end(),{r->nativeCycles,r->seq16,r->ns16,r->prefetch,r->expectedLast,r->deadline,r->deadline?1u:0u});
+                steps+=r->expected.low.steps;if(r->deadline)++fenced;
+            }
+            require(inputRam.size()==in.size()*stride&&expectedRam.size()==inputRam.size(),"B38 probe dimensions");
+            constexpr uint chunk=8u, trials=3u;
+            const uint chunks=budget/chunk;
+            struct ProbeResult { std::vector<double> times; uint64_t bytes=0,calls=0; };
+            std::array<ProbeResult,3> results;
+            // Independent cold cache on each strategy/trial. Rotate order to
+            // reduce systematic timing bias. Copy input before starting timer.
+            for(uint trial=0;trial<trials;++trial)for(uint j=0;j<3u;++j){
+                const uint mode=(j+trial)%3u;
+                backend.reset_schedule(false);
+                auto ram=inputRam;auto out=in;auto start=Clock::now();
+                if(mode==0u)out=backend.execute_resident(in,code,budget,1u,ram);
+                else if(mode==1u){
+                    for(uint i=0;i<chunks;++i)out=backend.execute_resident(out,code,chunk,1u,ram);
+                }else out=backend.execute_resident(in,code,chunk,chunks,ram);
+                double elapsed=std::chrono::duration<double>(Clock::now()-start).count();
+                require(out.size()==expected.size()&&ram==expectedRam,"B38 resident RAM/timing endpoint mismatch");
+                for(size_t i=0;i<out.size();++i)
+                    require(same_replay_state(out[i],expected[i]),"B38 resident register/fault endpoint mismatch");
+                checks+=out.size();
+                auto stats=backend.stats();
+                const uint64_t calls=mode==1u?chunks:1u;
+                const uint64_t bytes=(in.size()*sizeof(ExtendedState)+inputRam.size()*sizeof(uint))*calls;
+                if(!cpuOnly)require(stats.dispatches==calls&&stats.readbackBytes==bytes,"B38 host readback accounting");
+                auto& result=results[mode];result.times.push_back(elapsed);
+                result.bytes=cpuOnly?0u:bytes;result.calls=cpuOnly?0u:calls;
+            }
+            const char* names[]={"single","synchronized","resident"};
+            for(uint mode=0;mode<3u;++mode){
+                auto& r=results[mode];std::sort(r.times.begin(),r.times.end());
+                std::cout<<"RESIDENT_PROBE mode="<<names[mode]<<" backend="<<(cpuOnly?"CPU":warp?"WARP":"hardware-GPU")
+                    <<" lanes="<<in.size()<<" unique_roots="<<roots.size()<<" budget="<<budget
+                    <<" chunk_budget="<<(mode==0u?budget:chunk)<<" chunks="<<(mode==0u?1u:chunks)
+                    <<" completed_steps="<<steps<<" fenced_lanes="<<fenced
+                    <<" host_readback_batches="<<r.calls<<" readback_bytes="<<r.bytes
+                    <<" median_seconds="<<r.times[1]<<" min_seconds="<<r.times.front()
+                    <<" max_seconds="<<r.times.back()<<" trials="<<trials
+                    <<" endpoint_match=yes (bounded event-free ROM replay; includes cold mutable allocation)\n";
+            }
+            ++groups;
+        }
+    }
+    std::cout<<"RESIDENT_PROBE_SUMMARY groups="<<groups<<" endpoint_checks="<<checks
+        <<" status="<<(groups?"PASS":"INCONCLUSIVE")<<" (no frame or encounter acceleration claim)"<<std::endl;
+}
 static int verify_chain(const std::filesystem::path& input,const std::filesystem::path& shader,bool self,bool cpuOnly,bool warp){
     std::vector<ChainSchedule> schedules={{"baseline",8u,32u,64u,false,false,false},
         {"long_recover",32u,128u,16u,true,false,false},
@@ -1287,6 +1356,7 @@ static int verify_chain(const std::filesystem::path& input,const std::filesystem
     }
     std::cout<<"SCHEDULE_PARITY schedules="<<schedules.size()<<" matched_lanes="<<endpoints.size()
         <<" fixed_steps_per_lane=2048 (all serialized final states equal)\n";
+    resident_probe(packet,code,*backend,cpuOnly,warp);
     return 0;
 }
 
