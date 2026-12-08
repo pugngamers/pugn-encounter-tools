@@ -1,6 +1,7 @@
 """Opt-in capture of a verified wild target. No direct game memory edits."""
 from pathlib import Path
 import json
+import time
 from modules.context import context
 from modules.modes._interface import BotMode, BattleAction
 from modules.battle_state import BattleOutcome, EncounterType
@@ -11,7 +12,7 @@ from modules.memory import get_game_state, GameState
 from modules.modes.util.higher_level_actions import save_the_game
 from modules.player import player_avatar_is_standing_still
 from modules.tasks import get_global_script_context
-from turbo_common import verify_collection
+from turbo_common import verify_collection, atomic_json, collection_ids
 
 MODE="Verified intelligent capture"
 
@@ -26,7 +27,20 @@ class BallOnlyStrategy(CatchStrategy):
     def decide_turn_in_double_battle(self,battle_state,battler_index):
         return TurnAction.switch_to_manual()
 
-def stop(message):
+def record(s,phase,detail=""):
+    if s is None:return
+    s["phase"]=phase
+    message=f"INTELLIGENT_CAPTURE {phase} {detail}"
+    print(message,flush=True)
+    try:
+        folder=Path(s["folder"])
+        with (folder/"capture.log").open("a",encoding="utf-8") as f:f.write(message+"\n")
+        atomic_json(folder/"capture.json",{"status":phase,"detail":detail,"identity":s["identity"],"species":s["species"],"remaining":s.get("remaining",1)})
+    except OSError as e:print("Capture diagnostic write failed:",e,flush=True)
+
+def stop(message,phase="STOPPED"):
+    s=getattr(context,"_intelligent_capture",None)
+    record(s,phase,message)
     context._intelligent_capture=None
     context.set_manual_mode()
     context.message=message
@@ -35,9 +49,90 @@ def tick():
     s=getattr(context,"_intelligent_capture",None)
     if s is None:return
     if context.bot_mode!=MODE:
+        record(s,"INTERRUPTED",context.message)
         context._intelligent_capture=None
-    elif context.frame>s["deadline"]:
+    elif time.monotonic()>s["deadline_wall"]:
         stop("Capture time limit reached. Verified encounter backup preserved.")
+
+def live_count(identity):
+    from modules.pokemon_party import get_party
+    from modules.pokemon_storage import get_pokemon_storage
+    party=list(get_party())
+    boxed=[slot.pokemon for box in get_pokemon_storage().boxes for slot in box.slots]
+    return sum(p.is_valid and p.data[:8].hex()==identity for p in party+boxed)
+
+def finish_capture(outcome):
+    """Run directly in the listener's catch controller, after the field is restored."""
+    s=getattr(context,"_intelligent_capture",None)
+    if s is None:return
+    try:
+        record(s,"BATTLE_FINISHED",outcome.name)
+        if outcome is not BattleOutcome.Caught:
+            stop("Capture failed; verified encounter backup retained.")
+            return
+        record(s,"WAITING_FOR_FIELD")
+        for _ in range(1800):
+            script=get_global_script_context()
+            if get_game_state()==GameState.OVERWORLD and player_avatar_is_standing_still() and not (script is not None and script.is_active):break
+            yield
+        else:raise ValueError("Overworld did not become safe for saving.")
+        _,old=collection_ids(s["before"])
+        count=live_count(s["identity"])
+        if count<=old[s["identity"]]:raise ValueError(f"Caught identity absent from live collection: live={count}, baseline={old[s['identity']]}")
+        record(s,"LIVE_COLLECTION_VERIFIED",f"count={count}")
+        context.message="Caught target; saving normally in-game."
+        record(s,"SAVING")
+        context.emulator.clear_autosave_inputs()
+        steps=save_the_game()
+        try:
+            for _ in range(3600):
+                try:next(steps)
+                except StopIteration:break
+                yield
+            else:raise ValueError("In-game save menu did not finish.")
+        finally:
+            steps.close()
+            context.emulator.clear_autosave_inputs()
+        record(s,"VERIFYING_FLASH")
+        reason="Flash not committed yet"
+        for _ in range(900):
+            yield
+            try:
+                after=context.emulator.read_save_data()
+                disk=(context.profile.path/"current_save.sav").read_bytes()
+                if after!=disk:
+                    reason="Native flash and on-disk battery bytes differ"
+                    continue
+                verify_collection(s["before"],disk,s["identity"])
+                break
+            except (OSError,ValueError) as e:reason=str(e)
+        else:raise ValueError("Saved collection verification failed: "+reason)
+        out=Path(s["folder"])
+        (out/"caught.sav").write_bytes(disk)
+        context.emulator.create_save_state("Intelligent_Caught")
+        record(s,"VERIFIED_CAUGHT_AND_SAVED")
+        again=s.get("again")
+        profile=context.profile;emulator=context.emulator
+        context._intelligent_capture=None
+        context.set_manual_mode()
+        context.message="Verified target caught and saved. Collection integrity passed."
+        if again is not None:
+            from modules.main import work_queue
+            def resume():
+                if context.profile is profile and context.emulator is emulator and context.bot_mode=="Manual":
+                    record(s,"REPEAT_STARTING")
+                    try:again()
+                    except Exception as e:
+                        record(s,"REPEAT_FAILED",str(e))
+                        context.message="Repeat failed: "+str(e)
+                    else:
+                        # Keep the durable capture status in capture.json.
+                        record(s,"VERIFIED_CAUGHT_AND_SAVED","Repeat dialog returned.")
+                else:
+                    record(s,"VERIFIED_CAUGHT_AND_SAVED","Repeat cancelled: active profile or mode changed.")
+            work_queue.put_nowait(resume)
+    except Exception as e:
+        stop("Post-capture stopped: "+str(e),"POST_CAPTURE_FAILED")
 
 class IntelligentCaptureMode(BotMode):
     @staticmethod
@@ -48,7 +143,7 @@ class IntelligentCaptureMode(BotMode):
     def __init__(self):
         super().__init__()
         self.session=getattr(context,"_intelligent_capture",None)
-        self.outcome=None
+        record(self.session,"MODE_STARTED")
 
     def on_battle_started(self,encounter):
         s=self.session
@@ -64,48 +159,15 @@ class IntelligentCaptureMode(BotMode):
             stop("Target is on catch block list. Continue manually.")
             return BattleAction.CustomAction
         handle_encounter(encounter,disable_auto_catch=True,do_not_switch_to_manual=True)
+        record(s,"IDENTITY_VERIFIED","Starting ball-only capture")
         encounter.battle_action=BattleAction.Catch
         return BattleAction.Catch
 
     def on_battle_ended(self,outcome):
-        self.outcome=outcome
+        record(self.session,"BATTLE_OUTCOME",outcome.name)
 
     def run(self):
-        s=self.session
-        if s is None:
-            stop("No verified capture session.")
-            return
-        while self.outcome is None:yield
-        if self.outcome is not BattleOutcome.Caught:
-            stop("Capture failed; verified encounter backup retained.")
-            return
-        while True:
-            script=get_global_script_context()
-            if get_game_state()==GameState.OVERWORLD and player_avatar_is_standing_still() and not (script is not None and script.is_active):break
+        # The battle listener owns the complete catch -> save sequence.
+        # Keep the base mode alive without depending on an outcome callback.
+        while context.bot_mode==MODE:
             yield
-        context.message="Caught target; saving normally in-game and verifying collection."
-        yield from save_the_game()
-        try:
-            for _ in range(180):
-                yield
-                after=context.emulator.read_save_data()
-                disk=(context.profile.path/"current_save.sav").read_bytes()
-                if after!=disk:continue
-                try:verify_collection(s["before"],after,s["identity"])
-                except ValueError:continue
-                break
-            else:raise ValueError("Saved collection verification failed.")
-            out=Path(s["folder"])
-            (out/"caught.sav").write_bytes(after)
-            context.emulator.create_save_state("Intelligent_Caught")
-            (out/"capture.json").write_text(json.dumps({"status":"VERIFIED_CAUGHT_AND_SAVED","identity":s["identity"],"species":s["species"]}),encoding="utf-8")
-        except Exception as e:
-            stop("Caught target but save verification stopped: "+str(e))
-            return
-        again=s.get("again")
-        stop("Verified target caught and saved. Collection integrity passed.")
-        if again is not None and context.gui is not None:
-            profile=context.profile;emulator=context.emulator
-            def resume():
-                if context.profile is profile and context.emulator is emulator and context.bot_mode=='Manual':again()
-            context.gui.window.after(100,resume)

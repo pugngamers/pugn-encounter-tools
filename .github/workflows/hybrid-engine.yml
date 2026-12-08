@@ -1,4 +1,4 @@
-name: PugN 3.0 B64.1 FireRed development UI integration
+name: PugN 3.0 B64.2 FireRed development UI integration
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -80,12 +80,12 @@ jobs:
         run: |
           python -m py_compile engine3/build_preview.py engine3/preview_start.py app/cloud_save.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python engine3/build_preview.py --out dist-preview/PugN-B64.1.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
+          python engine3/build_preview.py --out dist-preview/PugN-B64.2.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B64.1-isolated-preview
-          path: dist-preview/PugN-B64.1.zip
+          name: PugN-3.0-B64.2-isolated-preview
+          path: dist-preview/PugN-B64.2.zip
           retention-days: 14
       - name: Package development UI overlay
         shell: pwsh
@@ -99,12 +99,12 @@ jobs:
           Copy-Item mgba-reference/LICENSE dist-ui/app/intelligent_engine/mGBA-LICENSE.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B64.1-development-ui-overlay
+          name: PugN-3.0-B64.2-development-ui-overlay
           path: dist-ui/*
           retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B64.1-Windows-ROM-replay
+          name: PugN-3.0-B64.2-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:

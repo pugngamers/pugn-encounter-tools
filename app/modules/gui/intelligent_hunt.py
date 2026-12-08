@@ -239,7 +239,7 @@ def open_dialog(parent, preset=None, automatic=False):
                     before=(result["out"].parent/"source.sav").read_bytes()
                     collection_ids(before)
                     if before!=emulator.read_save_data():raise ValueError("Battery save changed during search.")
-                    session={"identity":identity,"species":int(report["species"]),"before":before,"folder":result["out"].parent,"deadline":36000}
+                    session={"identity":identity,"species":int(report["species"]),"before":before,"folder":result["out"].parent,"deadline_wall":time.monotonic()+600,"remaining":result["count"]}
                     if result["count"]>1:
                         next_cfg={**cfg,"repeat":str(result["count"]-1)}
                         session["again"]=lambda:open_dialog(parent,next_cfg,automatic=True)
@@ -253,8 +253,9 @@ def open_dialog(parent, preset=None, automatic=False):
                 context.controller_stack=[]
                 context.bot_listeners=get_bot_listeners(context.rom)
                 if session is not None:
-                    from modules.modes.intelligent_capture import MODE
+                    from modules.modes.intelligent_capture import MODE, record
                     context._intelligent_capture=session
+                    record(session,'TARGET_LOADED')
                     context.bot_mode=MODE
                     context.message="Verified target loaded — automatic ball-only capture active."
                 else:context.message="Verified shiny loaded — continue manually and save normally when ready."

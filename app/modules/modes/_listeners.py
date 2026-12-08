@@ -262,12 +262,16 @@ class BattleListener(BotListener):
     @debug.track
     def catch(self):
         yield from plugin_battle_started(self._active_wild_encounter)
-        from .intelligent_capture import MODE, BallOnlyStrategy
+        from .intelligent_capture import MODE, BallOnlyStrategy, finish_capture, record
         intelligent=context.bot_mode==MODE
-        yield from handle_battle(BallOnlyStrategy() if intelligent else CatchStrategy())
+        if intelligent:record(getattr(context,'_intelligent_capture',None),'CATCH_CONTROLLER_STARTED')
+        result=yield from handle_battle(BallOnlyStrategy() if intelligent else CatchStrategy())
         if intelligent and context.bot_mode=="Manual":return
         yield from self._wait_until_battle_is_over()
-        if not intelligent and context.config.battle.save_after_catching and get_last_battle_outcome() is BattleOutcome.Caught:
+        if intelligent:
+            if context.bot_mode==MODE:yield from finish_capture(result.outcome)
+            return
+        if context.config.battle.save_after_catching and get_last_battle_outcome() is BattleOutcome.Caught:
             if is_safari_map():
                 # Saving is not possible inside the Safari Zone, so we need to leave it first.
                 yield from leave_safari_zone()

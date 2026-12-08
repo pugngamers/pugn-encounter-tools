@@ -134,6 +134,8 @@ def main_loop() -> None:
             except (StopIteration, GeneratorExit):
                 context.controller_stack.pop()
             except BotModeError as e:
+                from modules.modes.intelligent_capture import record
+                record(getattr(context,'_intelligent_capture',None),'CONTROLLER_ERROR',str(e))
                 context.emulator.reset_held_buttons()
                 context.message = str(e)
                 context.set_manual_mode()
@@ -141,6 +143,8 @@ def main_loop() -> None:
                 console.print_exception()
                 sys.exit(1)
             except Exception as e:
+                from modules.modes.intelligent_capture import record
+                record(getattr(context,'_intelligent_capture',None),'CONTROLLER_ERROR',str(e))
                 console.print_exception()
                 context.emulator.reset_held_buttons()
                 context.message = f"Internal Bot Error: {str(e)}"
