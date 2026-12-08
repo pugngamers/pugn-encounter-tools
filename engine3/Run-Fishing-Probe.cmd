@@ -1,0 +1,4 @@
+@echo off
+cd /d "%~dp0"
+powershell -NoProfile -Command "$rom = (Read-Host 'Clean FireRed English v1.1 ROM path').Trim().Trim([char]34); $state = (Read-Host 'Raw mGBA checkpoint facing fishable water, registered rod, before Select').Trim().Trim([char]34); if (-not $rom -or -not $state) { exit 1 }; $bios = (Read-Host 'Matching BIOS (Enter for built-in)').Trim().Trim([char]34); $rod = (Read-Host 'Rod 0 Old, 1 Good, 2 Super (Enter for 0)').Trim(); if (-not $rod) { $rod = '0' }; $attempts = (Read-Host 'Experimental shiny search attempts 0-2048 (Enter for observation only)').Trim(); $opts = @('--rom',$rom,'--state',$state,'--fish-probe','--fish-rod',$rod); if ($bios) { $opts += @('--bios',$bios) }; if ($attempts) { $opts += @('--fish-attempts',$attempts) }; & '.\pugn_frame_bench.exe' @opts 2>&1 | Tee-Object -FilePath 'fish-result.txt'; $rc = $LASTEXITCODE; ('FISH_EXIT code=' + $rc) | Tee-Object -FilePath 'fish-result.txt' -Append; exit $rc"
+pause

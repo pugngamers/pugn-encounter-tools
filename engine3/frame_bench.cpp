@@ -144,6 +144,7 @@ struct Instance {
 #include "starter_probe.hpp"
 #include "wild_probe.hpp"
 #include "static_probe.hpp"
+#include "fishing_probe.hpp"
 // B3: real-ROM single-step differential using the verified shared A11
 // instruction semantics. All writes are predictions only. Native mGBA alone
 // advances the real instance. No ROM bytes, registers or state are exported.
@@ -1440,7 +1441,7 @@ static unsigned number(const std::string& s,unsigned lo,unsigned hi){
     return (unsigned)n;
 }
 int main(int argc,char** argv) try{
-    bool self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false,wildProbe=false,staticProbe=false;unsigned staticSpecies=0,staticHorizon=32768,wildAxis=0;wild49::SearchOptions wildOptions;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult,biosPath;
+    bool self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false,wildProbe=false,staticProbe=false,fishProbe=false;unsigned fishRod=0,fishAttempts=0,staticSpecies=0,staticHorizon=32768,wildAxis=0;wild49::SearchOptions wildOptions;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult,biosPath;
     unsigned frames=12000,warmup=600,trials=3,maxWorkers=24;
     std::string video="all";
     starter42::HuntProfile huntProfile;bool customProfile=false;
@@ -1449,6 +1450,8 @@ int main(int argc,char** argv) try{
         if(a=="--wild-self-test")return wild49::self_test();
         if(a=="--wild-probe"){wildProbe=true;continue;}
         if(a=="--static-probe"){staticProbe=true;continue;}
+        if(a=="--fish-self-test")return fish57::self_test();
+        if(a=="--fish-probe"){fishProbe=true;continue;}
         if(a=="--starter-self-test")return starter42::self_test();
         if(a=="--starter-probe"){starterProbe=true;continue;}
         if(a=="--self-test"){self=true;continue;}
@@ -1466,6 +1469,8 @@ int main(int argc,char** argv) try{
         else if(a=="--state")statePath=std::filesystem::path(val);
         else if(a=="--bios")biosPath=std::filesystem::path(val);
         else if(a=="--wild-axis")wildAxis=number(val,0,1);
+        else if(a=="--fish-rod")fishRod=number(val,0,2);
+        else if(a=="--fish-attempts")fishAttempts=number(val,0,2048);
         else if(a=="--static-species")staticSpecies=number(val,1,411);
         else if(a=="--static-horizon")staticHorizon=number(val,257,65536);
         else if(a=="--wild-horizon")wildOptions.horizon=number(val,1024,131072);
@@ -1502,7 +1507,8 @@ int main(int argc,char** argv) try{
     for(unsigned i=0;i<6u;++i)require(huntProfile.minimum[i]<=huntProfile.maximum[i],"IV minimum exceeds maximum");
     require(!wildProbe||(!starterProbe&&!self&&!traceOnly&&replayOutput.empty()&&handoffInput.empty()),"choose standalone wild probe");
     require(!staticProbe||(!wildProbe&&!starterProbe&&!self&&!traceOnly&&replayOutput.empty()&&handoffInput.empty()),"choose standalone static probe");
-    require(biosPath.empty()||((starterProbe||wildProbe||staticProbe)&&handoffInput.empty()),"--bios is currently for standalone encounter probes only");
+    require(!fishProbe||(!staticProbe&&!wildProbe&&!starterProbe&&!self&&!traceOnly&&replayOutput.empty()&&handoffInput.empty()),"choose standalone fishing probe");
+    require(biosPath.empty()||((starterProbe||wildProbe||staticProbe||fishProbe)&&handoffInput.empty()),"--bios is currently for standalone encounter probes only");
     if(!handoffInput.empty()){
         require(!handoffResult.empty()&&path.empty()&&statePath.empty()&&replayOutput.empty()&&!traceOnly,"invalid handoff arguments");
         mLogger logger{};logger.log=quiet;mLogSetDefaultLogger(&logger);
@@ -1538,8 +1544,9 @@ int main(int argc,char** argv) try{
         state.resize((size_t)size);
         require(bool(f.read(reinterpret_cast<char*>(state.data()),state.size())),"state read failed");
         // Fail once before creating many workers.
-        Instance validated(rom,-1,state,bios,starterProbe||wildProbe||staticProbe);
+        Instance validated(rom,-1,state,bios,starterProbe||wildProbe||staticProbe||fishProbe);
     }
+    if(fishProbe){int result=fish57::probe(rom,state,bios,fishRod,fishAttempts);mLogSetDefaultLogger(nullptr);return result;}
     if(staticProbe){int result=static56::probe(rom,state,bios,staticSpecies,staticHorizon);mLogSetDefaultLogger(nullptr);return result;}
     if(wildProbe){int result=wild49::probe(rom,state,bios,wildAxis,wildOptions);mLogSetDefaultLogger(nullptr);return result;}
     if(starterProbe){
