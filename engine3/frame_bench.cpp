@@ -58,7 +58,8 @@ struct Instance {
     mCore* core=nullptr;
     bool configured=false;
     std::vector<color_t> pixels;
-    Instance(const std::vector<uint8_t>& rom,int mode,const std::vector<uint8_t>& state={}){
+    Instance(const std::vector<uint8_t>& rom,int mode,const std::vector<uint8_t>& state={},
+             const std::vector<uint8_t>& bios={},bool explicitBios=false){
         core=mCoreCreate(mPLATFORM_GBA);
         require(core!=nullptr,"mGBA core creation failed");
         if(!core->init(core)){std::free(core);core=nullptr;throw std::runtime_error("mGBA init failed");}
@@ -73,6 +74,7 @@ struct Instance {
             auto* cfg=&core->config;
             mCoreConfigSetOverrideIntValue(cfg,"frameskip",mode==7?7:0);
             mCoreConfigSetOverrideIntValue(cfg,"skipBios",1);
+            if(explicitBios)mCoreConfigSetOverrideIntValue(cfg,"useBios",0);
             mCoreConfigSetOverrideIntValue(cfg,"audioSync",0);
             mCoreConfigSetOverrideIntValue(cfg,"videoSync",0);
             mCoreConfigSetOverrideIntValue(cfg,"threadedVideo",0);
@@ -87,6 +89,12 @@ struct Instance {
                 pixels.resize(size_t(w)*h);
                 core->setVideoBuffer(core,pixels.data(),w);
             }
+            if(!bios.empty()){
+                require(explicitBios&&bios.size()==16384u,"invalid explicit GBA BIOS length");
+                VFile* bv=VFileMemChunk(bios.data(),bios.size());
+                require(bv!=nullptr,"private BIOS allocation failed");
+                if(!core->loadBIOS(core,bv,0)){bv->close(bv);throw std::runtime_error("mGBA rejected supplied BIOS");}
+            }
             core->reset(core);
             if(!state.empty()){
                 // Strict raw-state format, exact version, BIOS and cartridge CRC.
@@ -94,8 +102,23 @@ struct Instance {
                 require(state.size()==core->stateSize(core),"state is not an exact-size native mGBA raw state");
                 std::vector<uint8_t> current(core->stateSize(core));
                 require(core->saveState(core,current.data()),"reference state serialization failed");
-                require(current.size()>=12&&std::equal(current.begin(),current.begin()+12,state.begin()),
-                    "state version, BIOS or ROM CRC mismatch");
+                require(current.size()>=12,"state header too short");
+                auto word=[](const std::vector<uint8_t>& bytes,size_t off){
+                    return uint32_t(bytes[off])|(uint32_t(bytes[off+1])<<8u)|
+                        (uint32_t(bytes[off+2])<<16u)|(uint32_t(bytes[off+3])<<24u);
+                };
+                const bool version=word(state,0)==word(current,0),
+                    biosMatch=word(state,4)==word(current,4),romMatch=word(state,8)==word(current,8);
+                if(!version||!biosMatch||!romMatch){
+                    std::cout<<std::hex<<std::setfill('0')
+                        <<"STATE_HEADER version_expected="<<std::setw(8)<<word(current,0)<<" version_actual="<<std::setw(8)<<word(state,0)
+                        <<" bios_expected="<<std::setw(8)<<word(current,4)<<" bios_actual="<<std::setw(8)<<word(state,4)
+                        <<" rom_expected="<<std::setw(8)<<word(current,8)<<" rom_actual="<<std::setw(8)<<word(state,8)
+                        <<std::dec<<std::setfill(' ')<<std::endl;
+                }
+                require(version,"state version mismatch: export checkpoint with matching mGBA 0.10.x core");
+                require(romMatch,"state ROM CRC mismatch: use exactly the ROM used to create checkpoint");
+                require(biosMatch,"state BIOS checksum mismatch: supply the same local BIOS used to create checkpoint");
                 require(core->loadState(core,state.data()),"native state restore failed");
             }
             core->setKeys(core,0);
@@ -1414,7 +1437,7 @@ static unsigned number(const std::string& s,unsigned lo,unsigned hi){
     return (unsigned)n;
 }
 int main(int argc,char** argv) try{
-    bool self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult;
+    bool self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult,biosPath;
     unsigned frames=12000,warmup=600,trials=3,maxWorkers=24;
     std::string video="all";
     for(int i=1;i<argc;++i){
@@ -1434,6 +1457,7 @@ int main(int argc,char** argv) try{
         std::string val=argv[++i];
         if(a=="--rom")path=std::filesystem::path(val);
         else if(a=="--state")statePath=std::filesystem::path(val);
+        else if(a=="--bios")biosPath=std::filesystem::path(val);
         else if(a=="--capture-replay")replayOutput=std::filesystem::path(val);
         else if(a=="--verify-handoff")handoffInput=std::filesystem::path(val);
         else if(a=="--handoff-result")handoffResult=std::filesystem::path(val);
@@ -1443,6 +1467,7 @@ int main(int argc,char** argv) try{
         else if(a=="--trials")trials=number(val,1,5);
         else throw std::runtime_error("unknown argument: "+a);
     }
+    require(biosPath.empty()||(starterProbe&&handoffInput.empty()),"--bios is currently for standalone starter probe only");
     if(!handoffInput.empty()){
         require(!handoffResult.empty()&&path.empty()&&statePath.empty()&&replayOutput.empty()&&!traceOnly,"invalid handoff arguments");
         mLogger logger{};logger.log=quiet;mLogSetDefaultLogger(&logger);
@@ -1464,7 +1489,12 @@ int main(int argc,char** argv) try{
         require(bool(file.read(reinterpret_cast<char*>(rom.data()),rom.size())),"ROM read failed");
     }
     mLogger logger{};logger.log=quiet;mLogSetDefaultLogger(&logger);
-    std::vector<uint8_t> state;
+    std::vector<uint8_t> state,bios;
+    if(!biosPath.empty()){
+        require(std::filesystem::file_size(biosPath)==16384u,"GBA BIOS must be exactly 16384 bytes");
+        std::ifstream f(biosPath,std::ios::binary);require(bool(f),"cannot open BIOS read-only");
+        bios.resize(16384u);require(bool(f.read(reinterpret_cast<char*>(bios.data()),bios.size())),"BIOS read failed");
+    }
     if(!statePath.empty()){
         auto size=std::filesystem::file_size(statePath);
         require(size==0x61000u,"select an uncompressed native mGBA raw GBA state (397312 bytes), not a battery save or PNG state");
@@ -1473,11 +1503,11 @@ int main(int argc,char** argv) try{
         state.resize((size_t)size);
         require(bool(f.read(reinterpret_cast<char*>(state.data()),state.size())),"state read failed");
         // Fail once before creating many workers.
-        Instance validated(rom,-1,state);
+        Instance validated(rom,-1,state,bios,starterProbe);
     }
     if(starterProbe){
         require(!self&&!traceOnly&&replayOutput.empty(),"choose standalone starter probe");
-        int result=starter42::probe(rom,state);mLogSetDefaultLogger(nullptr);return result;
+        int result=starter42::probe(rom,state,bios);mLogSetDefaultLogger(nullptr);return result;
     }
     if(!replayOutput.empty()){
         require(!traceOnly,"choose trace or replay capture");

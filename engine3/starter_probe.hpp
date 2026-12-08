@@ -97,8 +97,8 @@ struct Trial {
     bool continuous=true,observed=false,forecastMade=false,forecastMatch=false;
     Match found{};Mon mon{};
 };
-static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,U delay,bool forecast,U actionOffset){
-    Instance inst(rom,0,state);auto* c=inst.core;
+static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,U delay,bool forecast,U actionOffset,const std::vector<uint8_t>& bios){
+    Instance inst(rom,0,state,bios,true);auto* c=inst.core;
     require(c->rawRead8(c,countAddr,0)==0u&&!party(c).valid,"starter checkpoint must have empty player party");
     Trial t;t.delay=delay;U start=c->rawRead32(c,rngAddr,0),last=start;
     auto frame=[&](U keys){
@@ -128,26 +128,26 @@ static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     }
     t.endSeed=last;return t;
 }
-static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state){
+static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::vector<uint8_t>& bios){
     self_test();
     require(rom.size()==16u*1024u*1024u,"FireRed ROM must be 16 MiB");
     const U hash=crc(rom);
     require(hash==0xdd88761cu||hash==0x84ee4776u,"Requires unmodified English FireRed v1.0 or v1.1 (CRC32 DD88761C or 84EE4776)");
     require(!state.empty(),"B42 requires raw native checkpoint at starter confirmation");
-    std::cout<<"STARTER_PROBE B43 FireRed English read-only native input experiment; no GPU or shiny guarantee\n";
+    std::cout<<"STARTER_PROBE B44 FireRed English read-only native input experiment; no GPU or shiny guarantee\n";
     std::cout<<"STARTER_ROM revision="<<(hash==0xdd88761cu?"1.0":"1.1")<<std::endl;
     U observed=0,matched=0,repeated=0,forecasts=0,forecastMatches=0,actionOffset=0;
     bool calibrated=false;std::vector<Mon> unique;
     for(U delay:{0u,1u,2u,4u,8u,16u}){
         bool heldout=calibrated;
-        auto t=run(rom,state,delay,heldout,actionOffset);
+        auto t=run(rom,state,delay,heldout,actionOffset,bios);
         if(t.forecastMade){++forecasts;if(t.forecastMatch)++forecastMatches;}
         bool uniqueMatch=t.observed&&t.continuous&&t.found.count==1u&&t.found.offset>=t.idle;
         bool replay=false;
         if(t.observed){
             ++observed;
             if(std::none_of(unique.begin(),unique.end(),[&](const Mon& m){return same(m,t.mon);}))unique.push_back(t.mon);
-            auto r=run(rom,state,delay,heldout,actionOffset);
+            auto r=run(rom,state,delay,heldout,actionOffset,bios);
             replay=r.observed&&same(t.mon,r.mon)&&t.endSeed==r.endSeed&&t.frames==r.frames&&
                 t.continuous==r.continuous&&t.draws==r.draws&&t.found.count==r.found.count&&t.found.offset==r.found.offset;
             if(replay)++repeated;
