@@ -5,6 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"app"))
@@ -22,6 +23,41 @@ class Controls(unittest.TestCase):
             self.assertEqual(gui.supported_hunt_modes("test.gba"),())
         with patch.object(gui.Path,"read_bytes",side_effect=OSError):
             self.assertEqual(gui.supported_hunt_modes("test.gba"),())
+    def test_species_suggestions_and_abilities(self):
+        names=("Any","Pikachu","Pidgey","Pidgeotto","Raichu")
+        self.assertEqual(gui.species_suggestions(names,"pi"),("Pikachu","Pidgey","Pidgeotto"))
+        self.assertEqual(gui.species_suggestions(names,"CHU"),("Pikachu","Raichu"))
+        self.assertEqual(gui.species_suggestions(names,"notreal"),())
+        pikachu=SimpleNamespace(index=25,name="Pikachu",abilities=[SimpleNamespace(name="Static")])
+        pidgey=SimpleNamespace(index=16,name="Pidgey",abilities=[SimpleNamespace(name="Keen Eye")])
+        by_name={"pikachu":pikachu,"pidgey":pidgey}
+        by_index={25:pikachu,16:pidgey}
+        self.assertIs(gui.resolve_species("pIkAcHu",by_name,by_index),pikachu)
+        self.assertIs(gui.resolve_species("25",by_name,by_index),pikachu)
+        self.assertIsNone(gui.resolve_species("Any",by_name,by_index))
+        self.assertEqual(gui.species_abilities(pikachu),("Any","Static"))
+        self.assertEqual(gui.species_abilities(pidgey),("Any","Keen Eye"))
+        self.assertEqual(gui.species_abilities(None),("Any",))
+        with self.assertRaises(ValueError):gui.resolve_species("Pik",by_name,by_index)
+    def test_species_widget(self):
+        root=tk.Tk()
+        try:
+            value=tk.StringVar(root,value="pi")
+            picker=gui.SpeciesAutocomplete(root,value,("Any","Pikachu","Pidgey","Pidgeotto"),"#eeeeee","#222222")
+            picker.pack(fill="x")
+            root.update()
+            picker.show()
+            self.assertEqual(picker.matches,("Pikachu","Pidgey","Pidgeotto"))
+            picker.down()
+            picker.accept()
+            self.assertEqual(value.get(),"Pidgey")
+            self.assertFalse(picker.visible())
+            value.set("pika")
+            picker.show()
+            picker.tab()
+            self.assertEqual(value.get(),"Pikachu")
+            self.assertFalse(picker.visible())
+        finally:root.destroy()
     def test_nature(self):
         self.assertEqual(gui.cycle_nature("Any",1),"Hardy")
         self.assertEqual(gui.cycle_nature("Any",-1),"Quirky")

@@ -296,3 +296,6 @@ B64.3 user confirmed auto-apply works. B65 replaces CSV input rows with six dual
 
 ## B66: intelligent-first routing
 Primary Play / Hunt button opens Intelligent Hunt on exact clean FireRed v1.1 (wild/starter) or v1.0 (starter only); other ROMs keep the legacy chooser. New Hunting menu always exposes Legacy hunting and tools and Manual play. No original bot modes, batch launchers, capture logic, or engine files removed. Starter remains experimental; static/fishing and other games use legacy. Existing B64.3/B65 UI-only patch checks exact source and backs up both GUI files. No automatic fallback after failed validation. Physical GUI test pending.
+
+## B67: searchable species and species-specific abilities
+Wild species uses a live case-insensitive prefix-first search with substring suggestions, mouse/keyboard selection and numeric internal-ID compatibility. Canonical Gen III species data by national dex supplies name/ability mappings. Ability choices are readonly, update for exact species, and reset incompatible selections to Any; Any species and starter mode disable ability filtering. Existing engine ability-slot validation and preset format unchanged. Guarded B66 UI-only patch; physical GUI retest pending.

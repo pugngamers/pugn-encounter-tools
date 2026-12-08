@@ -119,6 +119,110 @@ class IVRange(ttk.Frame):
         self.dragging=False
         self.redraw()
 
+def species_suggestions(names,query):
+    q=query.strip().casefold()
+    if not q:return tuple(names)
+    prefix=[name for name in names if name.casefold().startswith(q)]
+    contains=[name for name in names if q in name.casefold() and name not in prefix]
+    return tuple(prefix+contains)
+
+def resolve_species(query,by_name,by_index):
+    q=query.strip()
+    if q.casefold() in ("any","0",""):return None
+    species=by_index.get(int(q)) if q.isdecimal() else by_name.get(q.casefold())
+    if species is None:raise ValueError("Choose a valid Pokémon name from the suggestions.")
+    return species
+
+def species_abilities(species):
+    return ("Any",)+tuple(dict.fromkeys(a.name for a in species.abilities)) if species is not None else ("Any",)
+
+class SpeciesAutocomplete(ttk.Frame):
+    """Searchable entry with a bounded suggestion list and explicit selection."""
+    def __init__(self,parent,var,names,bg,fg):
+        super().__init__(parent)
+        self.var,self.names=var,tuple(names)
+        self.matches=()
+        self.columnconfigure(0,weight=1)
+        self.entry=ttk.Entry(self,textvariable=var,width=22)
+        self.entry.grid(row=0,column=0,sticky="ew")
+        self.arrow=ttk.Button(self,text="▾",width=3,command=self.toggle)
+        self.arrow.grid(row=0,column=1,sticky="ns")
+        self.list=tk.Listbox(self,height=6,bg=bg,fg=fg,selectbackground="#328be2",selectforeground="white",exportselection=False,activestyle="none",takefocus=True)
+        self.list.grid(row=1,column=0,columnspan=2,sticky="ew")
+        self.list.grid_remove()
+        self.entry.bind("<KeyRelease>",self.typed)
+        self.entry.bind("<Down>",self.down)
+        self.entry.bind("<Up>",self.up)
+        self.entry.bind("<Return>",self.accept)
+        self.entry.bind("<Tab>",self.tab)
+        self.entry.bind("<Escape>",self.hide)
+        self.entry.bind("<FocusOut>",self.defer_hide)
+        self.list.bind("<FocusOut>",self.defer_hide)
+        self.list.bind("<ButtonRelease-1>",self.clicked)
+        self.list.bind("<Return>",self.accept)
+        self.list.bind("<Escape>",self.hide)
+        self.list.bind("<Tab>",self.tab)
+    def show(self,all_names=False):
+        self.matches=tuple(self.names) if all_names else species_suggestions(self.names,self.var.get())
+        self.list.delete(0,"end")
+        for name in self.matches:self.list.insert("end",name)
+        if not self.matches:
+            self.list.grid_remove()
+            return
+        self.list.configure(height=min(6,len(self.matches)))
+        self.list.grid()
+        self.list.selection_set(0)
+        self.list.activate(0)
+        self.list.see(0)
+    def hide(self,event=None):
+        self.list.grid_remove()
+        return "break" if event is not None else None
+    def visible(self):return bool(self.list.winfo_manager())
+    def toggle(self):
+        if self.visible():self.hide()
+        else:
+            self.entry.focus_set()
+            self.show(True)
+    def typed(self,event):
+        if event.keysym not in ("Up","Down","Left","Right","Return","Tab","Escape","Shift_L","Shift_R","Control_L","Control_R","Alt_L","Alt_R","Home","End"):
+            self.show()
+    def defer_hide(self,event=None):
+        self.after_idle(self.check_focus)
+    def check_focus(self):
+        if self.focus_get() not in (self.entry,self.list,self.arrow):self.hide()
+    def move_selection(self,step):
+        if not self.visible():
+            self.show()
+            return "break"
+        if self.matches:
+            active=self.list.curselection()
+            i=max(0,min(len(self.matches)-1,(active[0] if active else 0)+step))
+            self.list.selection_clear(0,"end")
+            self.list.selection_set(i)
+            self.list.activate(i)
+            self.list.see(i)
+        return "break"
+    def down(self,event=None):return self.move_selection(1)
+    def up(self,event=None):return self.move_selection(-1)
+    def choose(self,name):
+        self.var.set(name)
+        self.hide()
+        self.entry.focus_set()
+        self.entry.icursor("end")
+    def accept(self,event=None):
+        if self.visible() and self.matches:
+            active=self.list.curselection()
+            self.choose(self.matches[active[0] if active else 0])
+            return "break"
+    def tab(self,event=None):
+        if self.visible() and len(self.matches)==1:self.choose(self.matches[0])
+        else:self.hide()
+        return None
+    def clicked(self,event):
+        if self.matches:
+            i=self.list.nearest(event.y)
+            if 0<=i<len(self.matches):self.choose(self.matches[i])
+
 def supported_hunt_modes(rom_path):
     """Exact ROM bytes, not filename or game title, decide routing."""
     try:
@@ -191,7 +295,7 @@ def open_dialog(parent, preset=None, automatic=False):
             widget.bind("<MouseWheel>",wheel,add="+")
             for child in widget.winfo_children():
                 if not isinstance(child,ttk.Combobox):bind_wheel(child)
-        from modules.pokemon import get_species_by_index, get_species_by_name
+        from modules.pokemon import get_species_by_national_dex
         from turbo_common import atomic_json, collection_ids
         values = {}
         preset_path=profile.path/'intelligent-preset.json'
@@ -202,20 +306,26 @@ def open_dialog(parent, preset=None, automatic=False):
         if preset.get("mode","wild") not in supported:
             if automatic:raise ValueError("Repeat encounter mode is not supported by this ROM.")
             preset={**preset,"mode":supported[0],"auto_catch":False,"repeat":"1"}
-        species_names=['Any']
-        for i in range(1,412):
+        by_name={}
+        by_index={}
+        for dex in range(1,387):
             try:
-                s=get_species_by_index(i)
-                if 1<=s.national_dex_number<=386:species_names.append(s.name)
+                s=get_species_by_national_dex(dex)
+                if 1<=s.index<=411 and s.national_dex_number==dex:
+                    by_name[s.name.casefold()]=s
+                    by_index[s.index]=s
             except (IndexError,KeyError):pass
+        species_names=("Any",)+tuple(sorted((s.name for s in by_name.values()),key=str.casefold))
+        species_widget=None
+        ability_widget=None
         defaults = [
             ("mode","Encounter mode",supported[0]),
             ("nature","Nature","Any"),
             ("iv_panel","Individual IV ranges",""),
-            ("species","Wild species name (or internal ID)","Any"),
+            ("species","Wild species (type to search)","Any"),
             ("min_total","Minimum total IVs","0"),
             ("gender","Wild gender","Any"),
-            ("ability","Wild ability name (Any or name)","Any"),
+            ("ability","Wild ability","Any"),
             ("axis","Wild direction (0 horizontal, 1 vertical)","0"),
             ("horizon","Maximum idle frames","65536"),
             ("attempts","Maximum wild attempts","8192"),
@@ -267,11 +377,28 @@ def open_dialog(parent, preset=None, automatic=False):
                 ttk.Button(nature_box,text="›",width=3,command=lambda:change_nature(1)).grid(row=0,column=2,sticky="ns")
                 ttk.Label(nature_box,textvariable=effect,anchor="center",style="Intelligent.TLabel").grid(row=1,column=0,columnspan=3,sticky="ew")
                 continue
-            if key in ("mode","gender","species"):
-                choices={"mode":supported,"nature":NATURES,"gender":("Any","Male","Female","Genderless"),"species":tuple(species_names)}[key]
-                ttk.Combobox(form,textvariable=var,values=choices,state="normal" if key=="species" else "readonly",width=22).grid(row=row,column=1,padx=8,sticky="ew")
+            if key=="species":
+                species_widget=SpeciesAutocomplete(form,var,species_names,bg,fg)
+                species_widget.grid(row=row,column=1,padx=8,sticky="ew")
+            elif key=="ability":
+                ability_widget=ttk.Combobox(form,textvariable=var,values=("Any",),state="readonly",width=22)
+                ability_widget.grid(row=row,column=1,padx=8,sticky="ew")
+            elif key in ("mode","gender"):
+                choices={"mode":supported,"gender":("Any","Male","Female","Genderless")}[key]
+                ttk.Combobox(form,textvariable=var,values=choices,state="readonly",width=22).grid(row=row,column=1,padx=8,sticky="ew")
             else:
                 ttk.Entry(form,textvariable=var,width=24).grid(row=row,column=1,padx=8,sticky="ew")
+        def refresh_abilities(*_):
+            try:sp=resolve_species(values["species"].get(),by_name,by_index)
+            except ValueError:sp=None
+            choices=species_abilities(sp) if values["mode"].get()=="wild" else ("Any",)
+            ability_widget.configure(values=choices,state="readonly" if len(choices)>1 else "disabled")
+            current=values["ability"].get()
+            canonical=next((name for name in choices if name.casefold()==current.strip().casefold()),"Any")
+            if current!=canonical:values["ability"].set(canonical)
+        values["species"].trace_add("write",refresh_abilities)
+        values["mode"].trace_add("write",refresh_abilities)
+        refresh_abilities()
         balanced=tk.BooleanVar(win,value=bool(preset.get("balanced",True)))
         auto_catch=tk.BooleanVar(win,value=bool(preset.get("auto_catch",False)))
         repeat=tk.StringVar(win,value=str(preset.get("repeat","1")))
@@ -376,10 +503,11 @@ def open_dialog(parent, preset=None, automatic=False):
                 out=folder/"target"
                 opts={k:v.get() for k,v in values.items() if k not in ("mode","nature","ability","gender","species")}
                 wanted=values["species"].get().strip()
-                sp=None
-                if wanted.lower() not in ("any","0",""):
-                    sp=get_species_by_index(int(wanted)) if wanted.isdecimal() else get_species_by_name(wanted)
-                    if mode=="starter":raise ValueError("For starters, choose Any species; the in-game confirmation determines species.")
+                sp=resolve_species(wanted,by_name,by_index)
+                if sp is not None and mode=="starter":raise ValueError("For starters, choose Any species; the in-game confirmation determines species.")
+                canonical=sp.name if sp is not None else "Any"
+                if values["species"].get()!=canonical:values["species"].set(canonical)
+                species_widget.hide()
                 opts["species"]=str(sp.index if sp else 0)
                 opts["gender"]=str(("Any","Male","Female","Genderless").index(values["gender"].get()))
                 opts["gender_ratio"]=str(sp.gender_ratio if sp else 255)
