@@ -367,24 +367,36 @@ static std::vector<U> shiny_offsets(U origin,U ot){
     require(std::adjacent_find(offsets.begin(),offsets.end())==offsets.end(),"wild shiny offset duplicate");
     return offsets;
 }
+// B72: shared PID/IV generation for the three supported wild methods.
+static bool any_profile(U seed,const SearchOptions& opt){
+    U a=starter42::next(seed),b=starter42::next(a);
+    U pid=(a>>16u)|(b&0xffff0000u);
+    if(!starter42::nature_ok({pid,0u},opt.profile)||!gender_fits({pid,0u},opt))return false;
+    U v=starter42::next(b),w=starter42::next(v),x=starter42::next(w);
+    U lo=(v>>16u)&32767u,mid=(w>>16u)&32767u,hi=(x>>16u)&32767u;
+    for(U packed:{lo|(mid<<15u),mid|(hi<<15u),lo|(hi<<15u)})
+        if(target_fits({pid,packed},opt.profile,opt.minimumTotal))return true;
+    return false;
+}
 // B69: bounded streaming window for non-shiny-only profiles.
 struct CompetitiveWindow{
     U origin;
     uint64_t cursor=0;
     U seed;
+    U previousStart=0,previousWidth=0;
+    bool initialized=false;
     std::vector<U> offsets;
     explicit CompetitiveWindow(U root):origin(root),seed(root){offsets.reserve(513);}
     void update(U start,U width,const SearchOptions& opt){
         require(uint64_t(start)+width<=0xffffffffull,"competitive window exceeds RNG cycle");
+        if(initialized&&start==previousStart&&width==previousWidth)return;
+        require(!initialized||start>=previousStart,"competitive window must advance monotonically");
+        require(!initialized||uint64_t(start)+width>=uint64_t(previousStart)+previousWidth,"competitive window end must advance monotonically");
+        initialized=true;previousStart=start;previousWidth=width;
         offsets.erase(offsets.begin(),std::lower_bound(offsets.begin(),offsets.end(),start));
         if(cursor<start){cursor=start;seed=starter42::jump(origin,start);}
         while(cursor<=uint64_t(start)+width){
-            bool any=false;
-            for(U method:{1u,2u,4u}){
-                auto p=candidate(seed,method,false);
-                if(target_fits(p,opt.profile,opt.minimumTotal)&&gender_fits(p,opt)){any=true;break;}
-            }
-            if(any)offsets.push_back(U(cursor));
+            if(any_profile(seed,opt))offsets.push_back(U(cursor));
             ++cursor;seed=starter42::next(seed);
         }
     }
@@ -395,7 +407,7 @@ static void competitive_window_test(){
         opt.profile.nature=nature;
         opt.minimumTotal=nature==25u?0u:130u;
         CompetitiveWindow stream(0x12345678u);
-        for(U start:{0u,1u,17u,512u,513u,1000000u,0xfffffdffu}){
+        for(U start:{0u,0u,1u,17u,512u,513u,513u,1000000u,0xfffffdffu}){
             stream.update(start,512u,opt);
             std::vector<U> expected;
             for(U k=0;k<=512u;++k){
@@ -405,6 +417,18 @@ static void competitive_window_test(){
                 if(any)expected.push_back(start+k);
             }
             require(stream.offsets==expected,"competitive rolling window parity");
+        }
+    }
+    // Independent old-method parity under varied IV limits and gender filters.
+    for(U nature:{0u,13u,25u})for(U min:{0u,20u,31u})for(U gender:{0u,1u,2u}){
+        opt.profile.nature=nature;opt.profile.minimum.fill(min);opt.profile.maximum.fill(31u);
+        opt.profile.maximum[1]=min;opt.minimumTotal=min*6u;opt.gender=gender;opt.genderRatio=127u;
+        U seed=0x12345678u;
+        for(U i=0;i<4096u;++i){
+            bool expected=false;
+            for(U method:{1u,2u,4u}){auto p=candidate(seed,method,false);if(target_fits(p,opt.profile,opt.minimumTotal)&&gender_fits(p,opt))expected=true;}
+            require(any_profile(seed,opt)==expected,"shared wild candidate parity");
+            seed=starter42::next(seed);
         }
     }
     std::cout<<"COMPETITIVE_WINDOW_TEST status=PASS"<<std::endl;
@@ -430,30 +454,64 @@ class ScreenPool{
     const std::vector<uint8_t>& bios;
     U axis;
     std::vector<std::unique_ptr<Instance>> cores;
+    std::vector<std::thread> threads;
+    std::vector<std::exception_ptr> errors;
+    std::mutex mutex;
+    std::condition_variable work,done;
+    uint64_t epoch=0;
+    bool stop=false;
+    U active=0,finished=0;
+    const std::vector<ScreenJob>* jobs=nullptr;
+    std::vector<Trial>* outcomes=nullptr;
+    void worker(U w){
+        uint64_t seen=0;
+        std::unique_lock<std::mutex> lock(mutex);
+        for(;;){
+            work.wait(lock,[&]{return stop||epoch!=seen;});
+            if(stop)return;
+            seen=epoch;
+            if(w>=active)continue;
+            auto* in=jobs;auto* out=outcomes;U stride=active;
+            lock.unlock();
+            try{
+                for(size_t i=w;i<in->size();i+=stride){
+                    const auto& job=(*in)[i];
+                    (*out)[i]=run(rom,*job.snapshot,bios,0u,axis,job.cadence,-1,true,cores[w].get());
+                }
+            }catch(...){errors[w]=std::current_exception();}
+            lock.lock();if(++finished==active)done.notify_one();
+        }
+    }
+    void shutdown(){
+        {std::lock_guard<std::mutex> lock(mutex);stop=true;}
+        work.notify_all();for(auto& t:threads)if(t.joinable())t.join();
+    }
 public:
     ScreenPool(const std::vector<uint8_t>& r,const std::vector<uint8_t>& s,
-            const std::vector<uint8_t>& b,U a,U n):rom(r),bios(b),axis(a){
-        // Initialize serially; never concurrently configure or destroy cores.
+            const std::vector<uint8_t>& b,U a,U n):rom(r),bios(b),axis(a),errors(n){
+        require(n>0u,"screen pool requires workers");
         for(U i=0;i<n;++i)cores.push_back(std::make_unique<Instance>(r,-1,s,b,true));
-    }
-    U size()const{return U(cores.size());}
-    std::vector<Trial> execute(const std::vector<ScreenJob>& jobs){
-        std::vector<Trial> out(jobs.size());
-        std::vector<std::exception_ptr> errors(cores.size());
-        auto worker=[&](U w){
-            try{
-                for(size_t i=w;i<jobs.size();i+=cores.size())
-                    out[i]=run(rom,*jobs[i].snapshot,bios,0u,axis,jobs[i].cadence,-1,true,cores[w].get());
-            }catch(...){errors[w]=std::current_exception();}
-        };
-        if(cores.size()==1u)worker(0u);
-        else{
-            std::vector<std::thread> threads;threads.reserve(cores.size());
-            try{
-                for(U w=0;w<cores.size()&&w<jobs.size();++w)threads.emplace_back(worker,w);
-            }catch(...){for(auto& t:threads)t.join();throw;}
-            for(auto& t:threads)t.join();
+        if(n>1u){
+            threads.reserve(n);
+            try{for(U w=0;w<n;++w)threads.emplace_back([this,w]{worker(w);});}
+            catch(...){shutdown();throw;}
         }
+    }
+    ~ScreenPool(){shutdown();}
+    U size()const{return U(cores.size());}
+    std::vector<Trial> execute(const std::vector<ScreenJob>& batch){
+        std::vector<Trial> out(batch.size());
+        if(batch.empty())return out;
+        if(cores.size()==1u){
+            for(size_t i=0;i<batch.size();++i)
+                out[i]=run(rom,*batch[i].snapshot,bios,0u,axis,batch[i].cadence,-1,true,cores[0].get());
+            return out;
+        }
+        std::unique_lock<std::mutex> lock(mutex);
+        jobs=&batch;outcomes=&out;active=U(std::min(batch.size(),cores.size()));finished=0;
+        std::fill(errors.begin(),errors.end(),std::exception_ptr{});
+        ++epoch;work.notify_all();done.wait(lock,[&]{return finished==active;});
+        jobs=nullptr;outcomes=nullptr;
         for(auto& e:errors)if(e)std::rethrow_exception(e);
         return out;
     }
@@ -642,6 +700,9 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
     uint64_t screenFrames=0,controlEarlyFrames=0,controlFullFrames=0;
     U tested=0,eligible=0,filtered=0,observed=0,outside=0,controls=0,controlMatches=0,shinySeen=0;
     U lastDelay=0,rejectedSpecies=0,rejectedProfile=0;bool verified=false,invalid=false;auto begin=Clock::now();
+    double screenWall=0,flushWall=0,controlWall=0;
+    size_t shinyFirst=0,shinyLast=0;
+
     require(opt.startDelay<=opt.horizon,"resume delay exceeds horizon");
     require(!direct||opt.replayDelay<=opt.horizon,"direct replay delay exceeds horizon");
     std::cout<<"WILD_SEARCH_PLAN horizon="<<opt.horizon<<" max_native_attempts="<<opt.attemptLimit
@@ -650,6 +711,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         <<" resume_delay="<<opt.startDelay<<" workers="<<selected<<" (heuristic; not exhaustive reachability)"<<std::endl;
     std::vector<ScreenJob> pendingJobs;
     const size_t batchLimit=selected>1u?size_t(selected)*4u:1u;
+    pendingJobs.reserve(batchLimit);
     U dispatched=0,discarded=0,batches=0,lastConsumedDelay=0,lastConsumedCadence=0;
     auto consume=[&](const ScreenJob& job,Trial t,bool early){
         const auto& snapshot=*job.snapshot;const auto& idle=job.idle;
@@ -755,8 +817,11 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         if(pendingJobs.empty())return;
         if(invalid||verified){pendingJobs.clear();return;}
         ++batches;
+        auto flushStart=Clock::now();
         if(fastScreen&&!direct&&pool){
+            auto screenStart=Clock::now();
             auto outcomes=pool->execute(pendingJobs);
+            screenWall+=std::chrono::duration<double>(Clock::now()-screenStart).count();
             dispatched+=U(outcomes.size());
             for(size_t i=0;i<outcomes.size();++i){
                 if(verified||invalid){discarded+=U(outcomes.size()-i);break;}
@@ -766,12 +831,15 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
             for(const auto& job:pendingJobs){
                 if(verified||invalid)break;
                 bool early=fastScreen&&!direct;
+                auto screenStart=Clock::now();
                 auto t=early?run(rom,*job.snapshot,bios,0u,axis,job.cadence,-1,true,&screeningCore):
                     run(rom,*job.snapshot,bios,0u,axis,job.cadence,-1);
+                screenWall+=std::chrono::duration<double>(Clock::now()-screenStart).count();
                 ++dispatched;consume(job,t,early);
             }
         }
         pendingJobs.clear();
+        flushWall+=std::chrono::duration<double>(Clock::now()-flushStart).count();
     };
     for(U delay=0;delay<=opt.horizon;++delay){
         lastDelay=delay;
@@ -788,8 +856,15 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         bool control=delay==0u||delay==3u||delay==47u||delay==256u||delay==1024u;
         if(!opt.shinyOnly)competitive.update(idle.draws,window,opt);
         const auto& activeOffsets=opt.shinyOnly?offsets:competitive.offsets;
-        auto first=std::lower_bound(activeOffsets.begin(),activeOffsets.end(),idle.draws);
-        auto last=std::upper_bound(first,activeOffsets.end(),idle.draws+window);
+        // The main draw offset never decreases. Skip already expired shiny
+        // records instead of repeating binary searches on every idle frame.
+        if(opt.shinyOnly){
+            while(shinyFirst<offsets.size()&&offsets[shinyFirst]<idle.draws)++shinyFirst;
+            shinyLast=std::max(shinyFirst,shinyLast);
+            while(shinyLast<offsets.size()&&offsets[shinyLast]<=idle.draws+window)++shinyLast;
+        }
+        auto first=activeOffsets.begin()+(opt.shinyOnly?shinyFirst:0u);
+        auto last=opt.shinyOnly?activeOffsets.begin()+shinyLast:activeOffsets.end();
         if(first==last)++filtered;else ++eligible;
         bool attemptHere=first!=last&&(direct?delay==opt.replayDelay:delay>=opt.startDelay);
         if(!direct&&delay==opt.startDelay)control=true;
@@ -797,6 +872,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
             require(c->saveState(c,snapshot.data()),"idle checkpoint snapshot failed");
             if(control){
                 flush();if(verified||invalid)break;
+                auto controlStart=Clock::now();
                 auto branch=run(rom,snapshot,bios,0u,axis,16u,-1);
                 auto full=run(rom,state,bios,delay,axis,16u,0);
                 bool ok=prefix_replay(branch,full,idle)&&branch.mainStart==main&&branch.encStart==enc&&branch.mon.ot==ot;
@@ -814,6 +890,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                     std::cout<<"WILD_SCREEN_CONTROL delay="<<delay<<" parity="<<screenOk<<" early_frames="<<early.frames
                         <<" full_frames="<<branch.frames<<" screening_enabled="<<fastScreen<<std::endl;
                 }
+                controlWall+=std::chrono::duration<double>(Clock::now()-controlStart).count();
             }
             if(attemptHere){
                 std::vector<WindowPick> frozen;
@@ -850,6 +927,13 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
     std::cout<<"WILD_POOL_SUMMARY selected_workers="<<selected<<" batches="<<batches<<" dispatched="<<dispatched
         <<" consumed="<<tested<<" discarded_after_stop="<<discarded
         <<" last_consumed_delay="<<lastConsumedDelay<<" last_consumed_cadence="<<lastConsumedCadence<<std::endl;
+    double searchWall=std::chrono::duration<double>(Clock::now()-begin).count();
+    double timelineWall=std::max(0.0,searchWall-flushWall-controlWall);
+    std::cout<<"WILD_TIMING persistent_workers="<<(pool?selected:0u)
+        <<" timeline_and_prefilter_seconds="<<timelineWall<<" screening_seconds="<<screenWall
+        <<" batch_verification_seconds="<<std::max(0.0,flushWall-screenWall)
+        <<" control_seconds="<<controlWall<<" wall_seconds="<<searchWall
+        <<" idle_frames_per_wall_second="<<(searchWall>0?double(idle.frames)/searchWall:0.0)<<std::endl;
     const char* status=verified?"VERIFIED":invalid?"VALIDATION_FAILED":tested>=opt.attemptLimit?"ATTEMPT_LIMIT":"NO_TARGET_IN_SEARCH";
     std::cout<<"WILD_TARGET_SUMMARY status="<<status<<" last_delay="<<lastDelay<<" eligible_delays="<<eligible
         <<" filtered_delays="<<filtered<<" native_attempts="<<tested<<" observed="<<observed<<" shiny_seen="<<shinySeen
