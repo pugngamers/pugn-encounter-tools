@@ -1,0 +1,95 @@
+"""Local intelligent-hunt bridge. No GUI, network, or emulator dependencies."""
+from pathlib import Path
+import zlib
+
+STATE_SIZE = 397312
+FIRERED = 0x84EE4776
+FIRERED_V10 = 0xDD88761C
+NATURES = ("Hardy","Lonely","Brave","Adamant","Naughty","Bold","Docile","Relaxed","Impish","Lax","Timid","Hasty","Serious","Jolly","Naive","Modest","Mild","Quiet","Bashful","Rash","Calm","Gentle","Sassy","Careful","Quirky","Any")
+
+def crc32(data):
+    return zlib.crc32(data) & 0xffffffff
+
+def check_source(rom, source, mode):
+    allowed = (FIRERED, FIRERED_V10) if mode == "starter" else (FIRERED,)
+    if mode not in ("starter", "wild") or len(rom) != 16*1024*1024 or crc32(rom) not in allowed:
+        raise ValueError("This intelligent mode requires a supported clean English FireRed ROM.")
+    if len(source) != STATE_SIZE or int.from_bytes(source[8:12], "little") != crc32(rom):
+        raise ValueError("The current emulator does not provide a compatible raw state.")
+    return crc32(rom)
+
+def integer(value, low, high, name):
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a whole number.") from None
+    if not low <= n <= high:
+        raise ValueError(f"{name} must be {low}–{high}.")
+    return n
+
+def ivs(value):
+    parts = value.split(",")
+    if len(parts) != 6:
+        raise ValueError("Supply six IVs in HP,Atk,Def,SpA,SpD,Spe order.")
+    return tuple(integer(p.strip(), 0, 31, "IV") for p in parts)
+
+def command(engine, rom, source, output, mode, nature="25", minimum="0,0,0,0,0,0",
+            maximum="31,31,31,31,31,31", horizon="65536", attempts="8192",
+            species="0", axis="0", workers="0", balanced=True, replay=""):
+    if mode not in ("wild","starter"):
+        raise ValueError("Only validated starter and wild modes are available.")
+    lo, hi = ivs(minimum), ivs(maximum)
+    if any(a>b for a,b in zip(lo,hi)):
+        raise ValueError("An IV minimum exceeds its maximum.")
+    n = integer(nature,0,25,"Nature")
+    h = integer(horizon,1024 if mode=="wild" else 257,131072 if mode=="wild" else 262144,"Horizon")
+    args = [str(engine),"--rom",str(rom),"--state",str(source),"--target-output-dir",str(output)]
+    prefix = "--wild-" if mode=="wild" else "--target-"
+    args += ["--"+mode+"-probe",prefix+"nature",str(n),prefix+"min-ivs",",".join(map(str,lo)),
+             prefix+"max-ivs",",".join(map(str,hi)),prefix+"horizon",str(h)]
+    if mode=="wild":
+        args += ["--wild-attempts",str(integer(attempts,2,8192,"Attempts")),
+                 "--wild-species",str(integer(species,0,411,"Species")),
+                 "--wild-axis",str(integer(axis,0,1,"Movement axis")),
+                 "--wild-workers",str(integer(workers,0,24,"Worker cap"))]
+        if balanced: args += ["--wild-balanced"]
+        if replay.strip(): args += ["--wild-replay-delay",str(integer(replay,0,h,"Replay delay"))]
+    return args
+
+def verify_result(source, rom_crc, output, mode, args):
+    output = Path(output)
+    report = {}
+    for line in (output/"verification.txt").read_text(encoding="utf-8").splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or key in report:
+            raise ValueError("Invalid verification report.")
+        report[key] = value
+    data = (output/"verified-target.ss0").read_bytes()
+    if (len(data)!=STATE_SIZE or data[:12]!=source[:12] or report.get("mode")!=mode
+        or int(report["rom_crc32"],16)!=rom_crc or int(report["source_crc32"],16)!=crc32(source)
+        or int(report["target_crc32"],16)!=crc32(data)
+        or any(report.get(k)!="1" for k in ("shiny","exact_profile","verified_reload"))):
+        raise ValueError("Target report or checkpoint integrity check failed.")
+    def opt(name):
+        return args[args.index(name)+1]
+    prefix = "--wild-" if mode=="wild" else "--target-"
+    nature = integer(report["nature"],0,24,"Reported nature")
+    wanted = int(opt(prefix+"nature"))
+    if wanted!=25 and nature!=wanted:
+        raise ValueError("Target nature does not match.")
+    species = integer(report["species"],1,411,"Reported species")
+    total = integer(report["iv_total"],0,186,"Reported IV total")
+    lo, hi = ivs(opt(prefix+"min-ivs")), ivs(opt(prefix+"max-ivs"))
+    if not sum(lo)<=total<=sum(hi):
+        raise ValueError("Target IV total is outside profile.")
+    if mode=="wild":
+        if int(opt("--wild-species")) not in (0,species):
+            raise ValueError("Target species does not match.")
+        values = tuple(integer(report[f"iv{i}"],0,31,"Reported IV") for i in range(6))
+        if sum(values)!=total or any(not a<=v<=b for a,v,b in zip(lo,values,hi)):
+            raise ValueError("Target individual IVs do not match.")
+    elif species not in (1,4,7):
+        raise ValueError("Unexpected starter species.")
+    # The native engine checks individual starter IVs; B60's starter report
+    # only exposes their total. It does not independently attest each IV here.
+    return data,report

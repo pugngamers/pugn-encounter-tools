@@ -76,6 +76,7 @@ class EmulatorControls:
         renderer_menu.add_command(label="Current renderer…",command=renderer_details)
         self.emulator_menu.add_cascade(label="Display renderer",menu=renderer_menu)
         self.emulator_menu.add_command(label="Edit Poké Balls…",command=self._edit_balls)
+        self.emulator_menu.add_command(label="Intelligent hunt (development preview)…",command=lambda: __import__("modules.gui.intelligent_hunt",fromlist=["open_dialog"]).open_dialog(self.window))
         self.emulator_menu.add_command(label="Method 1 RNG forecast (experimental)…",command=self._rng_forecast)
         self.emulator_menu.add_command(label="Hunting efficiency advice…",command=self._hunt_advice)
         self.emulator_menu.add_separator()

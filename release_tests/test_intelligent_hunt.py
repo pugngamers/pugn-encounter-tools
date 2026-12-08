@@ -1,0 +1,26 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
+from intelligent_hunt import command, crc32, verify_result, STATE_SIZE
+
+class IntelligentHuntTests(unittest.TestCase):
+    def test_command(self):
+        args=command("engine","rom","source","out","wild",replay="25045",species="43",workers="24")
+        self.assertIn("--wild-balanced",args)
+        self.assertEqual(args[args.index("--wild-replay-delay")+1],"25045")
+        with self.assertRaises(ValueError):command("e","r","s","o","fish")
+        with self.assertRaises(ValueError):command("e","r","s","o","wild",minimum="31,0,0,0,0,0",maximum="0,31,31,31,31,31")
+    def test_export(self):
+        source=bytes(STATE_SIZE)
+        target=source[:-1]+b"x"
+        args=command("e","r","s","o","wild",species="43",nature="22")
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp)
+            (p/"verified-target.ss0").write_bytes(target)
+            report=f"mode=wild\nrom_crc32=84ee4776\nsource_crc32={crc32(source):x}\ntarget_crc32={crc32(target):x}\nspecies=43\nnature=22\niv_total=128\nshiny=1\nexact_profile=1\nverified_reload=1\niv0=28\niv1=27\niv2=19\niv3=13\niv4=17\niv5=24\n"
+            (p/"verification.txt").write_text(report)
+            self.assertEqual(verify_result(source,0x84ee4776,p,"wild",args)[0],target)
+            (p/"verified-target.ss0").write_bytes(source)
+            with self.assertRaises(ValueError):verify_result(source,0x84ee4776,p,"wild",args)

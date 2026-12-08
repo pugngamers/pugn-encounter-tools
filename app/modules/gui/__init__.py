@@ -144,6 +144,10 @@ class PokebotGui:
         As a lazy workaround, this function calls the shutdown callbacks directly and then calls
         `os._exit()` which will definitely terminate the process.
         """
+        if getattr(self, '_intelligent_hunt_active', False):
+            from tkinter import messagebox
+            messagebox.showinfo('Intelligent hunt', 'Close the hunt dialog before closing the emulator.', parent=self.window)
+            return
         if getattr(self, '_closing', False):
             return
         if getattr(self, '_celio_session_active', False):
