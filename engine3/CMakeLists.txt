@@ -14,10 +14,17 @@ add_custom_command(TARGET pugn_compute_bench POST_BUILD
     "${CMAKE_CURRENT_SOURCE_DIR}/thumb_compute.hlsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/thumb_kernel.inc"
     "$<TARGET_FILE_DIR:pugn_compute_bench>")
+add_executable(pugn_rng_probe rng_probe.cpp)
+target_link_libraries(pugn_rng_probe PRIVATE Threads::Threads)
+if(WIN32)
+  target_link_libraries(pugn_rng_probe PRIVATE d3d11 dxgi d3dcompiler)
+endif()
 enable_testing()
+add_test(NAME rng_cpu_reference COMMAND pugn_rng_probe --cpu-only --self-test)
 add_test(NAME cpu_reference COMMAND pugn_compute_bench --cpu-only --lanes 257 --steps 513)
 option(PUGN_WARP_TEST "Run DirectCompute software correctness tests" OFF)
 if(WIN32 AND PUGN_WARP_TEST)
+  add_test(NAME rng_warp_reference COMMAND pugn_rng_probe --warp --self-test)
   add_test(NAME shader_reference COMMAND pugn_compute_bench --warp --lanes 257 --steps 513)
 endif()
 set(MGBA_SOURCE "" CACHE PATH "Checkout of pinned mGBA reference (optional)")
