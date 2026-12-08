@@ -117,7 +117,7 @@ struct Trial{
     U encChanges=0,fieldFrames=0,firstValid=0;bool mainOk=true,encOk=true,observed=false,nonstandard=false;
     Mon mon{};Hits hits{};
 };
-static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::vector<uint8_t>& bios,U delay,U axis,U cadence,int mode,bool screen=false,Instance* reusable=nullptr){
+static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::vector<uint8_t>& bios,U delay,U axis,U cadence,int mode,bool screen=false,Instance* reusable=nullptr,std::vector<uint8_t>* actionState=nullptr){
     std::unique_ptr<Instance> owned;
     if(!reusable){owned=std::make_unique<Instance>(rom,mode,state,bios,true);reusable=owned.get();}
     else{
@@ -140,6 +140,7 @@ static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     };
     Mon pending{},early{};
     for(U i=0;i<delay+2400u;++i){
+        if(actionState&&i==delay){actionState->resize(c->stateSize(c));require(c->saveState(c,actionState->data()),"original replay action snapshot failed");}
         U key=0;
         if(i>=delay&&!battle(c)){
             U phase=((i-delay)/cadence)%2u;
@@ -283,7 +284,7 @@ static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const 
 // B51: prefilter on shiny-capable main-RNG windows before walking.
 struct SearchOptions{
     U horizon=32768u,attemptLimit=2048u,replayDelay=0xffffffffu,species=0u,startDelay=0u,minimumTotal=0u,workers=0u;
-    bool benchmarkOnly=false;
+    bool benchmarkOnly=false,balanced=false;
     starter42::HuntProfile profile;
     SearchOptions(){profile.minimum.fill(0u);profile.maximum.fill(31u);profile.nature=25u;}
 };
@@ -379,7 +380,7 @@ static bool same_screen(const Trial& a,const Trial& b){
 }
 struct PoolChoice{U workers=1u;bool valid=false;double serial=0,best=0;};
 static PoolChoice tune_pool(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
-        const std::vector<uint8_t>& bios,U axis,U cap){
+        const std::vector<uint8_t>& bios,U axis,U cap,bool balanced){
     PoolChoice result{};
     Instance timeline(rom,0,state,bios,true);
     std::vector<ScreenJob> jobs;
@@ -396,9 +397,10 @@ static PoolChoice tune_pool(const std::vector<uint8_t>& rom,const std::vector<ui
     for(const auto& j:jobs)full.push_back(run(rom,*j.snapshot,bios,0u,axis,j.cadence,0));
     std::vector<Trial> baseline;
     U hardware=std::max(1u,std::thread::hardware_concurrency());
-    U limit=std::min(24u,std::min(hardware,cap?cap:16u));
+    U limit=std::min(24u,std::min(hardware,cap?cap:24u));
     std::vector<U> counts{1u};for(U n:{2u,4u,8u,12u,16u,24u})if(n<=limit)counts.push_back(n);
     if(counts.back()!=limit)counts.push_back(limit);
+    std::vector<std::pair<U,double>> passing;
     for(U n:counts){
         ScreenPool pool(rom,state,bios,axis,n);
         std::array<double,3> elapsed{};
@@ -414,13 +416,17 @@ static PoolChoice tune_pool(const std::vector<uint8_t>& rom,const std::vector<ui
         }
         std::sort(elapsed.begin(),elapsed.end());double median=elapsed[1];
         if(n==1u){result.serial=median;result.best=median;result.valid=parity;}
-        if(parity&&result.valid&&median<result.best*0.97){result.best=median;result.workers=n;}
+        if(parity&&result.valid){passing.emplace_back(n,median);if(median<result.best){result.best=median;result.workers=n;}}
         std::cout<<"WILD_POOL_BENCH workers="<<n<<" schedules="<<jobs.size()<<" rounds=3 parity="<<parity
             <<" median_seconds="<<median<<" encounters_per_second="<<jobs.size()/median
             <<" speedup="<<result.serial/median<<std::endl;
         if(n==1u&&!parity)break;
     }
-    std::cout<<"WILD_POOL_SELECTED workers="<<result.workers<<" valid="<<result.valid
+    U fastestWorkers=result.workers;double fastestSeconds=result.best;
+    // Balanced mode selects the smallest passing count with at least 93% of peak throughput.
+    if(balanced&&result.valid)for(const auto& p:passing){if(p.second<=fastestSeconds/0.93){result.workers=p.first;result.best=p.second;break;}}
+    std::cout<<"WILD_POOL_SELECTED policy="<<(balanced?"balanced":"maximum")<<" fastest_workers="<<fastestWorkers
+        <<" fastest_seconds="<<fastestSeconds<<" workers="<<result.workers<<" valid="<<result.valid
         <<" serial_seconds="<<result.serial<<" selected_seconds="<<result.best
         <<" speedup="<<(result.best>0?result.serial/result.best:0.0)
         <<" (screening only, not end-to-end search)"<<std::endl;
@@ -445,6 +451,7 @@ static bool strict_trace(const InstructionForecast& f){
 }
 static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
         const std::vector<uint8_t>& bios,U axis,U ot,const SearchOptions& opt){
+    auto totalStart=Clock::now();
     constexpr U window=512u;
     Instance idleCore(rom,0,state,bios,true);auto* c=idleCore.core;
     IdlePrefix idle{};idle.mainStart=c->rawRead32(c,starter42::rngAddr,0);idle.encStart=c->rawRead32(c,encAddr,0);
@@ -502,7 +509,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
     bool direct=opt.replayDelay!=0xffffffffu;
     require(!opt.benchmarkOnly||!direct,"benchmark only requires blank known replay delay");
     PoolChoice choice{};
-    if(!direct&&(opt.workers!=1u||opt.benchmarkOnly))choice=tune_pool(rom,state,bios,axis,opt.workers);
+    if(!direct&&(opt.workers!=1u||opt.benchmarkOnly))choice=tune_pool(rom,state,bios,axis,opt.workers,opt.balanced);
     if(opt.benchmarkOnly)return choice.valid?0:2;
     U selected=choice.valid?choice.workers:1u;
     std::unique_ptr<ScreenPool> pool;
@@ -556,10 +563,26 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                             std::cout<<"WILD_TARGET_CANDIDATE delay="<<delay<<" cadence="<<cadence<<" species="<<t.mon.species
                                 <<" level="<<t.mon.level<<" nature="<<t.mon.pid%25u<<" frozen_window_match="<<predicted
                                 <<" predicted_records="<<frozen.size()<<" shiny=1 meets_profile=1";starter42::log_ivs(t.mon.ivs);std::cout<<std::endl;
-                            auto full=run(rom,state,bios,delay,axis,cadence,0);
+                            auto verifyStart=Clock::now();
+                            std::vector<uint8_t> actionState;
+                            auto full=run(rom,state,bios,delay,axis,cadence,0,false,nullptr,&actionState);
                             bool repeat=prefix_replay(t,full,idle);
+                            double fullSeconds=std::chrono::duration<double>(Clock::now()-verifyStart).count();
+                            // This snapshot originates from the independent full original-checkpoint replay,
+                            // not the parallel worker. Require exact serialized equality with the search
+                            // prefix before attempting the shorter trace; otherwise use original replay.
+                            bool snapshotParity=actionState==snapshot&&!actionState.empty();
+                            auto traceStart=Clock::now();
                             InstructionForecast f{};bool traceOk=false;
-                            if(predicted&&repeat){
+                            bool shortTrace=false;
+                            if(predicted&&repeat&&snapshotParity){
+                                // t uses branch-relative frames/draws, already tied to full by prefix_replay.
+                                f=trace_forecast(rom,actionState,bios,0u,axis,cadence,t,6u,true);
+                                std::cout<<"WILD_SHORT_TRACE action_snapshot_parity=1 origin_delay="<<delay<<std::endl;
+                                log_target_trace(f,6u);
+                                if(strict_trace(f)){traceOk=true;shortTrace=true;}
+                            }
+                            if(predicted&&repeat&&!traceOk){
                                 for(U lead:{6u,12u,24u}){
                                     f=trace_forecast(rom,state,bios,delay,axis,cadence,full,lead,true);
                                     log_target_trace(f,lead);
@@ -571,6 +594,9 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                                     log_target_trace(legacy,6u);
                                 }
                             }
+                            std::cout<<"WILD_VERIFY_TIMING full_replay_seconds="<<fullSeconds<<" trace_seconds="
+                                <<std::chrono::duration<double>(Clock::now()-traceStart).count()
+                                <<" action_snapshot_parity="<<snapshotParity<<" short_trace_used="<<shortTrace<<std::endl;
                             bool actualProfile=full.observed&&target_fits({full.mon.pid,full.mon.ivs},opt.profile,opt.minimumTotal)
                                 &&(!opt.species||full.mon.species==opt.species);
                             verified=predicted&&repeat&&traceOk&&actualProfile;
@@ -680,6 +706,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         <<" filtered_delays="<<filtered<<" native_attempts="<<tested<<" observed="<<observed<<" shiny_seen="<<shinySeen
         <<" outside_window_or_ambiguous="<<outside<<" species_rejected="<<rejectedSpecies<<" profile_rejected="<<rejectedProfile<<" idle_controls="<<controls<<" idle_controls_matched="<<controlMatches
         <<" seconds="<<std::chrono::duration<double>(Clock::now()-begin).count()
+        <<" total_seconds_including_index_and_tuning="<<std::chrono::duration<double>(Clock::now()-totalStart).count()
         <<" (bounded prefilter plus native input testing; no live save or memory edits)"<<std::endl;
     std::cout<<"WILD_SCREEN_SUMMARY checks="<<screenChecks<<" matched="<<screenMatches<<" early_attempts="<<screened
         <<" full_attempts="<<fullRuns<<" early_frames="<<screenFrames<<" control_early_frames="<<controlEarlyFrames
@@ -694,7 +721,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     require(options.profile.nature<=25u&&options.minimumTotal<=186u,"invalid wild profile");
     for(U i=0;i<6u;++i)require(options.profile.minimum[i]<=options.profile.maximum[i]&&options.profile.maximum[i]<=31u,"invalid wild IV range");
     std::cout<<"WILD_CHECKPOINT bytes="<<state.size()<<" crc32="<<std::hex<<std::setw(8)<<std::setfill('0')<<starter42::crc(state)<<std::dec<<std::setfill(' ')<<std::endl;
-    std::cout<<"WILD_PROBE B58 FireRed v1.1 ordered parallel wild screening, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
+    std::cout<<"WILD_PROBE B59 FireRed v1.1 parallel hunting and shortened verified trace, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
     constexpr const char* names[]={"H1_lowhigh","H1_highlow","H2_lowhigh","H2_highlow","H4_lowhigh","H4_highlow"};
     U observed=0,repeated=0,correlated=0,encContinuous=0;std::vector<Mon> unique;
     std::array<U,6> totals{};

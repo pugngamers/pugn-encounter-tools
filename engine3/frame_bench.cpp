@@ -1450,6 +1450,7 @@ int main(int argc,char** argv) try{
         if(a=="--wild-self-test")return wild49::self_test();
         if(a=="--wild-probe"){wildProbe=true;continue;}
         if(a=="--wild-pool-benchmark"){wildProbe=true;wildOptions.benchmarkOnly=true;continue;}
+        if(a=="--wild-balanced"){wildOptions.balanced=true;continue;}
         if(a=="--static-probe"){staticProbe=true;continue;}
         if(a=="--fish-self-test")return fish57::self_test();
         if(a=="--fish-probe"){fishProbe=true;continue;}
