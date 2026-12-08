@@ -1,0 +1,60 @@
+import importlib.util
+import pathlib
+import sys
+import tkinter as tk
+from tkinter import ttk
+import unittest
+
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/"app"))
+spec=importlib.util.spec_from_file_location("hunt_gui",ROOT/"app/modules/gui/intelligent_hunt.py")
+gui=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gui)
+
+class Controls(unittest.TestCase):
+    def test_nature(self):
+        self.assertEqual(gui.cycle_nature("Any",1),"Hardy")
+        self.assertEqual(gui.cycle_nature("Any",-1),"Quirky")
+        self.assertEqual(gui.cycle_nature("Quirky",1),"Any")
+        self.assertEqual(gui.nature_effect("Jolly"),"+Speed / -Sp. Attack")
+        self.assertEqual(gui.nature_effect("Adamant"),"+Attack / -Sp. Attack")
+        self.assertEqual(gui.nature_effect("Modest"),"+Sp. Attack / -Attack")
+        for name in gui.NATURE_CHOICES:
+            self.assertEqual(gui.cycle_nature(gui.cycle_nature(name,1),-1),name)
+    def test_bounds(self):
+        for lo in range(32):
+            for hi in range(lo,32):
+                for value in (-1,0,15,31,32):
+                    for handle in (0,1):
+                        a,b=gui.set_bound(lo,hi,handle,value)
+                        self.assertTrue(0<=a<=b<=31)
+                        self.assertEqual(b if handle==0 else a,hi if handle==0 else lo)
+        self.assertEqual(gui.choose_handle(15,15,14,1),0)
+        self.assertEqual(gui.choose_handle(15,15,16,0),1)
+    def test_real_widget(self):
+        root=tk.Tk()
+        try:
+            ttk.Style(root).configure("Intelligent.TLabel")
+            changes=[]
+            r=gui.IVRange(root,0,31,lambda:changes.append((r.lo,r.hi)),"#eeeeee","#222222")
+            r.pack(fill="x")
+            root.update()
+            r.set_active(25)
+            self.assertEqual((r.lo,r.hi),(25,31))
+            r.swap()
+            r.adjust(-15)
+            self.assertEqual((r.lo,r.hi),(25,25))
+            r.swap()
+            r.adjust(-5)
+            self.assertEqual((r.lo,r.hi),(20,25))
+            r.canvas.event_generate("<Button-1>",x=int(r.x(25)),y=14)
+            r.canvas.event_generate("<B1-Motion>",x=int(r.x(31)),y=14)
+            r.canvas.event_generate("<ButtonRelease-1>",x=int(r.x(31)),y=14)
+            root.update()
+            self.assertEqual((r.lo,r.hi),(20,31))
+            r.set_range(0,31)
+            self.assertEqual((r.low_text.get(),r.high_text.get()),("0","31"))
+            self.assertGreater(len(changes),3)
+        finally:root.destroy()
+
+if __name__=="__main__":unittest.main()

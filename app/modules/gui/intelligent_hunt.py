@@ -8,7 +8,116 @@ import tempfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-from intelligent_hunt import NATURES, check_source, command, verify_result, engine_name, report_identity
+from intelligent_hunt import NATURES, check_source, command, verify_result, engine_name, report_identity, ivs
+
+# Display order deliberately matches the command and existing preset format.
+IV_LABELS=("HP","Attack","Defense","Sp. Attack","Sp. Defense","Speed")
+NATURE_CHOICES=("Any",)+NATURES[:-1]
+NATURE_EFFECTS=(
+    None, (0,1), (0,2), (0,3), (0,4),
+    (1,0), None, (1,2), (1,3), (1,4),
+    (2,0), (2,1), None, (2,3), (2,4),
+    (3,0), (3,1), (3,2), None, (3,4),
+    (4,0), (4,1), (4,2), (4,3), None,
+)
+_EFFECT_STATS=("Attack","Defense","Speed","Sp. Attack","Sp. Defense")
+
+def cycle_nature(name,step):
+    return NATURE_CHOICES[(NATURE_CHOICES.index(name)+step)%len(NATURE_CHOICES)]
+
+def nature_effect(name):
+    if name=="Any":return "No nature restriction"
+    effect=NATURE_EFFECTS[NATURES.index(name)]
+    if effect is None:return "Neutral nature"
+    return f"+{_EFFECT_STATS[effect[0]]} / -{_EFFECT_STATS[effect[1]]}"
+
+def set_bound(lo,hi,handle,value):
+    value=max(0,min(31,int(value)))
+    return (min(value,hi),hi) if handle==0 else (lo,max(lo,value))
+
+def choose_handle(lo,hi,value,selected):
+    if lo==hi:
+        return 0 if value<lo else 1 if value>hi else selected
+    left,right=abs(value-lo),abs(value-hi)
+    return 0 if left<right else 1 if right<left else selected
+
+class IVRange(ttk.Frame):
+    """Integer range with two independent handles. Tab selects a stat; Space swaps handle."""
+    def __init__(self,parent,minimum,maximum,changed,bg,fg):
+        super().__init__(parent)
+        self.lo,self.hi=minimum,maximum
+        self.handle=0
+        self.dragging=False
+        self.changed=changed
+        self.bg,self.fg=bg,fg
+        self.columnconfigure(1,weight=1)
+        self.low_text=tk.StringVar(self)
+        self.high_text=tk.StringVar(self)
+        ttk.Label(self,textvariable=self.low_text,width=2,anchor="e",style="Intelligent.TLabel").grid(row=0,column=0,padx=(0,5))
+        self.canvas=tk.Canvas(self,height=28,width=230,bg=bg,highlightthickness=1,highlightbackground=bg,highlightcolor="#65a8fa",takefocus=1,cursor="hand2")
+        self.canvas.grid(row=0,column=1,sticky="ew")
+        ttk.Label(self,textvariable=self.high_text,width=2,anchor="w",style="Intelligent.TLabel").grid(row=0,column=2,padx=(5,0))
+        self.canvas.bind("<Configure>",lambda e:self.redraw())
+        self.canvas.bind("<FocusIn>",lambda e:self.redraw())
+        self.canvas.bind("<FocusOut>",lambda e:self.redraw())
+        self.canvas.bind("<Button-1>",self.press)
+        self.canvas.bind("<B1-Motion>",self.move)
+        self.canvas.bind("<ButtonRelease-1>",self.release)
+        self.canvas.bind("<space>",self.swap)
+        for key,step in (("Left",-1),("Down",-1),("Right",1),("Up",1),("Prior",5),("Next",-5)):
+            self.canvas.bind("<"+key+">",lambda e,d=step:self.adjust(d))
+        self.canvas.bind("<Home>",lambda e:self.set_active(0))
+        self.canvas.bind("<End>",lambda e:self.set_active(31))
+        self.redraw()
+    def x(self,value):
+        return 12+(max(25,self.canvas.winfo_width())-24)*value/31
+    def value(self,x):
+        return max(0,min(31,round((x-12)*31/(max(25,self.canvas.winfo_width())-24))))
+    def redraw(self):
+        c=self.canvas
+        c.delete("all")
+        self.low_text.set(str(self.lo))
+        self.high_text.set(str(self.hi))
+        x0,x1=self.x(self.lo),self.x(self.hi)
+        c.create_line(self.x(0),14,self.x(31),14,fill="#9299a2",width=4,capstyle="round")
+        c.create_line(x0,14,x1,14,fill="#328be2",width=5,capstyle="round")
+        # Draw the selected handle last; split handles vertically when equal
+        # so both endpoints remain visible and individually selectable.
+        for i in (1-self.handle,self.handle):
+            x=(x0,x1)[i]
+            y=(9,19)[i] if self.lo==self.hi else 14
+            active=i==self.handle and (self.dragging or c.focus_get()==c)
+            c.create_oval(x-7,y-7,x+7,y+7,fill="#d7eaff" if active else "#f4f6f8",outline="#2369af",width=2 if active else 1)
+        c.create_text(self.x(0),26,text="",fill=self.fg)
+    def set_range(self,lo,hi,notify=True):
+        if not 0<=lo<=hi<=31:raise ValueError("Invalid IV range")
+        self.lo,self.hi=lo,hi
+        self.redraw()
+        if notify:self.changed()
+    def set_active(self,value):
+        lo,hi=set_bound(self.lo,self.hi,self.handle,value)
+        self.set_range(lo,hi)
+        return "break"
+    def adjust(self,delta):
+        return self.set_active((self.lo,self.hi)[self.handle]+delta)
+    def swap(self,event=None):
+        self.handle=1-self.handle
+        self.redraw()
+        return "break"
+    def press(self,event):
+        self.canvas.focus_set()
+        value=self.value(event.x)
+        if self.lo==self.hi and abs(event.x-self.x(self.lo))<=8:
+            self.handle=0 if event.y<14 else 1
+        else:
+            self.handle=choose_handle(self.lo,self.hi,value,self.handle)
+        self.dragging=True
+        return self.set_active(value)
+    def move(self,event):
+        if self.dragging:return self.set_active(self.value(event.x))
+    def release(self,event):
+        self.dragging=False
+        self.redraw()
 
 def open_dialog(parent, preset=None, automatic=False):
     from modules.context import context
@@ -45,7 +154,28 @@ def open_dialog(parent, preset=None, automatic=False):
         win.configure(background=bg)
         style.configure("Intelligent.TLabel",background=bg,foreground=fg)
         style.configure("Intelligent.TCheckbutton",background=bg,foreground=fg)
-        win.columnconfigure(1,weight=1)
+        win.columnconfigure(0,weight=1)
+        win.rowconfigure(0,weight=1)
+        viewport=ttk.Frame(win)
+        viewport.grid(row=0,column=0,sticky="nsew")
+        viewport.columnconfigure(0,weight=1)
+        viewport.rowconfigure(0,weight=1)
+        scroll=tk.Canvas(viewport,bg=bg,highlightthickness=0,width=600,height=530)
+        scroll.grid(row=0,column=0,sticky="nsew")
+        scrollbar=ttk.Scrollbar(viewport,orient="vertical",command=scroll.yview)
+        scrollbar.grid(row=0,column=1,sticky="ns")
+        scroll.configure(yscrollcommand=scrollbar.set)
+        form=ttk.Frame(scroll)
+        form.columnconfigure(1,weight=1)
+        embedded=scroll.create_window(0,0,window=form,anchor="nw")
+        form.bind("<Configure>",lambda e:scroll.configure(scrollregion=scroll.bbox("all")))
+        scroll.bind("<Configure>",lambda e:scroll.itemconfigure(embedded,width=e.width))
+        def wheel(event):
+            if event.delta:scroll.yview_scroll(-int(event.delta/120) or (-1 if event.delta>0 else 1),"units")
+        def bind_wheel(widget):
+            widget.bind("<MouseWheel>",wheel,add="+")
+            for child in widget.winfo_children():
+                if not isinstance(child,ttk.Combobox):bind_wheel(child)
         from modules.pokemon import get_species_by_index, get_species_by_name
         from turbo_common import atomic_json, collection_ids
         values = {}
@@ -63,8 +193,7 @@ def open_dialog(parent, preset=None, automatic=False):
         defaults = [
             ("mode","Encounter mode","wild"),
             ("nature","Nature","Any"),
-            ("minimum","Minimum IVs (HP,Atk,Def,SpA,SpD,Spe)","0,0,0,0,0,0"),
-            ("maximum","Maximum IVs","31,31,31,31,31,31"),
+            ("iv_panel","Individual IV ranges",""),
             ("species","Wild species name (or internal ID)","Any"),
             ("min_total","Minimum total IVs","0"),
             ("gender","Wild gender","Any"),
@@ -75,26 +204,71 @@ def open_dialog(parent, preset=None, automatic=False):
             ("workers","Worker cap (0 = auto)","0"),
             ("replay","Known wild delay (optional)",""),
         ]
-        ttk.Label(win,style="Intelligent.TLabel",text="Game pauses while this dialog is open. Stand in clear grass, or choose starter at its Yes confirmation.\nStatic and fishing intelligence remain disabled.",wraplength=550).grid(row=0,column=0,columnspan=2,padx=12,pady=8,sticky="w")
+        ttk.Label(form,style="Intelligent.TLabel",text="Game pauses while this dialog is open. Stand in clear grass, or choose starter at its Yes confirmation.\nStatic and fishing intelligence remain disabled.",wraplength=550).grid(row=0,column=0,columnspan=2,padx=12,pady=8,sticky="w")
         for row,(key,label,default) in enumerate(defaults,1):
-            ttk.Label(win,style="Intelligent.TLabel",text=label).grid(row=row,column=0,padx=8,pady=3,sticky="w")
+            ttk.Label(form,style="Intelligent.TLabel",text=label).grid(row=row,column=0,padx=8,pady=3,sticky="nw" if key=="iv_panel" else "w")
+            if key=="iv_panel":
+                lo=ivs(str(preset.get("minimum","0,0,0,0,0,0")))
+                hi=ivs(str(preset.get("maximum","31,31,31,31,31,31")))
+                if any(a>b for a,b in zip(lo,hi)):raise ValueError("Saved IV range is invalid.")
+                values["minimum"]=tk.StringVar(win,value=",".join(map(str,lo)))
+                values["maximum"]=tk.StringVar(win,value=",".join(map(str,hi)))
+                panel=ttk.Frame(form)
+                panel.grid(row=row,column=1,padx=8,pady=3,sticky="ew")
+                panel.columnconfigure(1,weight=1)
+                ranges=[]
+                def sync_ivs():
+                    values["minimum"].set(",".join(str(r.lo) for r in ranges))
+                    values["maximum"].set(",".join(str(r.hi) for r in ranges))
+                for i,stat in enumerate(IV_LABELS):
+                    ttk.Label(panel,text=stat,style="Intelligent.TLabel").grid(row=i,column=0,sticky="w",padx=(0,6))
+                    r=IVRange(panel,lo[i],hi[i],sync_ivs,bg,fg)
+                    ranges.append(r)
+                    r.grid(row=i,column=1,sticky="ew")
+                def reset_ivs():
+                    for r in ranges:r.set_range(0,31,notify=False)
+                    sync_ivs()
+                ttk.Button(panel,text="Reset IVs",command=reset_ivs).grid(row=6,column=1,sticky="e",pady=2)
+                continue
             var=tk.StringVar(win,value=str(preset.get(key,default)));values[key]=var
-            if key in ("mode","nature","gender","species"):
+            if key=="nature":
+                if var.get() not in NATURE_CHOICES:raise ValueError("Saved nature is invalid.")
+                nature_box=ttk.Frame(form)
+                nature_box.grid(row=row,column=1,padx=8,sticky="ew")
+                nature_box.columnconfigure(1,weight=1)
+                effect=tk.StringVar(win,value=nature_effect(var.get()))
+                def change_nature(step):
+                    nv=values["nature"]
+                    nv.set(cycle_nature(nv.get(),step))
+                    effect.set(nature_effect(nv.get()))
+                ttk.Button(nature_box,text="‹",width=3,command=lambda:change_nature(-1)).grid(row=0,column=0,sticky="ns")
+                name_label=ttk.Label(nature_box,textvariable=var,anchor="center",style="Intelligent.TLabel",takefocus=True)
+                name_label.grid(row=0,column=1,sticky="ew",padx=6)
+                name_label.bind("<Left>",lambda e:change_nature(-1))
+                name_label.bind("<Right>",lambda e:change_nature(1))
+                ttk.Button(nature_box,text="›",width=3,command=lambda:change_nature(1)).grid(row=0,column=2,sticky="ns")
+                ttk.Label(nature_box,textvariable=effect,anchor="center",style="Intelligent.TLabel").grid(row=1,column=0,columnspan=3,sticky="ew")
+                continue
+            if key in ("mode","gender","species"):
                 choices={"mode":("wild","starter"),"nature":NATURES,"gender":("Any","Male","Female","Genderless"),"species":tuple(species_names)}[key]
-                ttk.Combobox(win,textvariable=var,values=choices,state="normal" if key=="species" else "readonly",width=22).grid(row=row,column=1,padx=8,sticky="ew")
+                ttk.Combobox(form,textvariable=var,values=choices,state="normal" if key=="species" else "readonly",width=22).grid(row=row,column=1,padx=8,sticky="ew")
             else:
-                ttk.Entry(win,textvariable=var,width=24).grid(row=row,column=1,padx=8,sticky="ew")
+                ttk.Entry(form,textvariable=var,width=24).grid(row=row,column=1,padx=8,sticky="ew")
         balanced=tk.BooleanVar(win,value=bool(preset.get("balanced",True)))
         auto_catch=tk.BooleanVar(win,value=bool(preset.get("auto_catch",False)))
         repeat=tk.StringVar(win,value=str(preset.get("repeat","1")))
-        ttk.Checkbutton(win,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).grid(row=14,column=0,columnspan=2,sticky="w",padx=8)
-        ttk.Checkbutton(win,style="Intelligent.TCheckbutton",text="Auto load, catch and save (wild; balls only)",variable=auto_catch).grid(row=15,column=0,columnspan=2,sticky="w",padx=8)
-        ttk.Label(win,style="Intelligent.TLabel",text="Maximum captures this session (1-10)").grid(row=16,column=0,sticky="w",padx=8)
-        ttk.Entry(win,textvariable=repeat,width=8).grid(row=16,column=1,sticky="w",padx=8)
+        ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).grid(row=14,column=0,columnspan=2,sticky="w",padx=8)
+        ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Auto load, catch and save (wild; balls only)",variable=auto_catch).grid(row=15,column=0,columnspan=2,sticky="w",padx=8)
+        ttk.Label(form,style="Intelligent.TLabel",text="Maximum captures this session (1-10)").grid(row=16,column=0,sticky="w",padx=8)
+        ttk.Entry(form,textvariable=repeat,width=8).grid(row=16,column=1,sticky="w",padx=8)
+        bind_wheel(form)
+        footer=ttk.Frame(win)
+        footer.grid(row=1,column=0,sticky="ew")
+        footer.columnconfigure(0,weight=1)
         status=tk.StringVar(win,value="Choose Start. Original game and battery save are not modified by searching.")
-        ttk.Label(win,style="Intelligent.TLabel",textvariable=status,wraplength=550).grid(row=18,column=0,columnspan=2,padx=8,pady=8,sticky="w")
+        ttk.Label(footer,style="Intelligent.TLabel",textvariable=status,wraplength=550).grid(row=1,column=0,padx=8,pady=8,sticky="w")
         dashboard=tk.StringVar(win,value="Ready")
-        ttk.Label(win,style="Intelligent.TLabel",textvariable=dashboard,wraplength=550).grid(row=17,column=0,columnspan=2,sticky="w",padx=8)
+        ttk.Label(footer,style="Intelligent.TLabel",textvariable=dashboard,wraplength=550).grid(row=0,column=0,sticky="w",padx=8)
         result={}
         def settings_snapshot():
             return {**{k:v.get() for k,v in values.items()},"balanced":balanced.get(),"auto_catch":auto_catch.get(),"repeat":repeat.get()}
@@ -286,12 +460,17 @@ def open_dialog(parent, preset=None, automatic=False):
                 except OSError:pass
                 status.set("Automatic/manual load stopped: "+str(e))
                 messagebox.showerror("Intelligent hunt",str(e),parent=win)
-        buttons=ttk.Frame(win);buttons.grid(row=19,column=0,columnspan=2,pady=10)
+        buttons=ttk.Frame(footer);buttons.grid(row=2,column=0,pady=10)
         run=ttk.Button(buttons,text="Start hunt",command=start);run.pack(side="left",padx=5)
         load=ttk.Button(buttons,text="Load verified target",command=apply,state="disabled");load.pack(side="left",padx=5)
         ttk.Button(buttons,text="Save preset",command=save_preset).pack(side="left",padx=5)
         ttk.Button(buttons,text="Cancel / Close",command=close).pack(side="left",padx=5)
         win.protocol("WM_DELETE_WINDOW",close)
+        win.update_idletasks()
+        width=min(650,max(420,win.winfo_screenwidth()-60))
+        height=min(820,max(340,win.winfo_screenheight()-100))
+        win.geometry(f"{width}x{height}")
+        win.minsize(min(520,width),min(340,height))
         win.grab_set()
         if automatic:win.after(100,start)
         parent.wait_window(win)
