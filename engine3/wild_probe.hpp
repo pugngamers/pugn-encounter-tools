@@ -78,6 +78,9 @@ static Forecast forecast_nature(U seed,U nature){
 static bool includes_mon(const std::vector<Pair>& v,const Mon& m){
     return std::any_of(v.begin(),v.end(),[&](Pair p){return starter42::match(p,m);});
 }
+static bool target_fits(Pair p,const starter42::HuntProfile& profile,U minimumTotal){
+    return starter42::fits(p,profile)&&starter42::iv_total(p.ivs)>=minimumTotal;
+}
 static int self_test(){
     auto p=candidate(0u,1u,false),q=starter42::predict(0u);
     require(p.pid==q.pid&&p.ivs==q.ivs,"wild Method1 parity");
@@ -103,7 +106,11 @@ static int self_test(){
             seed=starter42::next(starter42::next(seed));
         }
     }
-    std::cout<<"WILD_SELF_TEST method_shapes=6 nature_models=25 status=PASS (synthetic only)"<<std::endl;return 0;
+    starter42::HuntProfile filter;filter.minimum={28u,27u,19u,13u,17u,24u};filter.maximum=filter.minimum;filter.nature=22u;
+    Pair exact{22u,28u|(27u<<5u)|(19u<<10u)|(24u<<15u)|(13u<<20u)|(17u<<25u)};
+    require(target_fits(exact,filter,128u)&&!target_fits(exact,filter,129u),"wild total IV threshold");
+    require(!target_fits({23u,exact.ivs},filter,0u)&&!target_fits({22u,exact.ivs^1u},filter,0u),"wild nature and exact IV rejection");
+    std::cout<<"WILD_SELF_TEST method_shapes=6 nature_models=25 competitive_filter=PASS status=PASS (synthetic only)"<<std::endl;return 0;
 }
 struct Trial{
     U frames=0,mainDraws=0,encDraws=0,mainStart=0,mainEnd=0,encStart=0,encEnd=0,flags=0;
@@ -274,7 +281,11 @@ static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const 
     return out;
 }
 // B51: prefilter on shiny-capable main-RNG windows before walking.
-struct SearchOptions{U horizon=32768u,attemptLimit=2048u,replayDelay=0xffffffffu,species=0u,startDelay=0u;};
+struct SearchOptions{
+    U horizon=32768u,attemptLimit=2048u,replayDelay=0xffffffffu,species=0u,startDelay=0u,minimumTotal=0u;
+    starter42::HuntProfile profile;
+    SearchOptions(){profile.minimum.fill(0u);profile.maximum.fill(31u);profile.nature=25u;}
+};
 struct IdlePrefix{U frames=0,draws=0,encDraws=0,encChanges=0,mainStart=0,encStart=0;};
 static bool prefix_replay(const Trial& branch,const Trial& full,const IdlePrefix& idle){
     if(!branch.observed||!full.observed||!starter42::same(branch.mon,full.mon)||
@@ -350,14 +361,56 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
     for(U i=0;i<=65536u;++i){if(starter42::is_shiny(starter42::predict(seed).pid,ot))brute.push_back(i);seed=starter42::next(seed);}
     auto stop=std::upper_bound(offsets.begin(),offsets.end(),65536u);
     require(std::vector<U>(offsets.begin(),stop)==brute,"wild shiny index bounded parity");
-    std::cout<<"WILD_SEARCH_INDEX full_period_shiny_offsets="<<offsets.size()<<" bounded_parity=match seconds="
+    const auto fullShinyCount=offsets.size();
+    std::cout<<"WILD_SEARCH_INDEX full_period_shiny_offsets="<<fullShinyCount<<" bounded_parity=match seconds="
         <<std::chrono::duration<double>(Clock::now()-indexStart).count()<<std::endl;
+    // Nature/IV constraints are mathematically applied before any movement.
+    // Keep an offset when ANY supported method can satisfy every constraint.
+    // Species cannot be inferred from the PID/IV state alone.
+    auto profileStart=Clock::now();
+    std::array<uint64_t,3> byMethod{};
+    uint64_t qualifiedRecords=0;
+    std::vector<U> qualified;qualified.reserve(offsets.size());
+    constexpr U methods[]={1u,2u,4u};
+    for(U offset:offsets){
+        U pre=starter42::jump(main,offset);bool any=false;
+        for(U k=0;k<3u;++k){
+            auto p=candidate(pre,methods[k],false);
+            if(target_fits(p,opt.profile,opt.minimumTotal)){++byMethod[k];++qualifiedRecords;any=true;}
+        }
+        if(any)qualified.push_back(offset);
+    }
+    // Independently enumerate the same bounded slice without using the index.
+    std::vector<U> profileBrute;seed=main;
+    for(U i=0;i<=65536u;++i){
+        if(starter42::is_shiny(starter42::predict(seed).pid,ot)){
+            bool any=false;
+            for(U method:methods)if(target_fits(candidate(seed,method,false),opt.profile,opt.minimumTotal))any=true;
+            if(any)profileBrute.push_back(i);
+        }
+        seed=starter42::next(seed);
+    }
+    auto qualifiedStop=std::upper_bound(qualified.begin(),qualified.end(),65536u);
+    require(std::vector<U>(qualified.begin(),qualifiedStop)==profileBrute,"wild competitive index bounded parity");
+    offsets.swap(qualified);
+    std::cout<<"WILD_PROFILE nature="<<opt.profile.nature<<" min_total="<<opt.minimumTotal<<" species="<<opt.species<<" order=HP,Atk,Def,SpA,SpD,Spe";
+    for(U k=0;k<6u;++k)std::cout<<" iv"<<k<<"="<<opt.profile.minimum[k]<<":"<<opt.profile.maximum[k];
+    std::cout<<std::endl;
+    std::cout<<"WILD_PROFILE_INDEX shiny_offsets="<<fullShinyCount<<" qualified_offsets="<<offsets.size()
+        <<" qualified_method_records="<<qualifiedRecords<<" H1="<<byMethod[0]<<" H2="<<byMethod[1]<<" H4="<<byMethod[2]
+        <<" bounded_parity=match seconds="<<std::chrono::duration<double>(Clock::now()-profileStart).count()
+        <<" status="<<(offsets.empty()?"IMPOSSIBLE_IN_SUPPORTED_PID_IV_MODEL":"FEASIBLE_IN_SUPPORTED_PID_IV_MODEL")
+        <<" (not species or practical reachability)"<<std::endl;
+    if(offsets.empty()){
+        std::cout<<"WILD_TARGET_SUMMARY status=NO_MATHEMATICAL_PROFILE_MATCH (supported low-high H1/H2/H4 only)"<<std::endl;
+        return 0;
+    }
     std::vector<uint8_t> snapshot(c->stateSize(c));
     Instance screeningCore(rom,-1,state,bios,true);
     bool fastScreen=true;U screenChecks=0,screenMatches=0,screened=0,fullRuns=0;
     uint64_t screenFrames=0,controlEarlyFrames=0,controlFullFrames=0;
     U tested=0,eligible=0,filtered=0,observed=0,outside=0,controls=0,controlMatches=0,shinySeen=0;
-    U lastDelay=0,rejectedSpecies=0;bool verified=false,invalid=false;auto begin=Clock::now();
+    U lastDelay=0,rejectedSpecies=0,rejectedProfile=0;bool verified=false,invalid=false;auto begin=Clock::now();
     bool direct=opt.replayDelay!=0xffffffffu;
     require(opt.startDelay<=opt.horizon,"resume delay exceeds horizon");
     require(!direct||opt.replayDelay<=opt.horizon,"direct replay delay exceeds horizon");
@@ -408,7 +461,10 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                 std::vector<WindowPick> frozen;
                 for(auto it=first;it!=last;++it){
                     U offset=*it-idle.draws,pre=starter42::jump(main,offset);
-                    for(U method:{1u,2u,4u})frozen.push_back({offset,candidate(pre,method,false)});
+                    for(U method:{1u,2u,4u}){
+                        auto p=candidate(pre,method,false);
+                        if(target_fits(p,opt.profile,opt.minimumTotal))frozen.push_back({offset,p});
+                    }
                 }
                 for(U cadence:{16u,32u}){
                     if(tested>=opt.attemptLimit)break;
@@ -437,10 +493,13 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                         if(starter42::is_shiny(t.mon.pid,ot)){
                             ++shinySeen;
                             if(opt.species&&t.mon.species!=opt.species){++rejectedSpecies;continue;}
+                            if(!target_fits({t.mon.pid,t.mon.ivs},opt.profile,opt.minimumTotal)){
+                                ++rejectedProfile;continue;
+                            }
                             bool predicted=matches_window(frozen,t);
                             std::cout<<"WILD_TARGET_CANDIDATE delay="<<delay<<" cadence="<<cadence<<" species="<<t.mon.species
                                 <<" level="<<t.mon.level<<" nature="<<t.mon.pid%25u<<" frozen_window_match="<<predicted
-                                <<" predicted_records="<<frozen.size()<<" shiny=1";starter42::log_ivs(t.mon.ivs);std::cout<<std::endl;
+                                <<" predicted_records="<<frozen.size()<<" shiny=1 meets_profile=1";starter42::log_ivs(t.mon.ivs);std::cout<<std::endl;
                             auto full=run(rom,state,bios,delay,axis,cadence,0);
                             bool repeat=prefix_replay(t,full,idle);
                             InstructionForecast f{};bool traceOk=false;
@@ -456,11 +515,13 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                                     log_target_trace(legacy,6u);
                                 }
                             }
-                            verified=predicted&&repeat&&traceOk;
+                            bool actualProfile=full.observed&&target_fits({full.mon.pid,full.mon.ivs},opt.profile,opt.minimumTotal)
+                                &&(!opt.species||full.mon.species==opt.species);
+                            verified=predicted&&repeat&&traceOk&&actualProfile;
                             std::cout<<"WILD_TARGET_VERIFY delay="<<delay<<" cadence="<<cadence<<" prewalk_candidate_match="<<predicted
                                 <<" original_checkpoint_replay="<<repeat<<" native_entry_forecast="<<traceOk
                                 <<" baseline_match="<<f.baselineMatch<<" expanded_match="<<f.expandedMatch
-                                <<" actual_shiny="<<starter42::is_shiny(full.mon.pid,ot)<<" status="<<(verified?"VERIFIED":"UNVERIFIED")<<std::endl;
+                                <<" actual_profile_match="<<actualProfile<<" actual_shiny="<<(full.observed&&starter42::is_shiny(full.mon.pid,ot))<<" status="<<(verified?"VERIFIED":"UNVERIFIED")<<std::endl;
                             if(!verified)invalid=true;
                             break;
                         }
@@ -477,7 +538,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
     const char* status=verified?"VERIFIED":invalid?"VALIDATION_FAILED":tested>=opt.attemptLimit?"ATTEMPT_LIMIT":"NO_TARGET_IN_SEARCH";
     std::cout<<"WILD_TARGET_SUMMARY status="<<status<<" last_delay="<<lastDelay<<" eligible_delays="<<eligible
         <<" filtered_delays="<<filtered<<" native_attempts="<<tested<<" observed="<<observed<<" shiny_seen="<<shinySeen
-        <<" outside_window_or_ambiguous="<<outside<<" species_rejected="<<rejectedSpecies<<" idle_controls="<<controls<<" idle_controls_matched="<<controlMatches
+        <<" outside_window_or_ambiguous="<<outside<<" species_rejected="<<rejectedSpecies<<" profile_rejected="<<rejectedProfile<<" idle_controls="<<controls<<" idle_controls_matched="<<controlMatches
         <<" seconds="<<std::chrono::duration<double>(Clock::now()-begin).count()
         <<" (bounded prefilter plus native input testing; no live save or memory edits)"<<std::endl;
     std::cout<<"WILD_SCREEN_SUMMARY checks="<<screenChecks<<" matched="<<screenMatches<<" early_attempts="<<screened
@@ -490,7 +551,10 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     self_test();
     require(rom.size()==16u*1024u*1024u&&starter42::crc(rom)==0x84ee4776u,"B49 wild probe requires clean English FireRed v1.1");
     require(!state.empty(),"wild probe requires raw overworld checkpoint");
-    std::cout<<"WILD_PROBE B54 FireRed v1.1 resumed search and early screening, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
+    require(options.profile.nature<=25u&&options.minimumTotal<=186u,"invalid wild profile");
+    for(U i=0;i<6u;++i)require(options.profile.minimum[i]<=options.profile.maximum[i]&&options.profile.maximum[i]<=31u,"invalid wild IV range");
+    std::cout<<"WILD_CHECKPOINT bytes="<<state.size()<<" crc32="<<std::hex<<std::setw(8)<<std::setfill('0')<<starter42::crc(state)<<std::dec<<std::setfill(' ')<<std::endl;
+    std::cout<<"WILD_PROBE B55 FireRed v1.1 competitive wild shiny targeting, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
     constexpr const char* names[]={"H1_lowhigh","H1_highlow","H2_lowhigh","H2_highlow","H4_lowhigh","H4_highlow"};
     U observed=0,repeated=0,correlated=0,encContinuous=0;std::vector<Mon> unique;
     std::array<U,6> totals{};

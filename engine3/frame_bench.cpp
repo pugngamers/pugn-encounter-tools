@@ -1469,6 +1469,14 @@ int main(int argc,char** argv) try{
         else if(a=="--wild-replay-delay")wildOptions.replayDelay=number(val,0,131072);
         else if(a=="--wild-start-delay")wildOptions.startDelay=number(val,0,131072);
         else if(a=="--wild-species")wildOptions.species=number(val,0,411);
+        else if(a=="--wild-nature")wildOptions.profile.nature=number(val,0,25);
+        else if(a=="--wild-min-total")wildOptions.minimumTotal=number(val,0,186);
+        else if(a=="--wild-min-ivs"||a=="--wild-max-ivs"){
+            auto& arr=a=="--wild-min-ivs"?wildOptions.profile.minimum:wildOptions.profile.maximum;
+            std::istringstream in(val);std::string part;
+            for(auto& v:arr){require(bool(std::getline(in,part,',')),"supply six comma-separated wild IVs");v=number(part,0,31);}
+            require(in.eof()&&!val.empty()&&val.back()!=',',"supply exactly six wild IVs");
+        }
         else if(a=="--target-nature"){huntProfile.nature=number(val,0,25);customProfile=true;}
         else if(a=="--target-horizon"){huntProfile.horizon=number(val,257,262144);customProfile=true;}
         else if(a=="--target-min-ivs"||a=="--target-max-ivs"){
