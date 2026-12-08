@@ -1,4 +1,4 @@
-name: PugN 3.0 B45 checkpoint-relative starter prediction and bounded target
+name: PugN 3.0 B46 competitive starter target and exact spread feasibility
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -30,8 +30,8 @@ jobs:
       - name: Native fixture to WARP consecutive replay
         shell: pwsh
         run: |
-          $tmp = Join-Path $env:RUNNER_TEMP 'pugn-b45-fixture.bin'
-          $out = Join-Path $env:RUNNER_TEMP 'pugn-b45-readback.bin'
+          $tmp = Join-Path $env:RUNNER_TEMP 'pugn-b46-fixture.bin'
+          $out = Join-Path $env:RUNNER_TEMP 'pugn-b46-readback.bin'
           try {
             & build-engine3/Release/pugn_frame_bench.exe --self-test --capture-replay $tmp
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -50,7 +50,7 @@ jobs:
           Copy-Item engine3/frame_bench.cpp dist-engine3
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B45-Windows-ROM-replay
+          name: PugN-3.0-B46-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:

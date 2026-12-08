@@ -53,6 +53,33 @@ static bool starter(const Mon& m){return m.valid&&m.level==5u&&(m.species==1u||m
 static U advance(U seed,U n){while(n--)seed=next(seed);return seed;}
 static bool is_shiny(U pid,U ot){return ((pid&65535u)^(pid>>16u)^(ot&65535u)^(ot>>16u))<8u;}
 static U iv_total(U ivs){U sum=0;for(U i=0;i<6u;++i)sum+=(ivs>>(5u*i))&31u;return sum;}
+static U previous(U seed){return (seed-0x6073u)*0xeeb9eb65u;}
+static bool meets_ivs(U ivs,const std::array<U,6>& minima){
+    for(U i=0;i<6u;++i)if(((ivs>>(5u*i))&31u)<minima[i])return false;
+    return true;
+}
+static void log_ivs(U ivs){
+    std::cout<<" hp="<<(ivs&31u)<<" atk="<<((ivs>>5u)&31u)<<" def="<<((ivs>>10u)&31u)
+        <<" spe="<<((ivs>>15u)&31u)<<" spa="<<((ivs>>20u)&31u)<<" spd="<<((ivs>>25u)&31u);
+}
+struct ExactSpread {U total=0,shiny=0;std::array<U,25> shinyNatures{};};
+// Exhaust every possible state at the first IV draw with the required 15 bits.
+// The upper ignored bit and lower 16 bits are free: exactly 131072 states.
+// The bijective LCRNG determines the preceding PID and subsequent IV draw.
+static ExactSpread exact_spread(U ivs,U ot){
+    ExactSpread result;
+    U first=ivs&32767u,second=(ivs>>15u)&32767u;
+    for(U top:{0u,1u})for(U lo=0u;lo<65536u;++lo){
+        U state=((first|(top<<15u))<<16u)|lo;
+        if(((next(state)>>16u)&32767u)!=second)continue;
+        U seed=previous(previous(previous(state)));
+        Pair p=predict(seed);
+        require(p.ivs==ivs,"inverse spread roundtrip mismatch");
+        ++result.total;
+        if(is_shiny(p.pid,ot)){++result.shiny;++result.shinyNatures[p.pid%25u];}
+    }
+    return result;
+}
 static bool distance(U from,U to,U& draws){
     // Actual frame boundary must be reachable by <=4096 standard RNG draws.
     for(U d=0;d<=4096u;++d){if(from==to){draws=d;return true;}from=next(from);}
@@ -89,6 +116,14 @@ static int self_test(){
     }while(std::next_permutation(permutation.begin(),permutation.end()));
     require(pid==24u,"permutation test count");
     U d=0;require(distance(0u,advance(0u,4096u),d)&&d==4096u&&!distance(0u,advance(0u,4097u),d),"distance boundary");
+    for(U seed:{0u,1u,0xffffffffu,0x12345678u})
+        require(previous(next(seed))==seed&&next(previous(seed))==seed,"RNG inverse vector");
+    auto perfect=exact_spread(0x3fffffffu,0u);
+    require(perfect.total>0u&&perfect.total<=131072u,"perfect spread inverse count");
+    auto generated=predict(0u);U testOt=(generated.pid&65535u)^(generated.pid>>16u);
+    auto generatedSpread=exact_spread(generated.ivs,testOt);
+    require(generatedSpread.shiny>0u&&generatedSpread.shinyNatures[generated.pid%25u]>0u,"known shiny spread missing");
+    require(meets_ivs(0x3fffffffu,{31u,31u,31u,31u,31u,31u})&&!meets_ivs(0u,{1u,0u,0u,0u,0u,0u}),"minimum IV filter vector");
     auto target=predict(advance(0u,17u));Mon m;m.valid=true;m.pid=target.pid;m.ivs=target.ivs;
     auto found=locate(0u,21u,m);
     require(found.count==1u&&found.offset==17u&&locate(0u,20u,m).count==0u,"candidate range boundary");
@@ -137,7 +172,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     const U hash=crc(rom);
     require(hash==0xdd88761cu||hash==0x84ee4776u,"Requires unmodified English FireRed v1.0 or v1.1 (CRC32 DD88761C or 84EE4776)");
     require(!state.empty(),"B42 requires raw native checkpoint at starter confirmation");
-    std::cout<<"STARTER_PROBE B45 checkpoint-relative prospective prediction and bounded target test\n";
+    std::cout<<"STARTER_PROBE B46 competitive starter target and exact spread feasibility\n";
     std::cout<<"STARTER_ROM revision="<<(hash==0xdd88761cu?"1.0":"1.1")<<std::endl;
     U observed=0,matched=0,repeated=0,forecasts=0,forecastMatches=0,baseOffset=0;
     Trial root{};bool calibrated=false;std::vector<Mon> unique;
@@ -182,32 +217,72 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         <<" status="<<(ready?"PREDICTIVE":repeated!=observed?"REPLAY_MISMATCH":"INCONCLUSIVE")
         <<" (two calibration points; nine separate holdouts; no save writes)"<<std::endl;
     if(!ready){std::cout<<"TARGET_SUMMARY status=SKIPPED reason=holdout_gate\n";return repeated!=observed?2:0;}
-    // Enumerate only the fixed bounded delay model; reachability still requires real input.
-    // Prefer the earliest predicted shiny after the holdouts, else best IV sum.
-    constexpr U low=257u,high=16384u;
-    U seed=advance(root.startSeed,baseOffset+low),shinyCount=0,firstShiny=0,bestDelay=low,bestScore=0;
+    // Full-period mathematical feasibility of exact IV spreads, independent
+    // of timing. No assertion that these states are practically reachable.
+    for(const auto& s:std::vector<std::pair<const char*,U>>{
+        {"six_perfect",0x3fffffffu},
+        {"special_attacker_zero_atk",0x3fffffffu&~(31u<<5u)},
+        {"trick_room_zero_spe",0x3fffffffu&~(31u<<15u)}}){
+        auto begin=Clock::now();auto found=exact_spread(s.second,root.mon.ot);
+        std::cout<<"SPREAD_FEASIBILITY profile="<<s.first<<" states_examined=131072 all_pid_matches="<<found.total
+            <<" shiny_matches="<<found.shiny<<" adamant_shiny="<<found.shinyNatures[3]
+            <<" modest_shiny="<<found.shinyNatures[15]<<" jolly_shiny="<<found.shinyNatures[13]
+            <<" timid_shiny="<<found.shinyNatures[10]
+            <<" seconds="<<std::chrono::duration<double>(Clock::now()-begin).count()
+            <<" scope=full_lcrng_period_method1_not_reachability"<<std::endl;
+    }
+    constexpr U low=257u,high=65536u;
+    struct Profile{const char* name;U nature;std::array<U,6> minima;U minTotal;bool shiny;U matches=0,delay=0,score=0;};
+    std::vector<Profile> profiles={
+        {"any_shiny",25u,{0,0,0,0,0,0},0u,true},
+        {"shiny_iv120",25u,{0,0,0,0,0,0},120u,true},
+        {"shiny_jolly",13u,{0,0,0,0,0,0},0u,true},
+        {"shiny_adamant",3u,{0,0,0,0,0,0},0u,true},
+        {"shiny_physical",25u,{0,31,0,31,0,0},0u,true},
+        {"shiny_special",25u,{0,0,0,31,31,0},0u,true},
+        {"shiny_six_perfect",25u,{31,31,31,31,31,31},186u,true},
+        {"any_highest_iv",25u,{0,0,0,0,0,0},0u,false}
+    };
+    auto searchStart=Clock::now();
+    U seed=advance(root.startSeed,baseOffset+low),firstShiny=0;
     for(U delay=low;delay<=high;++delay){
-        auto p=predict(seed);
-        if(is_shiny(p.pid,root.mon.ot)){++shinyCount;if(!firstShiny)firstShiny=delay;}
-        U score=iv_total(p.ivs);
-        if(delay==low||score>bestScore){bestScore=score;bestDelay=delay;}
+        auto p=predict(seed);bool shiny=is_shiny(p.pid,root.mon.ot);U score=iv_total(p.ivs);
+        if(shiny&&!firstShiny)firstShiny=delay;
+        for(auto& f:profiles){
+            if((f.shiny&&!shiny)||(f.nature!=25u&&p.pid%25u!=f.nature)||score<f.minTotal||!meets_ivs(p.ivs,f.minima))continue;
+            ++f.matches;if(!f.delay||score>f.score){f.delay=delay;f.score=score;}
+        }
         seed=next(seed);
     }
-    U target=firstShiny?firstShiny:bestDelay;
+    std::cout<<"PROFILE_SEARCH horizon_start="<<low<<" horizon_end="<<high<<" modeled_delays="<<high-low+1u
+        <<" seconds="<<std::chrono::duration<double>(Clock::now()-searchStart).count()
+        <<" earliest_shiny_delay="<<firstShiny<<std::endl;
+    for(const auto& f:profiles){
+        std::cout<<"PROFILE_RESULT name="<<f.name<<" matches="<<f.matches<<" best_delay="<<f.delay<<" best_iv_total="<<f.score;
+        if(f.delay){auto p=predict(advance(root.startSeed,baseOffset+f.delay));std::cout<<" nature="<<p.pid%25u;log_ivs(p.ivs);}
+        std::cout<<std::endl;
+    }
+    // Test the strongest predicted shiny by IV sum, earliest delay on ties.
+    // If no shiny in range, verify highest-IV nonshiny instead.
+    const Profile& chosen=profiles.front().matches?profiles.front():profiles.back();
+    U target=chosen.delay;require(target>=low&&target<=high,"target outside bounded horizon");
     Pair wanted=predict(advance(root.startSeed,baseOffset+target));
     std::cout<<"TARGET_PLAN horizon_start="<<low<<" horizon_end="<<high<<" modeled_delays="<<high-low+1u
-        <<" predicted_shiny_count="<<shinyCount<<" selected_delay="<<target<<" predicted_offset="<<baseOffset+target
+        <<" predicted_shiny_count="<<profiles.front().matches<<" selected_delay="<<target<<" predicted_offset="<<baseOffset+target
         <<" predicted_shiny="<<is_shiny(wanted.pid,root.mon.ot)<<" predicted_nature="<<wanted.pid%25u
-        <<" predicted_iv_total="<<iv_total(wanted.ivs)<<" selection="<<(firstShiny?"earliest_shiny":"highest_iv_total")<<std::endl;
-    auto t=run(rom,state,target,true,baseOffset,bios);
+        <<" predicted_iv_total="<<iv_total(wanted.ivs)<<" selection="<<(chosen.shiny?"highest_iv_shiny":"highest_iv_total");
+    log_ivs(wanted.ivs);std::cout<<std::endl;
+    auto executeStart=Clock::now();auto t=run(rom,state,target,true,baseOffset,bios);
+    double executeSeconds=std::chrono::duration<double>(Clock::now()-executeStart).count();
     bool exact=t.forecastMatch&&match(wanted,t.mon)&&t.startSeed==root.startSeed&&
         t.mon.ot==root.mon.ot&&t.mon.species==root.mon.species;
-    bool replayMatch=false;
-    if(exact){auto r=run(rom,state,target,true,baseOffset,bios);replayMatch=replay(t,r);}
+    bool replayMatch=false;double replaySeconds=0;
+    if(exact){auto begin=Clock::now();auto r=run(rom,state,target,true,baseOffset,bios);replaySeconds=std::chrono::duration<double>(Clock::now()-begin).count();replayMatch=replay(t,r);}
     std::cout<<"TARGET_SUMMARY delay="<<target<<" observed="<<t.observed<<" continuous="<<t.continuous
-        <<" candidate_matches="<<t.found.count<<" exact_prediction="<<exact<<" replay_match="<<replayMatch;
-    if(t.observed)std::cout<<" actual_shiny="<<is_shiny(t.mon.pid,t.mon.ot)<<" actual_nature="<<t.mon.pid%25u
-        <<" actual_iv_total="<<iv_total(t.mon.ivs);
+        <<" candidate_matches="<<t.found.count<<" exact_prediction="<<exact<<" replay_match="<<replayMatch
+        <<" execution_seconds="<<executeSeconds<<" replay_seconds="<<replaySeconds;
+    if(t.observed){std::cout<<" actual_shiny="<<is_shiny(t.mon.pid,t.mon.ot)<<" actual_nature="<<t.mon.pid%25u
+        <<" actual_iv_total="<<iv_total(t.mon.ivs);log_ivs(t.mon.ivs);}
     std::cout<<" status="<<(exact&&replayMatch?"VERIFIED":"MISS")<<" (disposable native instance only; no save writes)"<<std::endl;
     return exact&&!replayMatch?2:0;
 }
