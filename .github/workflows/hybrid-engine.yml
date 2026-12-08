@@ -1,4 +1,4 @@
-name: PugN 3.0 B49 FireRed wild dual RNG observation
+name: PugN 3.0 B49.1 FireRed wild dual RNG observation
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -51,7 +51,7 @@ jobs:
           Copy-Item engine3/frame_bench.cpp dist-engine3
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B49-Windows-ROM-replay
+          name: PugN-3.0-B49.1-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:

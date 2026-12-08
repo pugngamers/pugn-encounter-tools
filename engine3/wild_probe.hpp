@@ -28,7 +28,7 @@ static Pair candidate(U seed,U method,bool reverse){
 }
 struct Hit {U count=0,offset=0;};
 using Hits=std::array<Hit,6>;
-static Hits locate(U seed,U draws,const Mon& m){
+static Hits locate_wild_candidates(U seed,U draws,const Mon& m){
     Hits result{};constexpr U methods[]={1u,2u,4u};
     for(U i=0;i<draws;++i){
         for(U k=0;k<6u;++k){
@@ -52,7 +52,7 @@ static int self_test(){
         U seed=starter42::jump(0x12345678u,17u);
         auto v=candidate(seed,method,rev);
         Mon m;m.valid=true;m.pid=v.pid;m.ivs=v.ivs;
-        auto hits=locate(0x12345678u,22u,m);
+        auto hits=locate_wild_candidates(0x12345678u,22u,m);
         U k=(method==1u?0u:method==2u?2u:4u)+(rev?1u:0u);
         require(hits[k].count==1u&&hits[k].offset==17u,"wild candidate scan");
     }
@@ -94,7 +94,7 @@ static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
             if(m.valid&&!starter42::same(m,stale)){
                 if(starter42::same(m,pending)){
                     t.observed=true;t.mon=m;
-                    if(t.mainOk)t.hits=locate(t.mainStart,t.mainDraws,m);
+                    if(t.mainOk)t.hits=locate_wild_candidates(t.mainStart,t.mainDraws,m);
                     return t;
                 }
                 pending=m;
