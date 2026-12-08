@@ -217,19 +217,154 @@ static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const 
     }
     return out;
 }
-static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::vector<uint8_t>& bios,U axis){
+// B51: prefilter on shiny-capable main-RNG windows before walking.
+struct SearchOptions{U horizon=32768u,attemptLimit=2048u;};
+struct IdlePrefix{U frames=0,draws=0,encDraws=0,encChanges=0,mainStart=0,encStart=0;};
+static bool prefix_replay(const Trial& branch,const Trial& full,const IdlePrefix& idle){
+    if(!branch.observed||!full.observed||!starter42::same(branch.mon,full.mon)||
+        !branch.mainOk||!branch.encOk||!full.mainOk||!full.encOk||
+        full.mainStart!=idle.mainStart||full.encStart!=idle.encStart||
+        full.mainEnd!=branch.mainEnd||full.encEnd!=branch.encEnd||
+        full.frames!=idle.frames+branch.frames||full.mainDraws!=idle.draws+branch.mainDraws||
+        full.encDraws!=idle.encDraws+branch.encDraws||full.encChanges!=idle.encChanges+branch.encChanges||
+        full.firstValid!=idle.frames+branch.firstValid||full.flags!=branch.flags)return false;
+    // Compare unique PID/IV correlations with offsets adjusted to original start.
+    for(U k=0;k<6u;++k){
+        if(branch.hits[k].count!=full.hits[k].count)return false;
+        if(branch.hits[k].count&&full.hits[k].offset!=idle.draws+branch.hits[k].offset)return false;
+    }
+    return true;
+}
+static std::vector<U> shiny_offsets(U origin,U ot){
+    std::vector<U> offsets;offsets.reserve(530000u);
+    U tx=(ot&65535u)^(ot>>16u);
+    auto visit=[&](U first){
+        U pre=starter42::previous(first);
+        require(starter42::is_shiny(starter42::predict(pre).pid,ot),"wild shiny prefix false positive");
+        offsets.push_back(starter42::cycle_distance(origin,pre));
+    };
+    for(U lo=0;lo<65536u;++lo)starter42::enumerate_low(lo,tx,visit);
+    std::sort(offsets.begin(),offsets.end());
+    require(std::adjacent_find(offsets.begin(),offsets.end())==offsets.end(),"wild shiny offset duplicate");
+    return offsets;
+}
+struct WindowPick{U offset=0;Pair value{};};
+static bool matches_window(const std::vector<WindowPick>& candidates,const Trial& t){
+    if(!t.observed||!t.mainOk)return false;
+    for(U k:{0u,2u,4u})if(t.hits[k].count==1u)
+        for(const auto& p:candidates)
+            if(p.offset==t.hits[k].offset&&starter42::match(p.value,t.mon))return true;
+    return false;
+}
+static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
+        const std::vector<uint8_t>& bios,U axis,U ot,const SearchOptions& opt){
+    constexpr U window=512u;
+    Instance idleCore(rom,0,state,bios,true);auto* c=idleCore.core;
+    IdlePrefix idle{};idle.mainStart=c->rawRead32(c,starter42::rngAddr,0);idle.encStart=c->rawRead32(c,encAddr,0);
+    U main=idle.mainStart,enc=idle.encStart;
+    auto indexStart=Clock::now();auto offsets=shiny_offsets(main,ot);
+    // Independently check the sorted index over a contiguous initial slice.
+    std::vector<U> brute;U seed=main;
+    for(U i=0;i<=65536u;++i){if(starter42::is_shiny(starter42::predict(seed).pid,ot))brute.push_back(i);seed=starter42::next(seed);}
+    auto stop=std::upper_bound(offsets.begin(),offsets.end(),65536u);
+    require(std::vector<U>(offsets.begin(),stop)==brute,"wild shiny index bounded parity");
+    std::cout<<"WILD_SEARCH_INDEX full_period_shiny_offsets="<<offsets.size()<<" bounded_parity=match seconds="
+        <<std::chrono::duration<double>(Clock::now()-indexStart).count()<<std::endl;
+    std::vector<uint8_t> snapshot(c->stateSize(c));
+    U tested=0,eligible=0,filtered=0,observed=0,outside=0,controls=0,controlMatches=0,shinySeen=0;
+    U lastDelay=0;bool verified=false,invalid=false;auto begin=Clock::now();
+    std::cout<<"WILD_SEARCH_PLAN horizon="<<opt.horizon<<" max_native_attempts="<<opt.attemptLimit
+        <<" candidate_draw_window=0:"<<window<<" cadences=16,32 (heuristic; not exhaustive reachability)"<<std::endl;
+    for(U delay=0;delay<=opt.horizon;++delay){
+        lastDelay=delay;
+        if(delay){
+            c->setKeys(c,0);idleCore.frame();++idle.frames;
+            U m=c->rawRead32(c,starter42::rngAddr,0),e=c->rawRead32(c,encAddr,0),d=0;
+            if(!starter42::distance(main,m,d)||idle.draws>0xffffffffu-window-d){invalid=true;break;}
+            idle.draws+=d;
+            if(!enc_distance(enc,e,d)){invalid=true;break;}
+            idle.encDraws+=d;if(e!=enc)++idle.encChanges;
+            main=m;enc=e;
+        }
+        if(battle(c)||!field(c)){invalid=true;break;}
+        bool control=delay==0u||delay==3u||delay==47u||delay==256u||delay==1024u;
+        auto first=std::lower_bound(offsets.begin(),offsets.end(),idle.draws);
+        auto last=std::upper_bound(first,offsets.end(),idle.draws+window);
+        if(first==last)++filtered;else ++eligible;
+        if(control||first!=last){
+            require(c->saveState(c,snapshot.data()),"idle checkpoint snapshot failed");
+            if(control){
+                auto branch=run(rom,snapshot,bios,0u,axis,16u,-1);
+                auto full=run(rom,state,bios,delay,axis,16u,0);
+                bool ok=prefix_replay(branch,full,idle)&&branch.mainStart==main&&branch.encStart==enc&&branch.mon.ot==ot;
+                ++controls;if(ok)++controlMatches;
+                std::cout<<"WILD_IDLE_CONTROL delay="<<delay<<" parity="<<ok<<" branch_frames="<<branch.frames
+                    <<" native_full_frames="<<full.frames<<std::endl;
+                if(!ok){invalid=true;break;}
+            }
+            if(first!=last){
+                std::vector<WindowPick> frozen;
+                for(auto it=first;it!=last;++it){
+                    U offset=*it-idle.draws,pre=starter42::jump(main,offset);
+                    for(U method:{1u,2u,4u})frozen.push_back({offset,candidate(pre,method,false)});
+                }
+                for(U cadence:{16u,32u}){
+                    if(tested>=opt.attemptLimit)break;
+                    ++tested;auto t=run(rom,snapshot,bios,0u,axis,cadence,-1);
+                    if(t.observed){
+                        ++observed;
+                        if(t.mon.ot!=ot||t.mainStart!=main||t.encStart!=enc||!t.mainOk||!t.encOk){invalid=true;break;}
+                        U hits=0,offset=0;
+                        for(U k:{0u,2u,4u}){hits+=t.hits[k].count;if(t.hits[k].count)offset=t.hits[k].offset;}
+                        if(hits!=1u||offset>window)++outside;
+                        if(starter42::is_shiny(t.mon.pid,ot)){
+                            ++shinySeen;bool predicted=matches_window(frozen,t);
+                            std::cout<<"WILD_TARGET_CANDIDATE delay="<<delay<<" cadence="<<cadence<<" species="<<t.mon.species
+                                <<" level="<<t.mon.level<<" nature="<<t.mon.pid%25u<<" frozen_window_match="<<predicted
+                                <<" predicted_records="<<frozen.size()<<" shiny=1";starter42::log_ivs(t.mon.ivs);std::cout<<std::endl;
+                            auto full=run(rom,state,bios,delay,axis,cadence,0);
+                            bool repeat=prefix_replay(t,full,idle);
+                            auto f=trace_forecast(rom,state,bios,delay,axis,cadence,full);
+                            verified=predicted&&repeat&&f.nativeMatch&&f.identity&&f.baselineMatch;
+                            std::cout<<"WILD_TARGET_VERIFY delay="<<delay<<" cadence="<<cadence<<" prewalk_candidate_match="<<predicted
+                                <<" original_checkpoint_replay="<<repeat<<" native_entry_forecast="<<(f.nativeMatch&&f.identity&&f.baselineMatch)
+                                <<" actual_shiny="<<starter42::is_shiny(full.mon.pid,ot)<<" status="<<(verified?"VERIFIED":"UNVERIFIED")<<std::endl;
+                            if(!verified)invalid=true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if((delay%2048u)==0u||verified||invalid||tested>=opt.attemptLimit){
+            std::cout<<"WILD_SEARCH_PROGRESS idle_delay="<<delay<<" eligible_delays="<<eligible<<" filtered_delays="<<filtered
+                <<" native_attempts="<<tested<<" observed="<<observed<<" outside_window_or_ambiguous="<<outside<<std::endl;
+        }
+        if(verified||invalid||tested>=opt.attemptLimit)break;
+    }
+    const char* status=verified?"VERIFIED":invalid?"VALIDATION_FAILED":tested>=opt.attemptLimit?"ATTEMPT_LIMIT":"NO_TARGET_IN_SEARCH";
+    std::cout<<"WILD_TARGET_SUMMARY status="<<status<<" last_delay="<<lastDelay<<" eligible_delays="<<eligible
+        <<" filtered_delays="<<filtered<<" native_attempts="<<tested<<" observed="<<observed<<" shiny_seen="<<shinySeen
+        <<" outside_window_or_ambiguous="<<outside<<" idle_controls="<<controls<<" idle_controls_matched="<<controlMatches
+        <<" seconds="<<std::chrono::duration<double>(Clock::now()-begin).count()
+        <<" (bounded prefilter plus native input testing; no live save or memory edits)"<<std::endl;
+    return invalid?2:0;
+}
+static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::vector<uint8_t>& bios,U axis,const SearchOptions& options){
     self_test();
     require(rom.size()==16u*1024u*1024u&&starter42::crc(rom)==0x84ee4776u,"B49 wild probe requires clean English FireRed v1.1");
     require(!state.empty(),"wild probe requires raw overworld checkpoint");
-    std::cout<<"WILD_PROBE B50 FireRed v1.1 nature-loop instruction forecasts, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
+    std::cout<<"WILD_PROBE B51 FireRed v1.1 prefiltered wild target search, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
     constexpr const char* names[]={"H1_lowhigh","H1_highlow","H2_lowhigh","H2_highlow","H4_lowhigh","H4_highlow"};
     U observed=0,repeated=0,correlated=0,encContinuous=0;std::vector<Mon> unique;
     std::array<U,6> totals{};
+    U trainerOt=0;bool trainerSet=false,trainerConsistent=true;
     U entries=0,returned=0,referenceMatches=0,baseMatches=0,expandedMatches=0,newTests=0,newMatches=0;
     for(U cadence:{16u,32u})for(U delay:{0u,4u,16u,64u,3u,7u,19u,47u}){
         auto t=run(rom,state,bios,delay,axis,cadence,0);bool repeat=false;U hits=0;
         if(t.observed){
             ++observed;if(t.encOk)++encContinuous;
+            if(!trainerSet){trainerOt=t.mon.ot;trainerSet=true;}else if(trainerOt!=t.mon.ot)trainerConsistent=false;
             if(std::none_of(unique.begin(),unique.end(),[&](const Mon& m){return starter42::same(t.mon,m);}))unique.push_back(t.mon);
             auto r=run(rom,state,bios,delay,axis,cadence,-1);repeat=replay(t,r);if(repeat)++repeated;
             for(U k=0;k<6u;++k){hits+=t.hits[k].count;if(t.hits[k].count)++totals[k];}
@@ -274,6 +409,9 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         <<" headless_repeated="<<repeated<<" encounter_continuous="<<encContinuous
         <<" status="<<(!observed?"NO_ENCOUNTERS":repeated!=observed?"REPLAY_MISMATCH":correlated==observed?"CORRELATED":"PARTIAL")
         <<" (retrospective, no save writes, no shiny target execution)"<<std::endl;
+    if(observed==16u&&repeated==16u&&correlated==16u&&encContinuous==16u&&baseMatches==16u&&trainerConsistent&&trainerSet)
+        return targeted_search(rom,state,bios,axis,trainerOt,options);
+    std::cout<<"WILD_TARGET_SUMMARY status=SKIPPED reason=calibration_gate\n";
     return repeated!=observed?2:0;
 }
 }

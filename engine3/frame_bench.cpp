@@ -1439,7 +1439,7 @@ static unsigned number(const std::string& s,unsigned lo,unsigned hi){
     return (unsigned)n;
 }
 int main(int argc,char** argv) try{
-    bool self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false,wildProbe=false;unsigned wildAxis=0;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult,biosPath;
+    bool self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false,wildProbe=false;unsigned wildAxis=0;wild49::SearchOptions wildOptions;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult,biosPath;
     unsigned frames=12000,warmup=600,trials=3,maxWorkers=24;
     std::string video="all";
     starter42::HuntProfile huntProfile;bool customProfile=false;
@@ -1464,6 +1464,8 @@ int main(int argc,char** argv) try{
         else if(a=="--state")statePath=std::filesystem::path(val);
         else if(a=="--bios")biosPath=std::filesystem::path(val);
         else if(a=="--wild-axis")wildAxis=number(val,0,1);
+        else if(a=="--wild-horizon")wildOptions.horizon=number(val,1024,131072);
+        else if(a=="--wild-attempts")wildOptions.attemptLimit=number(val,2,8192);
         else if(a=="--target-nature"){huntProfile.nature=number(val,0,25);customProfile=true;}
         else if(a=="--target-horizon"){huntProfile.horizon=number(val,257,262144);customProfile=true;}
         else if(a=="--target-min-ivs"||a=="--target-max-ivs"){
@@ -1522,7 +1524,7 @@ int main(int argc,char** argv) try{
         // Fail once before creating many workers.
         Instance validated(rom,-1,state,bios,starterProbe||wildProbe);
     }
-    if(wildProbe){int result=wild49::probe(rom,state,bios,wildAxis);mLogSetDefaultLogger(nullptr);return result;}
+    if(wildProbe){int result=wild49::probe(rom,state,bios,wildAxis,wildOptions);mLogSetDefaultLogger(nullptr);return result;}
     if(starterProbe){
         require(!self&&!traceOnly&&replayOutput.empty(),"choose standalone starter probe");
         int result=starter42::probe(rom,state,bios,huntProfile);mLogSetDefaultLogger(nullptr);return result;
