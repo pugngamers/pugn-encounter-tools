@@ -25,6 +25,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1440,6 +1441,7 @@ int main(int argc,char** argv) try{
     bool self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult,biosPath;
     unsigned frames=12000,warmup=600,trials=3,maxWorkers=24;
     std::string video="all";
+    starter42::HuntProfile huntProfile;bool customProfile=false;
     for(int i=1;i<argc;++i){
         std::string a=argv[i];
         if(a=="--starter-self-test")return starter42::self_test();
@@ -1458,6 +1460,14 @@ int main(int argc,char** argv) try{
         if(a=="--rom")path=std::filesystem::path(val);
         else if(a=="--state")statePath=std::filesystem::path(val);
         else if(a=="--bios")biosPath=std::filesystem::path(val);
+        else if(a=="--target-nature"){huntProfile.nature=number(val,0,25);customProfile=true;}
+        else if(a=="--target-horizon"){huntProfile.horizon=number(val,257,262144);customProfile=true;}
+        else if(a=="--target-min-ivs"||a=="--target-max-ivs"){
+            auto& arr=a=="--target-min-ivs"?huntProfile.minimum:huntProfile.maximum;
+            std::istringstream in(val);std::string part;
+            for(auto& v:arr){require(bool(std::getline(in,part,',')),"supply six comma-separated IVs");v=number(part,0,31);}
+            require(in.eof()&&!val.empty()&&val.back()!=',',"supply exactly six IVs");customProfile=true;
+        }
         else if(a=="--capture-replay")replayOutput=std::filesystem::path(val);
         else if(a=="--verify-handoff")handoffInput=std::filesystem::path(val);
         else if(a=="--handoff-result")handoffResult=std::filesystem::path(val);
@@ -1467,6 +1477,8 @@ int main(int argc,char** argv) try{
         else if(a=="--trials")trials=number(val,1,5);
         else throw std::runtime_error("unknown argument: "+a);
     }
+    require(!customProfile||starterProbe,"target options require --starter-probe");
+    for(unsigned i=0;i<6u;++i)require(huntProfile.minimum[i]<=huntProfile.maximum[i],"IV minimum exceeds maximum");
     require(biosPath.empty()||(starterProbe&&handoffInput.empty()),"--bios is currently for standalone starter probe only");
     if(!handoffInput.empty()){
         require(!handoffResult.empty()&&path.empty()&&statePath.empty()&&replayOutput.empty()&&!traceOnly,"invalid handoff arguments");
@@ -1507,7 +1519,7 @@ int main(int argc,char** argv) try{
     }
     if(starterProbe){
         require(!self&&!traceOnly&&replayOutput.empty(),"choose standalone starter probe");
-        int result=starter42::probe(rom,state,bios);mLogSetDefaultLogger(nullptr);return result;
+        int result=starter42::probe(rom,state,bios,huntProfile);mLogSetDefaultLogger(nullptr);return result;
     }
     if(!replayOutput.empty()){
         require(!traceOnly,"choose trace or replay capture");
