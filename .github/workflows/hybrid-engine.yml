@@ -1,4 +1,4 @@
-name: PugN 3.0 B61.1 FireRed development UI integration
+name: PugN 3.0 B62 FireRed development UI integration
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -21,6 +21,29 @@ jobs:
           persist-credentials: false
       - run: cmake -S engine3 -B build-engine3 -A x64 -DPUGN_WARP_TEST=ON "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DMGBA_SOURCE=${{ github.workspace }}/mgba-reference"
       - run: cmake --build build-engine3 --config Release
+      - uses: actions/checkout@v4
+        with:
+          repository: mgba-emu/mgba
+          ref: 2fb55450610a4d10479a1eed1408f905d79318e3
+          path: mgba-legacy
+          persist-credentials: false
+      - name: Build compatible mGBA 0.10.2 engine
+        shell: pwsh
+        run: |
+          cmake -S engine3 -B build-legacy -A x64 "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DMGBA_SOURCE=${{ github.workspace }}/mgba-legacy"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-legacy --config Release --target pugn_frame_bench
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $legacy = & build-legacy/Release/pugn_frame_bench.exe --bios-identity
+          if ($LASTEXITCODE -ne 0 -or "$legacy" -notmatch 'version=01000007 bios=5a262303') { throw "Unexpected legacy identity: $legacy" }
+          $modern = & build-engine3/Release/pugn_frame_bench.exe --bios-identity
+          if ($LASTEXITCODE -ne 0 -or "$modern" -notmatch 'version=01000007 bios=59fe2303') { throw "Unexpected modern identity: $modern" }
+          Write-Host $legacy
+          Write-Host $modern
+          & build-legacy/Release/pugn_frame_bench.exe --wild-self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build-legacy/Release/pugn_frame_bench.exe --starter-self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile packaged mixed shader
         shell: pwsh
         run: |
@@ -58,15 +81,17 @@ jobs:
           Copy-Item app/intelligent_hunt.py dist-ui/app/
           Copy-Item app/modules/gui/intelligent_hunt.py,app/modules/gui/emulator_controls.py,app/modules/gui/__init__.py dist-ui/app/modules/gui/
           Copy-Item build-engine3/Release/pugn_frame_bench.exe dist-ui/app/intelligent_engine/
+          Copy-Item build-legacy/Release/pugn_frame_bench.exe dist-ui/app/intelligent_engine/pugn_frame_bench_0102.exe
+          Copy-Item mgba-legacy/LICENSE dist-ui/app/intelligent_engine/mGBA-0.10.2-LICENSE.txt
           Copy-Item mgba-reference/LICENSE dist-ui/app/intelligent_engine/mGBA-LICENSE.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B61.1-development-ui-overlay
+          name: PugN-3.0-B62-development-ui-overlay
           path: dist-ui/*
           retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B61.1-Windows-ROM-replay
+          name: PugN-3.0-B62-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:

@@ -6,7 +6,7 @@ import tempfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-from intelligent_hunt import NATURES, check_source, command, verify_result
+from intelligent_hunt import NATURES, check_source, command, verify_result, engine_name
 
 def open_dialog(parent):
     from modules.context import context
@@ -16,6 +16,11 @@ def open_dialog(parent):
     from turbo_worker import ACTIVE
     if ACTIVE or context.bot_mode != "Manual" or not context.profile or not context.emulator:
         messagebox.showinfo("Intelligent hunt","Use a single local profile in Manual mode.",parent=parent)
+        return
+    from cloud_save import load_settings
+    settings=load_settings(context.profile.path)
+    if any(settings.get(k) for k in ("auto_upload","auto_download","restore_once")):
+        messagebox.showinfo("Intelligent hunt","Use a separate local test profile with cloud synchronization disabled.",parent=parent)
         return
     gui = context.gui
     if getattr(gui,"_intelligent_hunt_active",False):
@@ -31,6 +36,12 @@ def open_dialog(parent):
         win = tk.Toplevel(parent)
         win.title("Intelligent hunt — FireRed development preview")
         win.transient(parent)
+        style=ttk.Style(win)
+        bg=style.lookup("TFrame","background") or "#f0f0f0"
+        fg=style.lookup("TLabel","foreground") or "#202020"
+        win.configure(background=bg)
+        style.configure("Intelligent.TLabel",background=bg,foreground=fg)
+        style.configure("Intelligent.TCheckbutton",background=bg,foreground=fg)
         win.columnconfigure(1,weight=1)
         values = {}
         defaults = [
@@ -45,9 +56,9 @@ def open_dialog(parent):
             ("workers","Worker cap (0 = auto)","0"),
             ("replay","Known wild delay (optional)",""),
         ]
-        ttk.Label(win,text="Game pauses while this dialog is open. Stand in clear grass, or choose starter at its Yes confirmation.\nStatic and fishing intelligence remain disabled.",wraplength=550).grid(row=0,column=0,columnspan=2,padx=12,pady=8,sticky="w")
+        ttk.Label(win,style="Intelligent.TLabel",text="Game pauses while this dialog is open. Stand in clear grass, or choose starter at its Yes confirmation.\nStatic and fishing intelligence remain disabled.",wraplength=550).grid(row=0,column=0,columnspan=2,padx=12,pady=8,sticky="w")
         for row,(key,label,default) in enumerate(defaults,1):
-            ttk.Label(win,text=label).grid(row=row,column=0,padx=8,pady=3,sticky="w")
+            ttk.Label(win,style="Intelligent.TLabel",text=label).grid(row=row,column=0,padx=8,pady=3,sticky="w")
             var=tk.StringVar(win,value=default);values[key]=var
             if key in ("mode","nature"):
                 choices=("wild","starter") if key=="mode" else NATURES
@@ -55,14 +66,11 @@ def open_dialog(parent):
             else:
                 ttk.Entry(win,textvariable=var,width=24).grid(row=row,column=1,padx=8,sticky="ew")
         balanced=tk.BooleanVar(win,value=True)
-        ttk.Checkbutton(win,text="Balanced CPU usage (wild)",variable=balanced).grid(row=11,column=0,columnspan=2,sticky="w",padx=8)
+        ttk.Checkbutton(win,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).grid(row=11,column=0,columnspan=2,sticky="w",padx=8)
         status=tk.StringVar(win,value="Choose Start. Original game and battery save are not modified by searching.")
-        ttk.Label(win,textvariable=status,wraplength=550).grid(row=12,column=0,columnspan=2,padx=8,pady=8,sticky="w")
+        ttk.Label(win,style="Intelligent.TLabel",textvariable=status,wraplength=550).grid(row=12,column=0,columnspan=2,padx=8,pady=8,sticky="w")
         result={}
-        cancelled=False
         def close():
-            nonlocal cancelled
-            cancelled=True
             if process is not None and process.poll() is None:
                 process.terminate()
             win.destroy()
@@ -79,11 +87,13 @@ def open_dialog(parent):
                 return
             log.close()
             if process.returncode!=0:
+                run.configure(state="normal")
                 status.set(f"Hunt stopped (exit {process.returncode}). Original game unchanged. Log: {result['log']}")
                 return
             try:
                 data,report=verify_result(result["source"],result["rom_crc"],result["out"],result["mode"],result["args"])
             except (OSError,ValueError,KeyError) as e:
+                run.configure(state="normal")
                 status.set(f"No verified exact target exported. Original game unchanged. {e}. Log: {result['log']}")
                 return
             result.update(data=data,report=report)
@@ -95,17 +105,20 @@ def open_dialog(parent):
                 mode=values["mode"].get()
                 if mode=="wild" and get_game_state()!=GameState.OVERWORLD:
                     raise ValueError("Wild hunting requires normal overworld grass.")
-                exe=Path(get_base_path())/"intelligent_engine"/"pugn_frame_bench.exe"
-                if not exe.is_file():
-                    chosen=filedialog.askopenfilename(parent=win,title="Choose trusted B60 or newer pugn_frame_bench.exe",filetypes=[("PugN engine","pugn_frame_bench.exe")])
-                    if not chosen:return
-                    exe=Path(chosen)
-                if exe.name.lower()!="pugn_frame_bench.exe" or not exe.is_file():
-                    raise ValueError("Select the native executable from our trusted build artifact.")
                 emulator.clear_autosave_inputs()
                 source=bytes(emulator.get_save_state())
                 rom=Path(profile.rom.file).resolve()
                 rom_crc=check_source(rom.read_bytes(),source,mode)
+                name=engine_name(source)
+                exe=Path(get_base_path())/"intelligent_engine"/name
+                if not exe.is_file():
+                    chosen=filedialog.askopenfilename(parent=win,title=f"Choose trusted B62 {name}",filetypes=[("Matching PugN engine",name)])
+                    if not chosen:return
+                    exe=Path(chosen)
+                if exe.name.lower()!=name.lower() or not exe.is_file():
+                    raise ValueError(f"Select the matching native engine: {name}")
+                result.clear()
+                load.configure(state="disabled")
                 root=profile.path/"intelligent_hunts"
                 root.mkdir(exist_ok=True)
                 folder=Path(tempfile.mkdtemp(prefix="hunt-",dir=root))
@@ -121,7 +134,7 @@ def open_dialog(parent):
                 process=subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT,cwd=exe.parent,
                                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
                 run.configure(state="disabled")
-                status.set("Searching in private native cores. Cancel stops the search.")
+                status.set(f"Searching using {name}. Cancel stops the search.")
                 win.after(250,poll)
             except Exception as e:
                 if log and not log.closed:log.close()

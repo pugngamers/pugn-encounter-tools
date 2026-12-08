@@ -1475,6 +1475,18 @@ int main(int argc,char** argv) try{
     starter42::HuntProfile huntProfile;bool customProfile=false;
     for(int i=1;i<argc;++i){
         std::string a=argv[i];
+        if(a=="--bios-identity"){
+            mLogger logger{};logger.log=quiet;mLogSetDefaultLogger(&logger);
+            { Instance inst(fixture(),-1,{}, {},true);
+              std::vector<uint8_t> state(inst.core->stateSize(inst.core));
+              require(inst.core->saveState(inst.core,state.data()),"fixture state failed");
+              require(state.size()==0x61000u,"fixture raw state length changed");
+              auto word=[&](size_t k){return uint32_t(state[k])|(uint32_t(state[k+1])<<8)|(uint32_t(state[k+2])<<16)|(uint32_t(state[k+3])<<24);};
+              std::cout<<std::hex<<std::setfill('0')<<"BIOS_IDENTITY version="<<std::setw(8)<<word(0)<<" bios="<<std::setw(8)<<word(4)<<std::endl;
+              require(word(0)==0x01000007u,"unexpected raw state version");
+            }
+            mLogSetDefaultLogger(nullptr);return 0;
+        }
         if(a=="--wild-self-test")return wild49::self_test();
         if(a=="--wild-probe"){wildProbe=true;continue;}
         if(a=="--wild-pool-benchmark"){wildProbe=true;wildOptions.benchmarkOnly=true;continue;}

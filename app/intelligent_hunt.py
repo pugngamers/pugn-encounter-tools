@@ -5,6 +5,15 @@ import zlib
 STATE_SIZE = 397312
 FIRERED = 0x84EE4776
 FIRERED_V10 = 0xDD88761C
+ENGINE_NAMES = {0x59FE2303: 'pugn_frame_bench.exe', 0x5A262303: 'pugn_frame_bench_0102.exe'}
+
+def engine_name(source):
+    if len(source)!=STATE_SIZE or int.from_bytes(source[:4], 'little')!=0x01000007:
+        raise ValueError('Unsupported raw mGBA state format.')
+    bios=int.from_bytes(source[4:8], 'little')
+    if bios not in ENGINE_NAMES:
+        raise ValueError(f'Unsupported BIOS identity {bios:08X}; no matching native engine bundled.')
+    return ENGINE_NAMES[bios]
 NATURES = ("Hardy","Lonely","Brave","Adamant","Naughty","Bold","Docile","Relaxed","Impish","Lax","Timid","Hasty","Serious","Jolly","Naive","Modest","Mild","Quiet","Bashful","Rash","Calm","Gentle","Sassy","Careful","Quirky","Any")
 
 def crc32(data):
@@ -16,6 +25,7 @@ def check_source(rom, source, mode):
         raise ValueError("This intelligent mode requires a supported clean English FireRed ROM.")
     if len(source) != STATE_SIZE or int.from_bytes(source[8:12], "little") != crc32(rom):
         raise ValueError("The current emulator does not provide a compatible raw state.")
+    engine_name(source)
     return crc32(rom)
 
 def integer(value, low, high, name):

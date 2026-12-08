@@ -3,9 +3,15 @@ import tempfile
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
-from intelligent_hunt import command, crc32, verify_result, STATE_SIZE
+from intelligent_hunt import command, crc32, verify_result, STATE_SIZE, engine_name
 
 class IntelligentHuntTests(unittest.TestCase):
+    def test_engine_selection(self):
+        for bios,name in ((0x5a262303,"pugn_frame_bench_0102.exe"),(0x59fe2303,"pugn_frame_bench.exe")):
+            source=(0x01000007).to_bytes(4,"little")+bios.to_bytes(4,"little")+bytes(STATE_SIZE-8)
+            self.assertEqual(engine_name(source),name)
+        with self.assertRaises(ValueError):engine_name(bytes(STATE_SIZE))
+        with self.assertRaises(ValueError):engine_name((0x01000007).to_bytes(4,"little")+bytes(STATE_SIZE-4))
     def test_command(self):
         args=command("engine","rom","source","out","wild",replay="25045",species="43",workers="24")
         self.assertIn("--wild-balanced",args)
