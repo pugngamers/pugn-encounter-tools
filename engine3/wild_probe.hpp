@@ -81,7 +81,16 @@ static bool includes_mon(const std::vector<Pair>& v,const Mon& m){
     return std::any_of(v.begin(),v.end(),[&](Pair p){return starter42::match(p,m);});
 }
 static bool target_fits(Pair p,const starter42::HuntProfile& profile,U minimumTotal){
-    return starter42::fits(p,profile)&&starter42::iv_total(p.ivs)>=minimumTotal;
+    // B70: reject on the first failing IV instead of calculating a full
+    // deficit and then calculating the total a second time.
+    if(!starter42::nature_ok(p,profile))return false;
+    U total=0;
+    for(U i=0;i<6u;++i){
+        U v=starter42::display_iv(p.ivs,i);
+        if(v<profile.minimum[i]||v>profile.maximum[i])return false;
+        total+=v;
+    }
+    return total>=profile.minimumTotal&&total>=minimumTotal;
 }
 static int self_test(){
     auto p=candidate(0u,1u,false),q=starter42::predict(0u);
@@ -112,6 +121,22 @@ static int self_test(){
     Pair exact{22u,28u|(27u<<5u)|(19u<<10u)|(24u<<15u)|(13u<<20u)|(17u<<25u)};
     require(target_fits(exact,filter,128u)&&!target_fits(exact,filter,129u),"wild total IV threshold");
     require(!target_fits({23u,exact.ivs},filter,0u)&&!target_fits({22u,exact.ivs^1u},filter,0u),"wild nature and exact IV rejection");
+    // Compare the new fast predicate with the unmodified B69 oracle.
+    for(U n:{0u,10u,24u,25u})for(U min:{0u,15u,25u,31u})for(U max:{min,31u}){
+        starter42::HuntProfile profile;profile.nature=n;
+        profile.minimum.fill(min);profile.maximum.fill(max);
+        profile.minimumTotal=min*6u;
+        U seed=0x12345678u;
+        for(U i=0;i<4096u;++i){
+            for(U method:{1u,2u,4u}){
+                auto v=candidate(seed,method,false);
+                for(U total:{0u,130u,186u})
+                    require(target_fits(v,profile,total)==(starter42::fits(v,profile)&&starter42::iv_total(v.ivs)>=total),"fast profile predicate parity");
+            }
+            seed=starter42::next(seed);
+        }
+    }
+    std::cout<<"WILD_FAST_FILTER_TEST status=PASS"<<std::endl;
     std::cout<<"WILD_SELF_TEST method_shapes=6 nature_models=25 competitive_filter=PASS status=PASS (synthetic only)"<<std::endl;return 0;
 }
 struct Trial{
@@ -507,11 +532,43 @@ static bool strict_trace(const InstructionForecast& f){
     return f.entry&&f.args&&f.returned&&f.nativeMatch&&f.identity&&f.entryRngKnown&&f.returnRngKnown&&f.expandedMatch
         &&(!f.aligned||(f.boundaryChecks>0u&&f.boundaryMismatches==0u));
 }
+// B70: opt into headless idle only after exact serialized checkpoints and
+// per-frame game/RNG parity against the original rendered path. Existing
+// independent full replay and target verification remain mandatory.
+static int select_idle_mode(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
+        const std::vector<uint8_t>& bios,U horizon,bool direct){
+    if(direct||horizon<65536u)return 0;
+    Instance full(rom,0,state,bios,true),headless(rom,-1,state,bios,true);
+    auto* a=full.core;auto* b=headless.core;
+    std::vector<uint8_t> x(a->stateSize(a)),y(b->stateSize(b));
+    double fullSeconds=0,headlessSeconds=0;
+    bool parity=x.size()==y.size();
+    for(U delay=0;parity&&delay<=1024u;++delay){
+        if(delay){
+            auto t=Clock::now();full.frame();
+            fullSeconds+=std::chrono::duration<double>(Clock::now()-t).count();
+            t=Clock::now();headless.frame();
+            headlessSeconds+=std::chrono::duration<double>(Clock::now()-t).count();
+        }
+        parity=a->rawRead32(a,starter42::rngAddr,0)==b->rawRead32(b,starter42::rngAddr,0)
+            &&a->rawRead32(a,encAddr,0)==b->rawRead32(b,encAddr,0)
+            &&battle(a)==battle(b)&&field(a)==field(b);
+        if(parity&&(delay==0u||delay==3u||delay==47u||delay==256u||delay==1024u)){
+            require(a->saveState(a,x.data())&&b->saveState(b,y.data()),"idle mode calibration snapshot failed");
+            parity=x==y;
+        }
+    }
+    bool fast=parity&&headlessSeconds>0&&headlessSeconds<fullSeconds*0.97;
+    std::cout<<"WILD_IDLE_MODE parity="<<parity<<" rendered_seconds="<<fullSeconds
+        <<" headless_seconds="<<headlessSeconds<<" selected="<<(fast?"headless":"rendered")<<std::endl;
+    return fast?-1:0;
+}
 static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
         const std::vector<uint8_t>& bios,U axis,U ot,const SearchOptions& opt){
     auto totalStart=Clock::now();
     constexpr U window=512u;
-    Instance idleCore(rom,0,state,bios,true);auto* c=idleCore.core;
+    int idleMode=select_idle_mode(rom,state,bios,opt.horizon,opt.replayDelay!=0xffffffffu);
+    Instance idleCore(rom,idleMode,state,bios,true);auto* c=idleCore.core;
     IdlePrefix idle{};idle.mainStart=c->rawRead32(c,starter42::rngAddr,0);idle.encStart=c->rawRead32(c,encAddr,0);
     U main=idle.mainStart,enc=idle.encStart;
     std::vector<U> offsets;
@@ -777,10 +834,15 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                 }
             }
         }
+        // Sparse profiles must not leave a potentially matching encounter
+        // queued until another distant eligible window fills the batch.
+        if(!pendingJobs.empty()&&(!attemptHere||delay-pendingJobs.front().delay>=64u))flush();
         if(tested+pendingJobs.size()>=opt.attemptLimit||delay==opt.horizon||(direct&&delay==opt.replayDelay))flush();
         if((delay%2048u)==0u||verified||invalid||tested>=opt.attemptLimit){
             std::cout<<"WILD_SEARCH_PROGRESS idle_delay="<<delay<<" eligible_delays="<<eligible<<" filtered_delays="<<filtered
-                <<" native_attempts="<<tested<<" observed="<<observed<<" outside_window_or_ambiguous="<<outside<<std::endl;
+                <<" native_attempts="<<tested<<" queued="<<pendingJobs.size()<<" observed="<<observed<<" outside_window_or_ambiguous="<<outside
+                <<" rng_draws="<<idle.draws<<" idle_mode="<<(idleMode==-1?"headless":"rendered")
+                <<" seconds="<<std::chrono::duration<double>(Clock::now()-begin).count()<<std::endl;
         }
         if(verified||invalid||tested>=opt.attemptLimit||(direct&&delay==opt.replayDelay))break;
     }
