@@ -8,7 +8,7 @@ import tempfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
+from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
 
 # Display order deliberately matches the command and existing preset format.
 IV_LABELS=("HP","Attack","Defense","Sp. Attack","Sp. Defense","Speed")
@@ -327,8 +327,8 @@ def open_dialog(parent, preset=None, automatic=False):
             ("gender","Wild gender","Any"),
             ("ability","Wild ability","Any"),
             ("axis","Wild direction (0 horizontal, 1 vertical)","0"),
-            ("horizon","Maximum idle frames","65536"),
-            ("attempts","Maximum wild attempts","8192"),
+            ("horizon","Maximum idle frames (wild: 67,108,864)","65536"),
+            ("attempts","Maximum wild attempts (4,194,304)","8192"),
             ("workers","Worker cap (0 = auto)","0"),
             ("replay","Known wild delay (optional)",""),
         ]
@@ -383,6 +383,18 @@ def open_dialog(parent, preset=None, automatic=False):
             elif key=="ability":
                 ability_widget=ttk.Combobox(form,textvariable=var,values=("Any",),state="readonly",width=22)
                 ability_widget.grid(row=row,column=1,padx=8,sticky="ew")
+            elif key=="attempts":
+                limit_box=ttk.Frame(form)
+                limit_box.grid(row=row,column=1,padx=8,sticky="ew")
+                limit_box.columnconfigure(0,weight=1)
+                ttk.Entry(limit_box,textvariable=var,width=14).grid(row=0,column=0,sticky="ew")
+                def max_search():
+                    if values["mode"].get()!="wild":
+                        messagebox.showinfo("Maximum search","This extended limit is for wild hunts.",parent=win)
+                        return
+                    values["attempts"].set(str(MAX_WILD_ATTEMPTS))
+                    values["horizon"].set(str(MAX_WILD_HORIZON))
+                ttk.Button(limit_box,text="Max search",command=max_search).grid(row=0,column=1,padx=(6,0))
             elif key in ("mode","gender"):
                 choices={"mode":supported,"gender":("Any","Male","Female","Genderless")}[key]
                 ttk.Combobox(form,textvariable=var,values=choices,state="readonly",width=22).grid(row=row,column=1,padx=8,sticky="ew")
@@ -433,7 +445,7 @@ def open_dialog(parent, preset=None, automatic=False):
                         lines=f.read().decode("utf-8",errors="replace").splitlines()
                     if lines: status.set(lines[-1][:350])
                     for line in lines:
-                        if line.startswith("WILD_POOL_SELECTED") or line.startswith("WILD_SEARCH_PROGRESS"):
+                        if line.startswith(("WILD_POOL_SELECTED","WILD_SEARCH_PROGRESS","WILD_LONG_REPLAY_PROGRESS")):
                             result["progress"]=line
                     usage=""
                     try:
@@ -528,6 +540,16 @@ def open_dialog(parent, preset=None, automatic=False):
                     except ValueError as e:raise ValueError("Save normally in-game before automatic capture: "+str(e)) from e
                     from modules.items import get_item_bag
                     if not any(b.item.index!=1 for b in get_item_bag().poke_balls):raise ValueError("No usable balls; save and restock normally before automatic capture.")
+                if mode=="wild" and (int(opts["attempts"])>8192 or int(opts["horizon"])>131072):
+                    # Do not launch an extended hunt with an older native executable.
+                    check=subprocess.run([str(exe.resolve()),"--wild-limits-check","--wild-attempts",opts["attempts"],"--wild-horizon",opts["horizon"]],
+                                         stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=15,
+                                         creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+                    if check.returncode!=0 or b"status=PASS" not in check.stdout:
+                        raise ValueError("Extended hunt requires the updated B68 native engine.")
+                    if not automatic and not messagebox.askyesno("Extended wild search",
+                        "These limits can allow a hunt to run for hours or longer. It still stops when a verified match is found. Cancel / Close stops the search. Continue?",parent=win):
+                        return
                 args=command(exe.resolve(),rom,backup.resolve(),out.resolve(),mode,
                              nature=str(NATURES.index(values["nature"].get())),balanced=balanced.get(),**opts)
                 cfg=settings_snapshot()

@@ -1,4 +1,4 @@
-name: PugN 3.0 B67 FireRed development UI integration
+name: PugN 3.0 B68 FireRed development UI integration
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -12,42 +12,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python -m py_compile app/modules/gui/intelligent_hunt.py app/modules/gui/emulator_controls.py engine3/Apply-B67.py
+      - run: python -m py_compile app/modules/gui/intelligent_hunt.py app/modules/gui/emulator_controls.py engine3/Apply-B68.py
       - run: python -m unittest discover -s release_tests -p test_intelligent_hunt.py -v
       - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk
       - run: xvfb-run -a /usr/bin/python3 -m unittest discover -s release_tests -p test_intelligent_controls.py -v
-      - name: Test guarded patch against isolated fixtures
+      - run: python -m py_compile engine3/Apply-B68.py
+      - name: Check upgrade payload matches checked-in Python sources
         run: |
           python - <<'PY'
-          import importlib.util, pathlib, tempfile, subprocess, sys
-          src=pathlib.Path('engine3/Apply-B67.py').resolve()
-          spec=importlib.util.spec_from_file_location('patch',src); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+          import importlib.util,pathlib
+          p=pathlib.Path('engine3/Apply-B68.py')
+          spec=importlib.util.spec_from_file_location('upgrade',p)
+          m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
           for e in m.FILES:
               assert e['new']==(pathlib.Path('app')/e['path']).read_text(encoding='utf-8')
-          for variant in (0,):
-              with tempfile.TemporaryDirectory() as t:
-                  root=pathlib.Path(t)
-                  (root/'Start-B64.2.cmd').touch()
-                  (root/'intelligent_engine').mkdir()
-                  (root/'intelligent_engine/pugn_frame_bench_0102.exe').touch()
-                  for e in m.FILES:
-                      p=root/e['path']; p.parent.mkdir(parents=True,exist_ok=True)
-                      p.write_text(e['old'][min(variant,len(e['old'])-1)],encoding='utf-8')
-                  subprocess.run([sys.executable,str(src),str(root)],check=True)
-                  for e in m.FILES:
-                      p=root/e['path']
-                      assert p.read_text(encoding='utf-8')==e['new']
-                      assert p.with_name(p.name+'.B67.bak').read_text(encoding='utf-8')==e['old'][min(variant,len(e['old'])-1)]
-                  subprocess.run([sys.executable,str(src),str(root)],check=True)
-                  p=root/m.FILES[0]['path'];p.write_text('different')
-                  assert subprocess.run([sys.executable,str(src),str(root)]).returncode!=0
-                  assert p.read_text()=='different'
           PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PugN-3.0-B67-species-ability-patch
-          path: engine3/Apply-B67.py
-          retention-days: 14
   windows:
     needs: reference
     runs-on: windows-latest
@@ -82,6 +61,10 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or "$modern" -notmatch 'version=01000007 bios=59fe2303') { throw "Unexpected modern identity: $modern" }
           Write-Host $legacy
           Write-Host $modern
+          foreach ($exe in @('build-legacy/Release/pugn_frame_bench.exe','build-engine3/Release/pugn_frame_bench.exe')) {
+            & $exe --wild-limits-check --wild-attempts 4194304 --wild-horizon 67108864
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           & build-legacy/Release/pugn_frame_bench.exe --wild-self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build-legacy/Release/pugn_frame_bench.exe --starter-self-test
@@ -122,12 +105,28 @@ jobs:
         run: |
           python -m py_compile engine3/build_preview.py engine3/preview_start.py app/cloud_save.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python engine3/build_preview.py --out dist-preview/PugN-B67.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
+          python engine3/build_preview.py --out dist-preview/PugN-B68.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B67-isolated-preview
-          path: dist-preview/PugN-B67.zip
+          name: PugN-3.0-B68-isolated-preview
+          path: dist-preview/PugN-B68.zip
+          retention-days: 14
+      - name: Package extended hunt upgrade for existing isolated previews
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-upgrade | Out-Null
+          Copy-Item engine3/Apply-B68.py dist-upgrade/
+          Copy-Item build-engine3/Release/pugn_frame_bench.exe dist-upgrade/
+          Copy-Item build-legacy/Release/pugn_frame_bench.exe dist-upgrade/pugn_frame_bench_0102.exe
+          python engine3/Apply-B68.py --make-manifest dist-upgrade
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python engine3/Apply-B68.py --test-package dist-upgrade
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PugN-3.0-B68-extended-search-upgrade
+          path: dist-upgrade/*
           retention-days: 14
       - name: Package development UI overlay
         shell: pwsh
@@ -141,12 +140,12 @@ jobs:
           Copy-Item mgba-reference/LICENSE dist-ui/app/intelligent_engine/mGBA-LICENSE.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B67-development-ui-overlay
+          name: PugN-3.0-B68-development-ui-overlay
           path: dist-ui/*
           retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B67-Windows-ROM-replay
+          name: PugN-3.0-B68-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:

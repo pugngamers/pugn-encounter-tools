@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
-from intelligent_hunt import command, crc32, verify_result, STATE_SIZE, engine_name, report_identity
+from intelligent_hunt import command, crc32, verify_result, STATE_SIZE, engine_name, report_identity, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON
 
 class IntelligentHuntTests(unittest.TestCase):
     def test_engine_selection(self):
@@ -24,6 +24,16 @@ class IntelligentHuntTests(unittest.TestCase):
         self.assertEqual(args[args.index("--wild-replay-delay")+1],"25045")
         with self.assertRaises(ValueError):command("e","r","s","o","fish")
         with self.assertRaises(ValueError):command("e","r","s","o","wild",minimum="31,0,0,0,0,0",maximum="0,31,31,31,31,31")
+    def test_extended_limits(self):
+        args=command("e","r","s","o","wild",attempts=str(MAX_WILD_ATTEMPTS),horizon=str(MAX_WILD_HORIZON))
+        self.assertEqual(args[args.index("--wild-attempts")+1],"4194304")
+        self.assertEqual(args[args.index("--wild-horizon")+1],"67108864")
+        defaults=command("e","r","s","o","wild")
+        self.assertEqual(defaults[defaults.index("--wild-attempts")+1],"8192")
+        self.assertEqual(defaults[defaults.index("--wild-horizon")+1],"65536")
+        with self.assertRaises(ValueError):command("e","r","s","o","wild",attempts=str(MAX_WILD_ATTEMPTS+1))
+        with self.assertRaises(ValueError):command("e","r","s","o","wild",horizon=str(MAX_WILD_HORIZON+1))
+        with self.assertRaises(ValueError):command("e","r","s","o","starter",horizon=str(MAX_WILD_HORIZON))
     def test_export(self):
         source=bytes(STATE_SIZE)
         target=source[:-1]+b"x"

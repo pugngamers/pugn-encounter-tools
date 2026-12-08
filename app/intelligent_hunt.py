@@ -3,6 +3,8 @@ from pathlib import Path
 import zlib
 
 STATE_SIZE = 397312
+MAX_WILD_ATTEMPTS = 4194304
+MAX_WILD_HORIZON = 67108864
 FIRERED = 0x84EE4776
 FIRERED_V10 = 0xDD88761C
 ENGINE_NAMES = {0x59FE2303: 'pugn_frame_bench.exe', 0x5A262303: 'pugn_frame_bench_0102.exe'}
@@ -52,7 +54,7 @@ def command(engine, rom, source, output, mode, nature="25", minimum="0,0,0,0,0,0
     if any(a>b for a,b in zip(lo,hi)):
         raise ValueError("An IV minimum exceeds its maximum.")
     n = integer(nature,0,25,"Nature")
-    h = integer(horizon,1024 if mode=="wild" else 257,131072 if mode=="wild" else 262144,"Horizon")
+    h = integer(horizon,1024 if mode=="wild" else 257,MAX_WILD_HORIZON if mode=="wild" else 262144,"Horizon")
     args = [str(engine),"--rom",str(rom),"--state",str(source),"--target-output-dir",str(output)]
     prefix = "--wild-" if mode=="wild" else "--target-"
     total=integer(min_total,0,186,"Minimum total IVs")
@@ -63,7 +65,7 @@ def command(engine, rom, source, output, mode, nature="25", minimum="0,0,0,0,0,0
     args += ["--"+mode+"-probe",prefix+"min-total",str(total),prefix+"nature",str(n),prefix+"min-ivs",",".join(map(str,lo)),
              prefix+"max-ivs",",".join(map(str,hi)),prefix+"horizon",str(h)]
     if mode=="wild":
-        args += ["--wild-attempts",str(integer(attempts,2,8192,"Attempts")),
+        args += ["--wild-attempts",str(integer(attempts,2,MAX_WILD_ATTEMPTS,"Attempts")),
                  "--wild-species",str(integer(species,0,411,"Species")),
                  "--wild-axis",str(integer(axis,0,1,"Movement axis")),
                  "--wild-workers",str(integer(workers,0,24,"Worker cap")),

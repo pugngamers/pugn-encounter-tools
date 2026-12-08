@@ -1469,7 +1469,7 @@ static unsigned number(const std::string& s,unsigned lo,unsigned hi){
     return (unsigned)n;
 }
 int main(int argc,char** argv) try{
-    bool self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false,wildProbe=false,staticProbe=false,fishProbe=false;unsigned fishRod=0,fishAttempts=0,staticSpecies=0,staticHorizon=32768,wildAxis=0;wild49::SearchOptions wildOptions;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult,biosPath,targetOutput;
+    bool wildLimitsCheck=false,self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false,wildProbe=false,staticProbe=false,fishProbe=false;unsigned fishRod=0,fishAttempts=0,staticSpecies=0,staticHorizon=32768,wildAxis=0;wild49::SearchOptions wildOptions;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult,biosPath,targetOutput;
     unsigned frames=12000,warmup=600,trials=3,maxWorkers=24;
     std::string video="all";
     starter42::HuntProfile huntProfile;bool customProfile=false;
@@ -1488,6 +1488,7 @@ int main(int argc,char** argv) try{
             mLogSetDefaultLogger(nullptr);return 0;
         }
         if(a=="--wild-self-test")return wild49::self_test();
+        if(a=="--wild-limits-check"){wildLimitsCheck=true;continue;}
         if(a=="--wild-probe"){wildProbe=true;continue;}
         if(a=="--wild-pool-benchmark"){wildProbe=true;wildOptions.benchmarkOnly=true;continue;}
         if(a=="--wild-balanced"){wildOptions.balanced=true;continue;}
@@ -1517,10 +1518,10 @@ int main(int argc,char** argv) try{
         else if(a=="--fish-attempts")fishAttempts=number(val,0,2048);
         else if(a=="--static-species")staticSpecies=number(val,1,411);
         else if(a=="--static-horizon")staticHorizon=number(val,257,65536);
-        else if(a=="--wild-horizon")wildOptions.horizon=number(val,1024,131072);
-        else if(a=="--wild-attempts")wildOptions.attemptLimit=number(val,2,8192);
-        else if(a=="--wild-replay-delay")wildOptions.replayDelay=number(val,0,131072);
-        else if(a=="--wild-start-delay")wildOptions.startDelay=number(val,0,131072);
+        else if(a=="--wild-horizon")wildOptions.horizon=number(val,1024,wild49::maxWildHorizon);
+        else if(a=="--wild-attempts")wildOptions.attemptLimit=number(val,2,wild49::maxWildAttempts);
+        else if(a=="--wild-replay-delay")wildOptions.replayDelay=number(val,0,wild49::maxWildHorizon);
+        else if(a=="--wild-start-delay")wildOptions.startDelay=number(val,0,wild49::maxWildHorizon);
         else if(a=="--wild-species")wildOptions.species=number(val,0,411);
         else if(a=="--wild-nature")wildOptions.profile.nature=number(val,0,25);
         else if(a=="--wild-min-total")wildOptions.minimumTotal=number(val,0,186);
@@ -1550,6 +1551,11 @@ int main(int argc,char** argv) try{
         else if(a=="--max-workers")maxWorkers=number(val,1,32);
         else if(a=="--trials")trials=number(val,1,5);
         else throw std::runtime_error("unknown argument: "+a);
+    }
+    if(wildLimitsCheck){
+        wild49::check_limits(wildOptions);
+        std::cout<<"WILD_LIMITS_CHECK attempts="<<wildOptions.attemptLimit<<" horizon="<<wildOptions.horizon<<" status=PASS"<<std::endl;
+        return 0;
     }
     require(targetOutput.empty()||((starterProbe||wildProbe)&&!wildOptions.benchmarkOnly),"target export requires starter or wild hunt, not benchmark");
     if(!targetOutput.empty())require(!std::filesystem::exists(targetOutput),"target export directory already exists; choose a new directory");

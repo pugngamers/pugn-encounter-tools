@@ -2,6 +2,8 @@
 // Addresses checked against revision-1 symbols; no RNG or game memory writes.
 namespace wild49 {
 using starter42::U;using starter42::Mon;using starter42::Pair;
+constexpr U maxWildAttempts=4194304u,maxWildHorizon=67108864u;
+static_assert(uint64_t(maxWildHorizon)+2400u<0xffffffffu&&uint64_t(maxWildHorizon)*2u+2u<0xffffffffu,"wild search frame and job counters must fit");
 constexpr U enemyAddr=0x0202402cu,mainAddr=0x030030f0u,encAddr=0x020386d0u,flagsAddr=0x02022b4cu;
 static Mon enemy(mCore* c){
     std::array<U,25> raw{};
@@ -133,8 +135,8 @@ static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     auto frame=[&](U keys){
         c->setKeys(c,keys);inst.frame();++t.frames;
         U a=c->rawRead32(c,starter42::rngAddr,0),b=c->rawRead32(c,encAddr,0),d=0;
-        if(t.mainOk&&starter42::distance(t.mainEnd,a,d))t.mainDraws+=d;else t.mainOk=false;
-        if(t.encOk&&enc_distance(t.encEnd,b,d))t.encDraws+=d;else t.encOk=false;
+        if(t.mainOk&&starter42::distance(t.mainEnd,a,d)&&d<=0xffffffffu-t.mainDraws)t.mainDraws+=d;else t.mainOk=false;
+        if(t.encOk&&enc_distance(t.encEnd,b,d)&&d<=0xffffffffu-t.encDraws)t.encDraws+=d;else t.encOk=false;
         if(b!=t.encEnd)++t.encChanges;
         t.mainEnd=a;t.encEnd=b;if(field(c))++t.fieldFrames;
     };
@@ -147,6 +149,9 @@ static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
             key=axis==0u?(phase?32u:16u):(phase?64u:128u);
         }
         frame(key);
+        if(!t.mainOk||!t.encOk)return t;
+        if(delay>=1048576u&&i<delay&&(i%262144u)==0u)
+            std::cout<<"WILD_LONG_REPLAY_PROGRESS frame="<<i<<" target_delay="<<delay<<std::endl;
         Mon m=enemy(c);
         if(!t.firstValid&&m.valid&&!starter42::same(m,stale))t.firstValid=t.frames;
         // Screening is never used as final battle verification. Only stop on
@@ -290,6 +295,12 @@ struct SearchOptions{
     starter42::HuntProfile profile;
     SearchOptions(){profile.minimum.fill(0u);profile.maximum.fill(31u);profile.nature=25u;}
 };
+static void check_limits(const SearchOptions& opt){
+    require(opt.horizon>=1024u&&opt.horizon<=maxWildHorizon,"wild horizon outside bounds");
+    require(opt.attemptLimit>=2u&&opt.attemptLimit<=maxWildAttempts,"wild attempts outside bounds");
+    require(opt.startDelay<=opt.horizon,"resume delay exceeds horizon");
+    require(opt.replayDelay==0xffffffffu||opt.replayDelay<=opt.horizon,"direct replay delay exceeds horizon");
+}
 static U gender_of(U pid,U ratio){return ratio==255u?3u:ratio==254u?2u:ratio==0u?1u:((pid&255u)<ratio?2u:1u);}
 static bool gender_fits(Pair p,const SearchOptions& opt){return !opt.gender||gender_of(p.pid,opt.genderRatio)==opt.gender;}
 static bool actual_fits(const Mon& m,const SearchOptions& opt){return target_fits({m.pid,m.ivs},opt.profile,opt.minimumTotal)&&gender_fits({m.pid,m.ivs},opt)&&(opt.abilitySlot==2u||m.abilitySlot==opt.abilitySlot);}
@@ -299,13 +310,13 @@ static bool prefix_replay(const Trial& branch,const Trial& full,const IdlePrefix
         !branch.mainOk||!branch.encOk||!full.mainOk||!full.encOk||
         full.mainStart!=idle.mainStart||full.encStart!=idle.encStart||
         full.mainEnd!=branch.mainEnd||full.encEnd!=branch.encEnd||
-        full.frames!=idle.frames+branch.frames||full.mainDraws!=idle.draws+branch.mainDraws||
-        full.encDraws!=idle.encDraws+branch.encDraws||full.encChanges!=idle.encChanges+branch.encChanges||
+        full.frames!=uint64_t(idle.frames)+branch.frames||full.mainDraws!=uint64_t(idle.draws)+branch.mainDraws||
+        full.encDraws!=uint64_t(idle.encDraws)+branch.encDraws||full.encChanges!=uint64_t(idle.encChanges)+branch.encChanges||
         full.firstValid!=idle.frames+branch.firstValid||full.flags!=branch.flags)return false;
     // Compare unique PID/IV correlations with offsets adjusted to original start.
     for(U k=0;k<6u;++k){
         if(branch.hits[k].count!=full.hits[k].count)return false;
-        if(branch.hits[k].count&&full.hits[k].offset!=idle.draws+branch.hits[k].offset)return false;
+        if(branch.hits[k].count&&full.hits[k].offset!=uint64_t(idle.draws)+branch.hits[k].offset)return false;
     }
     return true;
 }
@@ -662,7 +673,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
             U m=c->rawRead32(c,starter42::rngAddr,0),e=c->rawRead32(c,encAddr,0),d=0;
             if(!starter42::distance(main,m,d)||idle.draws>0xffffffffu-window-d){invalid=true;break;}
             idle.draws+=d;
-            if(!enc_distance(enc,e,d)){invalid=true;break;}
+            if(!enc_distance(enc,e,d)||d>0xffffffffu-idle.encDraws){invalid=true;break;}
             idle.encDraws+=d;if(e!=enc)++idle.encChanges;
             main=m;enc=e;
         }
@@ -742,11 +753,12 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     self_test();
     require(rom.size()==16u*1024u*1024u&&starter42::crc(rom)==0x84ee4776u,"B49 wild probe requires clean English FireRed v1.1");
     require(!state.empty(),"wild probe requires raw overworld checkpoint");
+    check_limits(options);
     require(options.profile.nature<=25u&&options.minimumTotal<=186u&&options.gender<=3u&&options.genderRatio<=255u&&options.abilitySlot<=2u,"invalid wild profile");
     require((!options.gender&&options.abilitySlot==2u)||options.species,"gender/ability filters require a specific species");
     for(U i=0;i<6u;++i)require(options.profile.minimum[i]<=options.profile.maximum[i]&&options.profile.maximum[i]<=31u,"invalid wild IV range");
     std::cout<<"WILD_CHECKPOINT bytes="<<state.size()<<" crc32="<<std::hex<<std::setw(8)<<std::setfill('0')<<starter42::crc(state)<<std::dec<<std::setfill(' ')<<std::endl;
-    std::cout<<"WILD_PROBE B64.1 FireRed v1.1 verified local encounter checkpoint export, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
+    std::cout<<"WILD_PROBE B68 FireRed v1.1 verified local encounter checkpoint export, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
     constexpr const char* names[]={"H1_lowhigh","H1_highlow","H2_lowhigh","H2_highlow","H4_lowhigh","H4_highlow"};
     U observed=0,repeated=0,correlated=0,encContinuous=0;std::vector<Mon> unique;
     std::array<U,6> totals{};
