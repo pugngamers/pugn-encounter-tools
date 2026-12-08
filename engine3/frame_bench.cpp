@@ -142,6 +142,7 @@ struct Instance {
     }
 };
 #include "starter_probe.hpp"
+#include "wild_probe.hpp"
 // B3: real-ROM single-step differential using the verified shared A11
 // instruction semantics. All writes are predictions only. Native mGBA alone
 // advances the real instance. No ROM bytes, registers or state are exported.
@@ -1438,12 +1439,14 @@ static unsigned number(const std::string& s,unsigned lo,unsigned hi){
     return (unsigned)n;
 }
 int main(int argc,char** argv) try{
-    bool self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult,biosPath;
+    bool self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false,wildProbe=false;unsigned wildAxis=0;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult,biosPath;
     unsigned frames=12000,warmup=600,trials=3,maxWorkers=24;
     std::string video="all";
     starter42::HuntProfile huntProfile;bool customProfile=false;
     for(int i=1;i<argc;++i){
         std::string a=argv[i];
+        if(a=="--wild-self-test")return wild49::self_test();
+        if(a=="--wild-probe"){wildProbe=true;continue;}
         if(a=="--starter-self-test")return starter42::self_test();
         if(a=="--starter-probe"){starterProbe=true;continue;}
         if(a=="--self-test"){self=true;continue;}
@@ -1460,6 +1463,7 @@ int main(int argc,char** argv) try{
         if(a=="--rom")path=std::filesystem::path(val);
         else if(a=="--state")statePath=std::filesystem::path(val);
         else if(a=="--bios")biosPath=std::filesystem::path(val);
+        else if(a=="--wild-axis")wildAxis=number(val,0,1);
         else if(a=="--target-nature"){huntProfile.nature=number(val,0,25);customProfile=true;}
         else if(a=="--target-horizon"){huntProfile.horizon=number(val,257,262144);customProfile=true;}
         else if(a=="--target-min-ivs"||a=="--target-max-ivs"){
@@ -1479,7 +1483,8 @@ int main(int argc,char** argv) try{
     }
     require(!customProfile||starterProbe,"target options require --starter-probe");
     for(unsigned i=0;i<6u;++i)require(huntProfile.minimum[i]<=huntProfile.maximum[i],"IV minimum exceeds maximum");
-    require(biosPath.empty()||(starterProbe&&handoffInput.empty()),"--bios is currently for standalone starter probe only");
+    require(!wildProbe||(!starterProbe&&!self&&!traceOnly&&replayOutput.empty()&&handoffInput.empty()),"choose standalone wild probe");
+    require(biosPath.empty()||((starterProbe||wildProbe)&&handoffInput.empty()),"--bios is currently for standalone encounter probes only");
     if(!handoffInput.empty()){
         require(!handoffResult.empty()&&path.empty()&&statePath.empty()&&replayOutput.empty()&&!traceOnly,"invalid handoff arguments");
         mLogger logger{};logger.log=quiet;mLogSetDefaultLogger(&logger);
@@ -1515,8 +1520,9 @@ int main(int argc,char** argv) try{
         state.resize((size_t)size);
         require(bool(f.read(reinterpret_cast<char*>(state.data()),state.size())),"state read failed");
         // Fail once before creating many workers.
-        Instance validated(rom,-1,state,bios,starterProbe);
+        Instance validated(rom,-1,state,bios,starterProbe||wildProbe);
     }
+    if(wildProbe){int result=wild49::probe(rom,state,bios,wildAxis);mLogSetDefaultLogger(nullptr);return result;}
     if(starterProbe){
         require(!self&&!traceOnly&&replayOutput.empty(),"choose standalone starter probe");
         int result=starter42::probe(rom,state,bios,huntProfile);mLogSetDefaultLogger(nullptr);return result;

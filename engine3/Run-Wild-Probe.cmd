@@ -1,0 +1,4 @@
+@echo off
+cd /d "%~dp0"
+powershell -NoProfile -Command "$rom = (Read-Host 'Enter or drag clean FireRed English v1.1 ROM path').Trim().Trim([char]34); $state = (Read-Host 'Enter or drag raw mGBA state standing in grass').Trim().Trim([char]34); if (-not $rom -or -not $state) { exit 1 }; $bios = (Read-Host 'Matching GBA BIOS path (Enter for built-in)').Trim().Trim([char]34); $axis = (Read-Host 'Movement axis 0 horizontal right-left, 1 vertical down-up (Enter for 0)').Trim(); if (-not $axis) { $axis = '0' }; $opts = @('--rom',$rom,'--state',$state,'--wild-probe','--wild-axis',$axis); if ($bios) { $opts += @('--bios',$bios) }; & '.\pugn_frame_bench.exe' @opts 2>&1 | Tee-Object -FilePath 'wild-result.txt'; $rc = $LASTEXITCODE; ('WILD_EXIT code=' + $rc) | Tee-Object -FilePath 'wild-result.txt' -Append; exit $rc"
+pause
