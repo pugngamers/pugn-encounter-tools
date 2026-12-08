@@ -464,9 +464,13 @@ class DirectCompute {
     ComPtr<ID3D11ComputeShader> shader,memoryShader,workramShader,extendedShader,armShader,armRamShader,mixedShader,clockShader,timedShader,irqShader,dmaShader,fifoShader;
     // B30: immutable program buffer and reusable exact-size lane batches.
     // Each batch size has a separate cache, avoiding stale inactive lanes.
+    static constexpr uint deltaCapacity=4096u,deltaBufferWords=1u+2u*deltaCapacity;
+    ComPtr<ID3D11ComputeShader> deltaShader;
     struct ChainBuffers {
         ComPtr<ID3D11Buffer> input,output,ram,constants,stateRead,ramRead;
-        ComPtr<ID3D11ShaderResourceView> inputView;
+        ComPtr<ID3D11Buffer> beforeRam,delta,deltaRead;
+        ComPtr<ID3D11ShaderResourceView> inputView,beforeView,ramReadView;
+        ComPtr<ID3D11UnorderedAccessView> deltaView;
         ComPtr<ID3D11UnorderedAccessView> outputView,ramView;
         // Last confirmed complete readback for this exact buffer set.
         std::vector<uint> ramShadow;
@@ -478,7 +482,34 @@ class DirectCompute {
     std::array<HybridTransferStats,3> chainStatsByMode{};
 public:
     HybridTransferStats chain_stats(size_t mode=0)const{return chainStatsByMode.at(mode);}
-    void reset_chain_schedule(){
+    void reset_chain_schedule(bool selectiveReadback){
+        if(selectiveReadback&&!deltaShader){
+            // Exact full-word comparison on the GPU against the just-uploaded input.
+            // One bounded global list, overflow is explicit and never silently truncated.
+            static const char source[]=R"hlsl(
+StructuredBuffer<uint> beforeRam : register(t0);
+StructuredBuffer<uint> afterRam : register(t1);
+RWStructuredBuffer<uint> changes : register(u0);
+cbuffer Params : register(b0) { uint lanes; uint length; uint budget; uint branchMode; };
+[numthreads(128,1,1)]
+void main(uint3 id : SV_DispatchThreadID){
+    uint ix=id.x;
+    if(ix>=lanes*74247u)return;
+    uint value=afterRam[ix];
+    if(value!=beforeRam[ix]){
+        uint slot;
+        InterlockedAdd(changes[0],1u,slot);
+        if(slot<4096u){changes[1u+2u*slot]=ix;changes[2u+2u*slot]=value;}
+    }
+}
+)hlsl";
+            ComPtr<ID3DBlob> code,errors;
+            auto hr=D3DCompile(source,sizeof(source)-1u,"B37 exact RAM delta",nullptr,nullptr,"main","cs_5_0",
+                D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+            if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
+            check(hr,"Compile exact RAM delta shader");
+            check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&deltaShader),"Create exact RAM delta shader");
+        }
         require(bool(chainProgram),"chain program not prepared");
         // Reuse device/shader/immutable program, but start each trial with cold RAM caches.
         for(auto& batch:chainBatches)for(auto& b:batch)b=ChainBuffers{};
@@ -498,7 +529,8 @@ public:
         chainCodeWords=(uint)program.size();
         ++chainStatsByMode[0].codeUploads;chainStatsByMode[0].codeBytes=d.ByteWidth;
     }
-    std::vector<ExtendedState> run_chain(const std::vector<ExtendedState>& in,uint budget,std::vector<uint>& ram,size_t mode){
+    std::vector<ExtendedState> run_chain(const std::vector<ExtendedState>& in,uint budget,std::vector<uint>& ram,size_t mode,bool selective=false){
+        auto pathStart=Clock::now();
         require(mode<chainBatches.size(),"invalid chain upload mode");
         auto& chainStats=chainStatsByMode[mode];
         require(chainProgram&&mixedShader&&in.size()>=1u&&in.size()<=chainBatches[mode].size()&&budget&&budget<=256u&&
@@ -514,7 +546,7 @@ public:
             };
             make(stateBytes,sizeof(ExtendedState),D3D11_BIND_SHADER_RESOURCE,false,b.input);
             make(stateBytes,sizeof(ExtendedState),D3D11_BIND_UNORDERED_ACCESS,false,b.output);
-            make(ramBytes,sizeof(uint),D3D11_BIND_UNORDERED_ACCESS,false,b.ram);
+            make(ramBytes,sizeof(uint),D3D11_BIND_UNORDERED_ACCESS|(selective?D3D11_BIND_SHADER_RESOURCE:0u),false,b.ram);
             make(16u,0u,D3D11_BIND_CONSTANT_BUFFER,false,b.constants);
             make(stateBytes,0u,0u,true,b.stateRead);make(ramBytes,0u,0u,true,b.ramRead);
             D3D11_SHADER_RESOURCE_VIEW_DESC sd{};sd.Format=DXGI_FORMAT_UNKNOWN;
@@ -525,6 +557,17 @@ public:
             check(device->CreateUnorderedAccessView(b.output.Get(),&ud,&b.outputView),"Create reusable chain output view");
             ud.Buffer.NumElements=(UINT)ram.size();
             check(device->CreateUnorderedAccessView(b.ram.Get(),&ud,&b.ramView),"Create reusable chain RAM view");
+            if(selective){
+                require(bool(deltaShader),"delta shader not ready");
+                make(ramBytes,sizeof(uint),D3D11_BIND_SHADER_RESOURCE,false,b.beforeRam);
+                make(deltaBufferWords*sizeof(uint),sizeof(uint),D3D11_BIND_UNORDERED_ACCESS,false,b.delta);
+                make(deltaBufferWords*sizeof(uint),0u,0u,true,b.deltaRead);
+                sd.Buffer.NumElements=(UINT)ram.size();
+                check(device->CreateShaderResourceView(b.beforeRam.Get(),&sd,&b.beforeView),"Create before RAM view");
+                check(device->CreateShaderResourceView(b.ram.Get(),&sd,&b.ramReadView),"Create after RAM view");
+                ud.Buffer.NumElements=deltaBufferWords;
+                check(device->CreateUnorderedAccessView(b.delta.Get(),&ud,&b.deltaView),"Create delta list view");
+            }
             ++chainStats.bufferSets;
         }
         // Refresh ALL active state/RAM words, including stopped/faulted lanes
@@ -575,6 +618,7 @@ public:
             if(dirty.empty())++chainStats.emptyRamUploads;
         }
         chainStats.ramUploadBytes+=actualRamBytes;
+        if(selective)context->CopyResource(b.beforeRam.Get(),b.ram.Get());
         context->UpdateSubresource(b.constants.Get(),0,nullptr,params,0,0);
         ID3D11ShaderResourceView* views[]={nullptr,chainCodeView.Get(),b.inputView.Get()};
         ID3D11UnorderedAccessView* outputs[]={nullptr,b.ramView.Get(),b.outputView.Get()};
@@ -587,17 +631,71 @@ public:
         ID3D11Buffer* emptyCB[]={nullptr};
         context->CSSetShaderResources(0,3,emptyViews);context->CSSetUnorderedAccessViews(0,3,emptyOut,nullptr);
         context->CSSetConstantBuffers(0,1,emptyCB);context->CSSetShader(nullptr,nullptr,0);
-        // Queue both readbacks before waiting at Map.
-        context->CopyResource(b.stateRead.Get(),b.output.Get());context->CopyResource(b.ramRead.Get(),b.ram.Get());
+        // B37: scan every word against its exact pre-dispatch GPU copy.
+        // No heuristics, opcode-derived dirty marks, or hash collisions.
+        context->CopyResource(b.stateRead.Get(),b.output.Get());
+        constexpr UINT deltaBytes=deltaBufferWords*sizeof(uint);
+        uint64_t primaryBytes=stateBytes;
+        bool audit=false;
+        if(selective){
+            const UINT zero[4]={0,0,0,0};
+            context->ClearUnorderedAccessViewUint(b.deltaView.Get(),zero);
+            ID3D11ShaderResourceView* deltaInputs[]={b.beforeView.Get(),b.ramReadView.Get()};
+            ID3D11UnorderedAccessView* deltaOutputs[]={b.deltaView.Get()};
+            context->CSSetShader(deltaShader.Get(),nullptr,0);
+            context->CSSetConstantBuffers(0,1,cb);
+            context->CSSetShaderResources(0,2,deltaInputs);context->CSSetUnorderedAccessViews(0,1,deltaOutputs,nullptr);
+            context->Dispatch(((UINT)ram.size()+127u)/128u,1,1);
+            context->CSSetShaderResources(0,3,emptyViews);context->CSSetUnorderedAccessViews(0,3,emptyOut,nullptr);
+            context->CSSetConstantBuffers(0,1,emptyCB);context->CSSetShader(nullptr,nullptr,0);
+            context->CopyResource(b.deltaRead.Get(),b.delta.Get());
+            primaryBytes+=deltaBytes;
+        }else context->CopyResource(b.ramRead.Get(),b.ram.Get());
         std::vector<ExtendedState> result(in.size());D3D11_MAPPED_SUBRESOURCE mapped{};
         check(context->Map(b.stateRead.Get(),0,D3D11_MAP_READ,0,&mapped),"Cached chain state readback");
         std::memcpy(result.data(),mapped.pData,stateBytes);context->Unmap(b.stateRead.Get(),0);
-        check(context->Map(b.ramRead.Get(),0,D3D11_MAP_READ,0,&mapped),"Cached chain RAM readback");
-        std::memcpy(ram.data(),mapped.pData,ramBytes);context->Unmap(b.ramRead.Get(),0);
+        if(selective){
+            std::vector<uint> changes(deltaBufferWords);
+            check(context->Map(b.deltaRead.Get(),0,D3D11_MAP_READ,0,&mapped),"Delta list readback");
+            std::memcpy(changes.data(),mapped.pData,deltaBytes);context->Unmap(b.deltaRead.Get(),0);
+            require(changes[0]<=ram.size(),"B37 impossible delta count");
+            chainStats.deltaWords+=changes[0];
+            if(changes[0]<=deltaCapacity){
+                for(uint i=0;i<changes[0];++i){
+                    uint ix=changes[1u+2u*i],value=changes[2u+2u*i];
+                    require(ix<ram.size()&&ram[ix]!=value,"B37 invalid or duplicate delta entry");
+                    ram[ix]=value;
+                }
+                ++chainStats.deltaReadbacks;audit=true;
+            }else{
+                ++chainStats.deltaOverflows;
+                context->CopyResource(b.ramRead.Get(),b.ram.Get());
+            }
+        }
+        if(!audit){
+            check(context->Map(b.ramRead.Get(),0,D3D11_MAP_READ,0,&mapped),"Cached chain RAM readback");
+            std::memcpy(ram.data(),mapped.pData,ramBytes);context->Unmap(b.ramRead.Get(),0);
+            primaryBytes+=ramBytes;
+        }
         check(device->GetDeviceRemovedReason(),"Cached chain device removed");
-        if(mode!=0u)b.ramShadow=ram; // Refresh only after complete, successful readback.
+        if(mode!=0u)b.ramShadow=ram;
+        chainStats.primaryReadbackPathSeconds+=seconds(pathStart);
+        // Mandatory independent complete readback on every compact result in
+        // this diagnostic. Account separately; it is NOT a production speedup.
+        if(audit){
+            auto auditStart=Clock::now();
+            context->CopyResource(b.ramRead.Get(),b.ram.Get());
+            check(context->Map(b.ramRead.Get(),0,D3D11_MAP_READ,0,&mapped),"B37 full RAM audit");
+            bool equal=std::memcmp(ram.data(),mapped.pData,ramBytes)==0;
+            context->Unmap(b.ramRead.Get(),0);
+            require(equal,"B37 compact/full RAM readback mismatch");
+            check(device->GetDeviceRemovedReason(),"B37 audit device removed");
+            ++chainStats.deltaAudits;chainStats.auditReadbackBytes+=ramBytes;
+            chainStats.readbackAuditSeconds+=seconds(auditStart);
+        }
         ++chainStats.dispatches;chainStats.uploadBytes+=uint64_t(stateBytes)+actualRamBytes+sizeof(params);
-        chainStats.readbackBytes+=uint64_t(stateBytes)+ramBytes;
+        chainStats.readbackBaselineBytes+=uint64_t(stateBytes)+ramBytes;
+        chainStats.readbackBytes+=primaryBytes;
         return result;
     }
     // Packaged bytecode is built from the same checked-out shader and include.
@@ -919,6 +1017,7 @@ class NativeChainBackend final : public HybridBackend {
     const std::vector<uint>* prepared=nullptr;
     size_t preparedSize=0;
     uint64_t parityChecks=0;
+    bool selectiveReadback=false;
 #ifdef _WIN32
     std::unique_ptr<DirectCompute> gpu;
     bool parity=false;
@@ -944,11 +1043,11 @@ public:
         if(gpu)gpu->prepare_chain(code);
 #endif
     }
-    void reset_schedule() override {
+    void reset_schedule(bool selective) override {
         require(prepared!=nullptr,"reset before prepare");
-        parityChecks=0;
+        parityChecks=0;selectiveReadback=selective;
 #ifdef _WIN32
-        if(gpu)gpu->reset_chain_schedule();
+        if(gpu)gpu->reset_chain_schedule(selectiveReadback);
 #endif
     }
     HybridTransferStats stats()const override {
@@ -970,7 +1069,7 @@ public:
             // B33: use the physical B32 winner, retaining full-upload fallback
             // inside the sparse planner. WARP independently compares every dispatch.
             bool verify=parity;std::vector<uint> oldRam;if(verify)oldRam=ram;
-            auto result=gpu->run_chain(in,budget,ram,1u);
+            auto result=gpu->run_chain(in,budget,ram,1u,selectiveReadback);
             if(verify){
                 auto old=gpu->run(in,code,budget,&oldRam,1,false,true,false,true,true,false,true,false,false,false,false,false,false,false,false,false,false,false,false,true);
                 compare(old,result);require(oldRam==ram,"B30 cached/uncached batch parity");

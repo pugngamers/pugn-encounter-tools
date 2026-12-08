@@ -971,13 +971,13 @@ static bool chain_allowed(const Prediction& p,const ExtendedState& s){
     }
     return true;
 }
-struct ChainSchedule { const char* name; uint small,large,gap; bool recoverPrefix,adaptive,nativeOnly; uint copies=1u; };
+struct ChainSchedule { const char* name; uint small,large,gap; bool recoverPrefix,adaptive,nativeOnly; uint copies=1u; bool selectiveReadback=false; };
 using ChainEndpoints=std::map<uint,std::vector<uint8_t>>;
 static int verify_chain_schedule(const replay22::Packet& packet,const std::vector<uint>& code,HybridBackend& backend,bool self,bool cpuOnly,bool warp,
     const ChainSchedule& schedule,ChainEndpoints& endpoints,bool baseline){
     std::cout<<"SCHEDULE_BEGIN name="<<schedule.name<<" small_budget="<<schedule.small
         <<" large_budget="<<schedule.large<<" native_gap="<<schedule.gap<<" recover_prefix="<<schedule.recoverPrefix
-        <<" adaptive="<<schedule.adaptive<<" native_only="<<schedule.nativeOnly<<" root_copies="<<schedule.copies<<std::endl;
+        <<" adaptive="<<schedule.adaptive<<" native_only="<<schedule.nativeOnly<<" root_copies="<<schedule.copies<<" selective_readback="<<schedule.selectiveReadback<<std::endl;
     const uint bytes=(uint)packet.rom.size();
     constexpr size_t stride=74247u;
     constexpr uint64_t target=2048u; // same number of native-equivalent step calls per lane for all schedules
@@ -1013,7 +1013,7 @@ static int verify_chain_schedule(const replay22::Packet& packet,const std::vecto
         std::cout<<"CHAIN_SUMMARY lanes=0 accepted=0 (inconclusive: no compatible roots)\n";
         return self?2:0;
     }
-    if(!schedule.nativeOnly)backend.reset_schedule();
+    if(!schedule.nativeOnly)backend.reset_schedule(schedule.selectiveReadback);
     uint adaptiveBudget=32u;
     std::map<uint,uint64_t> budgetCounts;
     uint64_t shortGaps=0,longGaps=0,normalGaps=0;
@@ -1215,6 +1215,17 @@ static int verify_chain_schedule(const replay22::Packet& packet,const std::vecto
             <<" avoided_code_upload_bytes="<<stats.codeBytes*(dispatches?dispatches-1u:0u)
             <<" parity_checks="<<stats.parityChecks
             <<" (one shared immutable upload for suite; per-schedule cold RAM caches; logical bytes)\n";
+        require(stats.deltaAudits==stats.deltaReadbacks&&
+            (schedule.selectiveReadback?stats.deltaReadbacks+stats.deltaOverflows==dispatches:stats.deltaReadbacks+stats.deltaOverflows==0u),
+            "B37 readback audit accounting");
+        if(!schedule.selectiveReadback)require(stats.readbackBytes==stats.readbackBaselineBytes,"B37 full readback accounting");
+        std::cout<<"READBACK_SUMMARY schedule="<<schedule.name
+            <<" baseline_bytes="<<stats.readbackBaselineBytes<<" primary_bytes="<<stats.readbackBytes
+            <<" audit_bytes="<<stats.auditReadbackBytes<<" compact_dispatches="<<stats.deltaReadbacks
+            <<" overflow_dispatches="<<stats.deltaOverflows<<" changed_words="<<stats.deltaWords
+            <<" full_audits="<<stats.deltaAudits<<" primary_seconds="<<stats.primaryReadbackPathSeconds
+            <<" audit_seconds="<<stats.readbackAuditSeconds
+            <<" (primary includes uploads/dispatch/readback; audit separately timed and mandatory)\n";
         std::cout<<"RAM_DELTA_SUMMARY baseline_bytes="<<stats.ramBaselineBytes<<" uploaded_bytes="<<stats.ramUploadBytes
             <<" avoided_bytes="<<(stats.ramBaselineBytes-stats.ramUploadBytes)<<" full_uploads="<<stats.fullRamUploads
             <<" partial_uploads="<<stats.partialRamUploads<<" empty_uploads="<<stats.emptyRamUploads
@@ -1254,8 +1265,10 @@ static int verify_chain(const std::filesystem::path& input,const std::filesystem
         {"long_recover",32u,128u,16u,true,false,false},
         {"adaptive_recover",8u,128u,16u,true,true,false},
         {"native_only",0u,0u,0u,false,false,true}};
+    if(!cpuOnly)schedules.push_back({"adaptive_delta",8u,128u,16u,true,true,false,1u,true});
     if(!cpuOnly&&!warp){
         schedules.push_back({"wide_adaptive",8u,128u,16u,true,true,false,4u});
+        schedules.push_back({"wide_delta",8u,128u,16u,true,true,false,4u,true});
         schedules.push_back({"wide_native",0u,0u,0u,false,false,true,4u});
     }
     auto packet=replay22::read(input);

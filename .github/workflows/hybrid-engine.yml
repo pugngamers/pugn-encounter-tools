@@ -1,4 +1,4 @@
-name: PugN 3.0 B36 packaged shader and wider dispatch tests
+name: PugN 3.0 B37 exact compact RAM readback
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -30,8 +30,8 @@ jobs:
       - name: Native fixture to WARP consecutive replay
         shell: pwsh
         run: |
-          $tmp = Join-Path $env:RUNNER_TEMP 'pugn-b36-fixture.bin'
-          $out = Join-Path $env:RUNNER_TEMP 'pugn-b36-readback.bin'
+          $tmp = Join-Path $env:RUNNER_TEMP 'pugn-b37-fixture.bin'
+          $out = Join-Path $env:RUNNER_TEMP 'pugn-b37-readback.bin'
           try {
             & build-engine3/Release/pugn_frame_bench.exe --self-test --capture-replay $tmp
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -50,7 +50,7 @@ jobs:
           Copy-Item engine3/frame_bench.cpp dist-engine3
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B36-Windows-ROM-replay
+          name: PugN-3.0-B37-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:

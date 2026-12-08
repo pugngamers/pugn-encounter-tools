@@ -13,13 +13,15 @@ struct HybridTransferStats {
     uint64_t ramBaselineBytes=0,ramUploadBytes=0,fullRamUploads=0,partialRamUploads=0,emptyRamUploads=0,ramUpdateRanges=0;
     std::array<ChainUploadTrial,3> uploadTrials{};
     uint64_t uploadTrialParity=0;
+    uint64_t readbackBaselineBytes=0,auditReadbackBytes=0,deltaReadbacks=0,deltaOverflows=0,deltaWords=0,deltaAudits=0;
+    double primaryReadbackPathSeconds=0,readbackAuditSeconds=0;
 };
 class HybridBackend {
 public:
     virtual ~HybridBackend()=default;
     virtual void prepare(const std::vector<uint>& code)=0;
     virtual HybridTransferStats stats() const=0;
-    virtual void reset_schedule()=0;
+    virtual void reset_schedule(bool selectiveReadback=false)=0;
     virtual std::vector<ExtendedState> execute(const std::vector<ExtendedState>& in,
         const std::vector<uint>& code,uint budget,std::vector<uint>& ram)=0;
 };
