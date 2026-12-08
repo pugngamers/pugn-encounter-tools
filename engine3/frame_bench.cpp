@@ -1466,6 +1466,8 @@ int main(int argc,char** argv) try{
         else if(a=="--wild-axis")wildAxis=number(val,0,1);
         else if(a=="--wild-horizon")wildOptions.horizon=number(val,1024,131072);
         else if(a=="--wild-attempts")wildOptions.attemptLimit=number(val,2,8192);
+        else if(a=="--wild-replay-delay")wildOptions.replayDelay=number(val,0,131072);
+        else if(a=="--wild-species")wildOptions.species=number(val,0,411);
         else if(a=="--target-nature"){huntProfile.nature=number(val,0,25);customProfile=true;}
         else if(a=="--target-horizon"){huntProfile.horizon=number(val,257,262144);customProfile=true;}
         else if(a=="--target-min-ivs"||a=="--target-max-ivs"){

@@ -159,17 +159,19 @@ static bool replay(const Trial& a,const Trial& b){
 struct InstructionForecast {
     bool entry=false,args=false,returned=false,identity=false,nativeMatch=false,baselineMatch=false,expandedMatch=false;
     U species=0,level=0,nature=0,baselineCount=0,expandedCount=0,steps=0,entryFrame=0;
+    U prefixFrame=0,finalFrame=0,entryDrawOffset=0,returnDraws=0;
+    bool entryRngKnown=false,returnRngKnown=false,baselinePid=false,expandedPid=false;
 };
 // Replay only the prefix around the generation routine; use the earlier
 // discovery run's first-valid frame solely to locate the instruction window.
 // No previously observed PID/IV/nature is used to construct predictions.
 static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
-        const std::vector<uint8_t>& bios,U delay,U axis,U cadence,const Trial& reference){
+        const std::vector<uint8_t>& bios,U delay,U axis,U cadence,const Trial& reference,U lead=6u){
     InstructionForecast out;
     if(!reference.firstValid)return out;
     Instance inst(rom,0,state,bios,true);auto* c=inst.core;
     auto* cpu=static_cast<ARMCore*>(c->cpu);
-    U prefix=reference.firstValid>6u?reference.firstValid-6u:0u;
+    U prefix=reference.firstValid>lead?reference.firstValid-lead:0u;out.prefixFrame=prefix;
     auto keys=[&](U frame){
         if(frame<delay||battle(c))return 0u;
         U phase=((frame-delay)/cadence)%2u;
@@ -177,13 +179,14 @@ static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const 
     };
     for(U i=0;i<prefix;++i){c->setKeys(c,keys(i));inst.frame();}
     const U startCounter=c->frameCounter(c);
-    U previousFrame=prefix,returnPc=0;
+    U previousFrame=prefix,returnPc=0,entrySeed=0;
     Forecast f;
     c->setKeys(c,keys(prefix));
-    for(U i=0;i<3000000u;++i){
+    for(U i=0;i<12000000u;++i){
         out.steps=i+1u;
         U frame=prefix+(c->frameCounter(c)-startCounter);
-        if(frame>reference.firstValid+6u)break;
+        out.finalFrame=frame;
+        if(frame>reference.firstValid+8u)break;
         if(frame!=previousFrame){
             c->setKeys(c,keys(frame));previousFrame=frame;
             for(int ch=0;ch<2;++ch){auto* audio=c->getAudioChannel(c,ch);if(audio)blip_clear(audio);}
@@ -202,7 +205,10 @@ static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const 
                 }
                 if(!out.args)break;
                 // Freeze forecasts now, before the native nature/PID loop executes.
-                f=forecast_nature(c->rawRead32(c,starter42::rngAddr,0),out.nature);
+                entrySeed=c->rawRead32(c,starter42::rngAddr,0);
+                out.entryDrawOffset=starter42::cycle_distance(reference.mainStart,entrySeed);
+                out.entryRngKnown=out.entryDrawOffset<=reference.mainDraws;
+                f=forecast_nature(entrySeed,out.nature);
                 out.baselineCount=U(f.baseline.size());out.expandedCount=U(f.all.size());
             }else if(out.entry&&pc==returnPc){
                 out.returned=true;Mon m=enemy(c);
@@ -210,6 +216,10 @@ static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const 
                 out.identity=m.valid&&m.species==out.species&&m.level==out.level&&m.pid%25u==out.nature;
                 out.baselineMatch=out.identity&&includes_mon(f.baseline,m);
                 out.expandedMatch=out.identity&&includes_mon(f.all,m);
+                out.baselinePid=m.valid&&std::any_of(f.baseline.begin(),f.baseline.end(),[&](Pair p){return p.pid==m.pid;});
+                out.expandedPid=m.valid&&std::any_of(f.all.begin(),f.all.end(),[&](Pair p){return p.pid==m.pid;});
+                out.returnDraws=starter42::cycle_distance(entrySeed,c->rawRead32(c,starter42::rngAddr,0));
+                out.returnRngKnown=out.entryRngKnown&&out.returnDraws<=reference.mainDraws-out.entryDrawOffset;
                 break;
             }
         }
@@ -218,7 +228,7 @@ static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const 
     return out;
 }
 // B51: prefilter on shiny-capable main-RNG windows before walking.
-struct SearchOptions{U horizon=32768u,attemptLimit=2048u;};
+struct SearchOptions{U horizon=32768u,attemptLimit=2048u,replayDelay=0xffffffffu,species=0u;};
 struct IdlePrefix{U frames=0,draws=0,encDraws=0,encChanges=0,mainStart=0,encStart=0;};
 static bool prefix_replay(const Trial& branch,const Trial& full,const IdlePrefix& idle){
     if(!branch.observed||!full.observed||!starter42::same(branch.mon,full.mon)||
@@ -256,6 +266,19 @@ static bool matches_window(const std::vector<WindowPick>& candidates,const Trial
             if(p.offset==t.hits[k].offset&&starter42::match(p.value,t.mon))return true;
     return false;
 }
+static void log_target_trace(const InstructionForecast& f,U lead){
+    std::cout<<"WILD_TARGET_TRACE lead="<<lead<<" prefix_frame="<<f.prefixFrame<<" final_frame="<<f.finalFrame
+        <<" entry_frame="<<f.entryFrame<<" entry="<<f.entry<<" args_valid="<<f.args<<" returned="<<f.returned
+        <<" native_reference_match="<<f.nativeMatch<<" identity_match="<<f.identity<<" species="<<f.species
+        <<" level="<<f.level<<" nature="<<f.nature<<" baseline_candidates="<<f.baselineCount
+        <<" expanded_candidates="<<f.expandedCount<<" baseline_pid="<<f.baselinePid<<" expanded_pid="<<f.expandedPid
+        <<" baseline_match="<<f.baselineMatch<<" expanded_match="<<f.expandedMatch
+        <<" entry_rng_in_reference="<<f.entryRngKnown<<" entry_draw_offset="<<f.entryDrawOffset
+        <<" return_rng_in_reference="<<f.returnRngKnown<<" return_draws="<<f.returnDraws<<" steps="<<f.steps<<std::endl;
+}
+static bool strict_trace(const InstructionForecast& f){
+    return f.entry&&f.args&&f.returned&&f.nativeMatch&&f.identity&&f.entryRngKnown&&f.returnRngKnown&&f.expandedMatch;
+}
 static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
         const std::vector<uint8_t>& bios,U axis,U ot,const SearchOptions& opt){
     constexpr U window=512u;
@@ -272,9 +295,12 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         <<std::chrono::duration<double>(Clock::now()-indexStart).count()<<std::endl;
     std::vector<uint8_t> snapshot(c->stateSize(c));
     U tested=0,eligible=0,filtered=0,observed=0,outside=0,controls=0,controlMatches=0,shinySeen=0;
-    U lastDelay=0;bool verified=false,invalid=false;auto begin=Clock::now();
+    U lastDelay=0,rejectedSpecies=0;bool verified=false,invalid=false;auto begin=Clock::now();
+    bool direct=opt.replayDelay!=0xffffffffu;
+    require(!direct||opt.replayDelay<=opt.horizon,"direct replay delay exceeds horizon");
     std::cout<<"WILD_SEARCH_PLAN horizon="<<opt.horizon<<" max_native_attempts="<<opt.attemptLimit
-        <<" candidate_draw_window=0:"<<window<<" cadences=16,32 (heuristic; not exhaustive reachability)"<<std::endl;
+        <<" candidate_draw_window=0:"<<window<<" cadences=16,32 species_filter="<<opt.species
+        <<" direct_replay="<<direct<<" replay_delay="<<(direct?opt.replayDelay:0u)<<" (heuristic; not exhaustive reachability)"<<std::endl;
     for(U delay=0;delay<=opt.horizon;++delay){
         lastDelay=delay;
         if(delay){
@@ -291,7 +317,8 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         auto first=std::lower_bound(offsets.begin(),offsets.end(),idle.draws);
         auto last=std::upper_bound(first,offsets.end(),idle.draws+window);
         if(first==last)++filtered;else ++eligible;
-        if(control||first!=last){
+        bool attemptHere=first!=last&&(!direct||delay==opt.replayDelay);
+        if(control||attemptHere){
             require(c->saveState(c,snapshot.data()),"idle checkpoint snapshot failed");
             if(control){
                 auto branch=run(rom,snapshot,bios,0u,axis,16u,-1);
@@ -302,7 +329,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                     <<" native_full_frames="<<full.frames<<std::endl;
                 if(!ok){invalid=true;break;}
             }
-            if(first!=last){
+            if(attemptHere){
                 std::vector<WindowPick> frozen;
                 for(auto it=first;it!=last;++it){
                     U offset=*it-idle.draws,pre=starter42::jump(main,offset);
@@ -318,16 +345,26 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                         for(U k:{0u,2u,4u}){hits+=t.hits[k].count;if(t.hits[k].count)offset=t.hits[k].offset;}
                         if(hits!=1u||offset>window)++outside;
                         if(starter42::is_shiny(t.mon.pid,ot)){
-                            ++shinySeen;bool predicted=matches_window(frozen,t);
+                            ++shinySeen;
+                            if(opt.species&&t.mon.species!=opt.species){++rejectedSpecies;continue;}
+                            bool predicted=matches_window(frozen,t);
                             std::cout<<"WILD_TARGET_CANDIDATE delay="<<delay<<" cadence="<<cadence<<" species="<<t.mon.species
                                 <<" level="<<t.mon.level<<" nature="<<t.mon.pid%25u<<" frozen_window_match="<<predicted
                                 <<" predicted_records="<<frozen.size()<<" shiny=1";starter42::log_ivs(t.mon.ivs);std::cout<<std::endl;
                             auto full=run(rom,state,bios,delay,axis,cadence,0);
                             bool repeat=prefix_replay(t,full,idle);
-                            auto f=trace_forecast(rom,state,bios,delay,axis,cadence,full);
-                            verified=predicted&&repeat&&f.nativeMatch&&f.identity&&f.baselineMatch;
+                            InstructionForecast f{};bool traceOk=false;
+                            if(predicted&&repeat){
+                                for(U lead:{6u,12u,24u}){
+                                    f=trace_forecast(rom,state,bios,delay,axis,cadence,full,lead);
+                                    log_target_trace(f,lead);
+                                    if(strict_trace(f)){traceOk=true;break;}
+                                }
+                            }
+                            verified=predicted&&repeat&&traceOk;
                             std::cout<<"WILD_TARGET_VERIFY delay="<<delay<<" cadence="<<cadence<<" prewalk_candidate_match="<<predicted
-                                <<" original_checkpoint_replay="<<repeat<<" native_entry_forecast="<<(f.nativeMatch&&f.identity&&f.baselineMatch)
+                                <<" original_checkpoint_replay="<<repeat<<" native_entry_forecast="<<traceOk
+                                <<" baseline_match="<<f.baselineMatch<<" expanded_match="<<f.expandedMatch
                                 <<" actual_shiny="<<starter42::is_shiny(full.mon.pid,ot)<<" status="<<(verified?"VERIFIED":"UNVERIFIED")<<std::endl;
                             if(!verified)invalid=true;
                             break;
@@ -340,12 +377,12 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
             std::cout<<"WILD_SEARCH_PROGRESS idle_delay="<<delay<<" eligible_delays="<<eligible<<" filtered_delays="<<filtered
                 <<" native_attempts="<<tested<<" observed="<<observed<<" outside_window_or_ambiguous="<<outside<<std::endl;
         }
-        if(verified||invalid||tested>=opt.attemptLimit)break;
+        if(verified||invalid||tested>=opt.attemptLimit||(direct&&delay==opt.replayDelay))break;
     }
     const char* status=verified?"VERIFIED":invalid?"VALIDATION_FAILED":tested>=opt.attemptLimit?"ATTEMPT_LIMIT":"NO_TARGET_IN_SEARCH";
     std::cout<<"WILD_TARGET_SUMMARY status="<<status<<" last_delay="<<lastDelay<<" eligible_delays="<<eligible
         <<" filtered_delays="<<filtered<<" native_attempts="<<tested<<" observed="<<observed<<" shiny_seen="<<shinySeen
-        <<" outside_window_or_ambiguous="<<outside<<" idle_controls="<<controls<<" idle_controls_matched="<<controlMatches
+        <<" outside_window_or_ambiguous="<<outside<<" species_rejected="<<rejectedSpecies<<" idle_controls="<<controls<<" idle_controls_matched="<<controlMatches
         <<" seconds="<<std::chrono::duration<double>(Clock::now()-begin).count()
         <<" (bounded prefilter plus native input testing; no live save or memory edits)"<<std::endl;
     return invalid?2:0;
@@ -354,7 +391,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     self_test();
     require(rom.size()==16u*1024u*1024u&&starter42::crc(rom)==0x84ee4776u,"B49 wild probe requires clean English FireRed v1.1");
     require(!state.empty(),"wild probe requires raw overworld checkpoint");
-    std::cout<<"WILD_PROBE B51 FireRed v1.1 prefiltered wild target search, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
+    std::cout<<"WILD_PROBE B52 FireRed v1.1 strict target diagnostics and direct replay, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
     constexpr const char* names[]={"H1_lowhigh","H1_highlow","H2_lowhigh","H2_highlow","H4_lowhigh","H4_highlow"};
     U observed=0,repeated=0,correlated=0,encContinuous=0;std::vector<Mon> unique;
     std::array<U,6> totals{};
