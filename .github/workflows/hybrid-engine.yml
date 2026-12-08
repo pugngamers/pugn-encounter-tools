@@ -1,4 +1,4 @@
-name: PugN 3.0 B41 Method 1 candidate generation
+name: PugN 3.0 B42 native FireRed starter observation
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -30,8 +30,8 @@ jobs:
       - name: Native fixture to WARP consecutive replay
         shell: pwsh
         run: |
-          $tmp = Join-Path $env:RUNNER_TEMP 'pugn-b41-fixture.bin'
-          $out = Join-Path $env:RUNNER_TEMP 'pugn-b41-readback.bin'
+          $tmp = Join-Path $env:RUNNER_TEMP 'pugn-b42-fixture.bin'
+          $out = Join-Path $env:RUNNER_TEMP 'pugn-b42-readback.bin'
           try {
             & build-engine3/Release/pugn_frame_bench.exe --self-test --capture-replay $tmp
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -45,12 +45,12 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-engine3 | Out-Null
-          Copy-Item build-engine3/Release/pugn_rng_probe.exe,engine3/Run-RNG-Benchmark.cmd,engine3/Run-Method1-Benchmark.cmd,engine3/rng_probe.cpp,build-engine3/Release/mixed_main.cso,build-engine3/Release/pugn_compute_bench.exe,build-engine3/Release/thumb_compute.hlsl,build-engine3/Release/thumb_kernel.inc,engine3/README.md,engine3/Run-Benchmark.cmd,engine3/baseline_mgba.py,build-engine3/Release/pugn_frame_bench.exe,engine3/Run-Frame-Baseline.cmd,engine3/Run-ROM-Trace.cmd,engine3/Run-GPU-Replay.cmd,engine3/replay_packet.hpp,engine3/thumb_cpu.hpp,engine3/hybrid_backend.hpp dist-engine3
+          Copy-Item build-engine3/Release/pugn_rng_probe.exe,engine3/Run-RNG-Benchmark.cmd,engine3/Run-Method1-Benchmark.cmd,engine3/Run-Starter-Probe.cmd,engine3/starter_probe.hpp,engine3/rng_probe.cpp,build-engine3/Release/mixed_main.cso,build-engine3/Release/pugn_compute_bench.exe,build-engine3/Release/thumb_compute.hlsl,build-engine3/Release/thumb_kernel.inc,engine3/README.md,engine3/Run-Benchmark.cmd,engine3/baseline_mgba.py,build-engine3/Release/pugn_frame_bench.exe,engine3/Run-Frame-Baseline.cmd,engine3/Run-ROM-Trace.cmd,engine3/Run-GPU-Replay.cmd,engine3/replay_packet.hpp,engine3/thumb_cpu.hpp,engine3/hybrid_backend.hpp dist-engine3
           Copy-Item mgba-reference/LICENSE dist-engine3/mGBA-LICENSE.txt
           Copy-Item engine3/frame_bench.cpp dist-engine3
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B41-Windows-ROM-replay
+          name: PugN-3.0-B42-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:

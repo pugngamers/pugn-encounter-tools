@@ -66,6 +66,7 @@ if(MGBA_SOURCE)
       "${CMAKE_CURRENT_SOURCE_DIR}/thumb_kernel.inc"
       "$<TARGET_FILE_DIR:pugn_frame_bench>")
   target_compile_definitions(pugn_frame_bench PRIVATE $<TARGET_PROPERTY:mgba,COMPILE_DEFINITIONS>)
+  add_test(NAME starter_decoder_reference COMMAND pugn_frame_bench --starter-self-test)
   add_test(NAME native_frame_reference COMMAND pugn_frame_bench --self-test)
   set_tests_properties(native_frame_reference PROPERTIES TIMEOUT 90)
 endif()

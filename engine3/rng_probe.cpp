@@ -303,7 +303,7 @@ int main(int argc,char** argv)try{
     if(!observations.empty())return check_observations(observations);
     U workers=std::min(32u,std::max(1u,std::thread::hardware_concurrency()));
     CpuPool pool(workers);
-    std::cout<<"RNG_PROBE B40 persistent CPU workers and GPU block sweep; NOT encounters or game integration\n";
+    std::cout<<"RNG_PROBE B42 "<<(method?"Method 1 candidate generation":"persistent CPU workers and GPU block sweep")<<"; NOT encounters or game integration\n";
 #ifdef _WIN32
     std::unique_ptr<Gpu> gpu;
     if(!cpu){auto start=Clock::now();gpu=std::make_unique<Gpu>(warp);std::cout<<"RNG_SETUP seconds="<<std::chrono::duration<double>(Clock::now()-start).count()<<std::endl;}

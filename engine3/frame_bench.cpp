@@ -117,6 +117,7 @@ struct Instance {
         }
     }
 };
+#include "starter_probe.hpp"
 // B3: real-ROM single-step differential using the verified shared A11
 // instruction semantics. All writes are predictions only. Native mGBA alone
 // advances the real instance. No ROM bytes, registers or state are exported.
@@ -1413,11 +1414,13 @@ static unsigned number(const std::string& s,unsigned lo,unsigned hi){
     return (unsigned)n;
 }
 int main(int argc,char** argv) try{
-    bool self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult;
+    bool self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult;
     unsigned frames=12000,warmup=600,trials=3,maxWorkers=24;
     std::string video="all";
     for(int i=1;i<argc;++i){
         std::string a=argv[i];
+        if(a=="--starter-self-test")return starter42::self_test();
+        if(a=="--starter-probe"){starterProbe=true;continue;}
         if(a=="--self-test"){self=true;continue;}
         if(a=="--trace"){traceOnly=true;continue;}
         if(a=="--hybrid-chain"){hybridChain=true;continue;}
@@ -1471,6 +1474,10 @@ int main(int argc,char** argv) try{
         require(bool(f.read(reinterpret_cast<char*>(state.data()),state.size())),"state read failed");
         // Fail once before creating many workers.
         Instance validated(rom,-1,state);
+    }
+    if(starterProbe){
+        require(!self&&!traceOnly&&replayOutput.empty(),"choose standalone starter probe");
+        int result=starter42::probe(rom,state);mLogSetDefaultLogger(nullptr);return result;
     }
     if(!replayOutput.empty()){
         require(!traceOnly,"choose trace or replay capture");
