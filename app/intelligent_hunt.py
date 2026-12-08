@@ -114,6 +114,7 @@ def verify_result(source, rom_crc, output, mode, args):
         values=tuple(integer(report[f"iv{i}"],0,31,"Reported IV") for i in range(6))
         if sum(values)!=total or any(not a<=v<=b for a,v,b in zip(lo,values,hi)):
             raise ValueError("Starter individual IVs do not match.")
+    report_identity(report)
     return data,report
 
 

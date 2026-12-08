@@ -499,14 +499,14 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
     auto qualifiedStop=std::upper_bound(qualified.begin(),qualified.end(),65536u);
     require(std::vector<U>(qualified.begin(),qualifiedStop)==profileBrute,"wild competitive index bounded parity");
     offsets.swap(qualified);
-    std::cout<<"WILD_PROFILE nature="<<opt.profile.nature<<" min_total="<<opt.minimumTotal<<" species="<<opt.species<<" order=HP,Atk,Def,SpA,SpD,Spe";
+    std::cout<<"WILD_PROFILE nature="<<opt.profile.nature<<" min_total="<<opt.minimumTotal<<" species="<<opt.species<<" gender="<<opt.gender<<" gender_ratio="<<opt.genderRatio<<" ability_slot="<<opt.abilitySlot<<" order=HP,Atk,Def,SpA,SpD,Spe";
     for(U k=0;k<6u;++k)std::cout<<" iv"<<k<<"="<<opt.profile.minimum[k]<<":"<<opt.profile.maximum[k];
     std::cout<<std::endl;
     std::cout<<"WILD_PROFILE_INDEX shiny_offsets="<<fullShinyCount<<" qualified_offsets="<<offsets.size()
         <<" qualified_method_records="<<qualifiedRecords<<" H1="<<byMethod[0]<<" H2="<<byMethod[1]<<" H4="<<byMethod[2]
         <<" bounded_parity=match seconds="<<std::chrono::duration<double>(Clock::now()-profileStart).count()
         <<" status="<<(offsets.empty()?"IMPOSSIBLE_IN_SUPPORTED_PID_IV_MODEL":"FEASIBLE_IN_SUPPORTED_PID_IV_MODEL")
-        <<" (not species or practical reachability)"<<std::endl;
+        <<" (not species, ability or practical reachability)"<<std::endl;
     if(offsets.empty()){
         std::cout<<"WILD_TARGET_SUMMARY status=NO_MATHEMATICAL_PROFILE_MATCH (supported low-high H1/H2/H4 only)"<<std::endl;
         return 0;

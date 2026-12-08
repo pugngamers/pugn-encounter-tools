@@ -31,7 +31,7 @@ class IntelligentHuntTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             p=Path(temp)
             (p/"verified-target.ss0").write_bytes(target)
-            report=f"mode=wild\nrom_crc32=84ee4776\nsource_crc32={crc32(source):x}\ntarget_crc32={crc32(target):x}\nspecies=43\nnature=22\niv_total=128\nshiny=1\nexact_profile=1\nverified_reload=1\niv0=28\niv1=27\niv2=19\niv3=13\niv4=17\niv5=24\n"
+            report=f"mode=wild\nrom_crc32=84ee4776\nsource_crc32={crc32(source):x}\ntarget_crc32={crc32(target):x}\nspecies=43\nnature=22\niv_total=128\nshiny=1\nexact_profile=1\nverified_reload=1\npid=9835f589\not=6dbc0000\niv0=28\niv1=27\niv2=19\niv3=13\niv4=17\niv5=24\n"
             (p/"verification.txt").write_text(report)
             self.assertEqual(verify_result(source,0x84ee4776,p,"wild",args)[0],target)
             (p/"verified-target.ss0").write_bytes(source)

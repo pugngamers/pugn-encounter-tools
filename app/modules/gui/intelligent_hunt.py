@@ -115,7 +115,14 @@ def open_dialog(parent, preset=None, automatic=False):
                     for line in lines:
                         if line.startswith("WILD_POOL_SELECTED") or line.startswith("WILD_SEARCH_PROGRESS"):
                             result["progress"]=line
-                    dashboard.set(f"Elapsed {time.monotonic()-result['started']:.1f}s | "+result.get("progress","Calibrating / indexing")[:220])
+                    usage=""
+                    try:
+                        meter=result.get("meter")
+                        if meter is not None:
+                            cpu=meter.cpu_percent(None)/max(1,os.cpu_count() or 1)
+                            usage=f" | CPU {cpu:.0f}% of host | {meter.memory_info().rss/1048576:.0f} MiB"
+                    except Exception:pass
+                    dashboard.set(f"Elapsed {time.monotonic()-result['started']:.1f}s"+usage+" | "+result.get("progress","Calibrating / indexing")[:220])
                 except OSError: pass
                 win.after(250,poll)
                 return
@@ -167,6 +174,7 @@ def open_dialog(parent, preset=None, automatic=False):
                 sp=None
                 if wanted.lower() not in ("any","0",""):
                     sp=get_species_by_index(int(wanted)) if wanted.isdecimal() else get_species_by_name(wanted)
+                    if mode=="starter":raise ValueError("For starters, choose Any species; the in-game confirmation determines species.")
                 opts["species"]=str(sp.index if sp else 0)
                 opts["gender"]=str(("Any","Male","Female","Genderless").index(values["gender"].get()))
                 opts["gender_ratio"]=str(sp.gender_ratio if sp else 255)
@@ -179,10 +187,12 @@ def open_dialog(parent, preset=None, automatic=False):
                     if len(sp.abilities)>1 and len(slots)==1:opts["ability_slot"]=str(slots[0])
                 count=int(repeat.get())
                 if not 1<=count<=10:raise ValueError("Maximum captures must be 1-10.")
+                if automatic and not auto_catch.get():raise ValueError("Repeat session requires automatic capture.")
                 if count>1 and (not auto_catch.get() or mode!="wild" or opts["replay"].strip()):raise ValueError("Repeat requires automatic wild capture and no fixed replay delay.")
                 if auto_catch.get():
                     if mode!="wild":raise ValueError("Automatic catching is wild only.")
-                    collection_ids((folder/"source.sav").read_bytes())
+                    try:collection_ids((folder/"source.sav").read_bytes())
+                    except ValueError as e:raise ValueError("Save normally in-game before automatic capture: "+str(e)) from e
                     from modules.items import get_item_bag
                     if not any(b.item.index!=1 for b in get_item_bag().poke_balls):raise ValueError("No usable balls; save and restock normally before automatic capture.")
                 args=command(exe.resolve(),rom,backup.resolve(),out.resolve(),mode,
@@ -191,6 +201,11 @@ def open_dialog(parent, preset=None, automatic=False):
                 log=open(result["log"],"wb")
                 process=subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT,cwd=exe.parent,
                                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+                try:
+                    import psutil
+                    result["meter"]=psutil.Process(process.pid)
+                    result["meter"].cpu_percent(None)
+                except Exception:pass
                 run.configure(state="disabled")
                 status.set(f"Searching using {name}. Cancel stops the search.")
                 win.after(250,poll)

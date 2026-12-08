@@ -79,7 +79,9 @@ class IntelligentCaptureMode(BotMode):
         if self.outcome is not BattleOutcome.Caught:
             stop("Capture failed; verified encounter backup retained.")
             return
-        while get_game_state()!=GameState.OVERWORLD or not player_avatar_is_standing_still() or get_global_script_context().is_active:
+        while True:
+            script=get_global_script_context()
+            if get_game_state()==GameState.OVERWORLD and player_avatar_is_standing_still() and not (script is not None and script.is_active):break
             yield
         context.message="Caught target; saving normally in-game and verifying collection."
         yield from save_the_game()
@@ -102,4 +104,8 @@ class IntelligentCaptureMode(BotMode):
             return
         again=s.get("again")
         stop("Verified target caught and saved. Collection integrity passed.")
-        if again is not None:context.gui.window.after(100,again)
+        if again is not None and context.gui is not None:
+            profile=context.profile;emulator=context.emulator
+            def resume():
+                if context.profile is profile and context.emulator is emulator and context.bot_mode=='Manual':again()
+            context.gui.window.after(100,resume)
