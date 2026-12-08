@@ -127,9 +127,20 @@ def open_dialog(parent, preset=None, automatic=False):
                 win.after(250,poll)
                 return
             log.close()
+            dashboard.set(f"Finished in {time.monotonic()-result['started']:.1f}s")
+            tail=result["log"].read_text(encoding="utf-8",errors="replace").splitlines()
+            summary=next((line for line in reversed(tail) if line.startswith(("WILD_TARGET_SUMMARY","TARGET_SUMMARY","FAILED:"))),"No native summary.")
+            if "reason=calibration_gate" in summary:
+                run.configure(state="normal")
+                status.set("Calibration could not be verified. No game changes or capture attempted. See hunt.log for failed schedule: "+str(result["log"]))
+                return
             if process.returncode!=0:
                 run.configure(state="normal")
-                status.set(f"Hunt stopped (exit {process.returncode}). Original game unchanged. Log: {result['log']}")
+                status.set(f"Hunt stopped (exit {process.returncode}). {summary}. Original game unchanged. Log: {result['log']}")
+                return
+            if not (result["out"]/"verification.txt").is_file():
+                run.configure(state="normal")
+                status.set(f"No verified target in this search. {summary}. Original game unchanged.")
                 return
             try:
                 data,report=verify_result(result["source"],result["rom_crc"],result["out"],result["mode"],result["args"])

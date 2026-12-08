@@ -746,7 +746,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     require((!options.gender&&options.abilitySlot==2u)||options.species,"gender/ability filters require a specific species");
     for(U i=0;i<6u;++i)require(options.profile.minimum[i]<=options.profile.maximum[i]&&options.profile.maximum[i]<=31u,"invalid wild IV range");
     std::cout<<"WILD_CHECKPOINT bytes="<<state.size()<<" crc32="<<std::hex<<std::setw(8)<<std::setfill('0')<<starter42::crc(state)<<std::dec<<std::setfill(' ')<<std::endl;
-    std::cout<<"WILD_PROBE B60 FireRed v1.1 verified local encounter checkpoint export, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
+    std::cout<<"WILD_PROBE B64.1 FireRed v1.1 verified local encounter checkpoint export, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
     constexpr const char* names[]={"H1_lowhigh","H1_highlow","H2_lowhigh","H2_highlow","H4_lowhigh","H4_highlow"};
     U observed=0,repeated=0,correlated=0,encContinuous=0;std::vector<Mon> unique;
     std::array<U,6> totals{};
@@ -777,18 +777,31 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         bool heldout=delay==3u||delay==7u||delay==19u||delay==47u;
         if(heldout)++newTests;
         if(t.observed&&repeat){
-            auto f=trace_forecast(rom,state,bios,delay,axis,cadence,t);
-            if(cadence==16u&&(delay==0u||delay==4u||delay==47u)){
-                ++alignedTests;auto af=trace_forecast(rom,state,bios,delay,axis,cadence,t,6u,true);
-                bool ok=strict_trace(af);if(ok)++alignedPass;
-                std::cout<<"WILD_ALIGNED_CONTROL delay="<<delay<<" status="<<(ok?"PASS":"FAIL")<<std::endl;
-                log_target_trace(af,6u);
+            // B64.1: the old calibration used unaligned ARM stepping, which can
+            // cross a native frame boundary before returning to the caller.
+            // Require event-aligned oracle parity for EVERY schedule, retrying
+            // with a longer independent prefix when a trace fails. Preserve
+            // baseline (not just expanded candidate) acceptance for calibration.
+            InstructionForecast f{};bool ok=false;
+            ++alignedTests;
+            for(U lead:{6u,12u,24u}){
+                f=trace_forecast(rom,state,bios,delay,axis,cadence,t,lead,true);
+                ok=strict_trace(f)&&f.baselineMatch;
+                std::cout<<"WILD_CALIBRATION_TRACE cadence="<<cadence<<" delay="<<delay<<" lead="<<lead<<" status="<<(ok?"PASS":"FAIL")<<std::endl;
+                log_target_trace(f,lead);
+                if(ok)break;
+            }
+            if(ok)++alignedPass;
+            else {
+                auto legacy=trace_forecast(rom,state,bios,delay,axis,cadence,t,6u,false);
+                std::cout<<"WILD_CALIBRATION_LEGACY_DIAGNOSTIC cadence="<<cadence<<" delay="<<delay<<std::endl;
+                log_target_trace(legacy,6u);
             }
             if(f.entry)++entries;
             if(f.returned)++returned;
             if(f.nativeMatch&&f.identity)++referenceMatches;
-            if(f.nativeMatch&&f.baselineMatch)++baseMatches;
-            if(f.nativeMatch&&f.expandedMatch){++expandedMatches;if(heldout)++newMatches;}
+            if(ok)++baseMatches;
+            if(ok&&f.expandedMatch){++expandedMatches;if(heldout)++newMatches;}
             std::cout<<"WILD_FORECAST cadence="<<cadence<<" idle_delay="<<delay<<" heldout_schedule="<<heldout
                 <<" first_valid_frame="<<t.firstValid<<" entry_frame="<<f.entryFrame<<" entry="<<f.entry
                 <<" args_valid="<<f.args<<" returned="<<f.returned<<" native_reference_match="<<f.nativeMatch
@@ -808,11 +821,10 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         <<" status="<<(!observed?"NO_ENCOUNTERS":repeated!=observed?"REPLAY_MISMATCH":correlated==observed?"CORRELATED":"PARTIAL")
         <<" (retrospective, no save writes, no shiny target execution)"<<std::endl;
     std::cout<<"WILD_ALIGNED_SUMMARY controls="<<alignedTests<<" passed="<<alignedPass<<std::endl;
-    // Allow direct target diagnostics even if aligned controls fail, but never
-    // label the target verified unless the target's aligned trace passes.
-    if(observed==16u&&repeated==16u&&correlated==16u&&encContinuous==16u&&baseMatches==16u&&trainerConsistent&&trainerSet)
+    // All schedules must pass the independent native-frame oracle. No legacy bypass.
+    if(observed==16u&&repeated==16u&&correlated==16u&&encContinuous==16u&&baseMatches==16u&&alignedTests==16u&&alignedPass==16u&&newMatches==8u&&trainerConsistent&&trainerSet)
         return targeted_search(rom,state,bios,axis,trainerOt,options);
     std::cout<<"WILD_TARGET_SUMMARY status=SKIPPED reason=calibration_gate\n";
-    return repeated!=observed?2:0;
+    return 2;
 }
 }
