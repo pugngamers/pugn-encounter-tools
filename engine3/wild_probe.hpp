@@ -500,6 +500,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         return 0;
     }
     bool direct=opt.replayDelay!=0xffffffffu;
+    require(!opt.benchmarkOnly||!direct,"benchmark only requires blank known replay delay");
     PoolChoice choice{};
     if(!direct&&(opt.workers!=1u||opt.benchmarkOnly))choice=tune_pool(rom,state,bios,axis,opt.workers);
     if(opt.benchmarkOnly)return choice.valid?0:2;
@@ -520,12 +521,12 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         <<" resume_delay="<<opt.startDelay<<" workers="<<selected<<" (heuristic; not exhaustive reachability)"<<std::endl;
     std::vector<ScreenJob> pendingJobs;
     const size_t batchLimit=selected>1u?size_t(selected)*4u:1u;
-    U dispatched=0,discarded=0,batches=0;
+    U dispatched=0,discarded=0,batches=0,lastConsumedDelay=0,lastConsumedCadence=0;
     auto consume=[&](const ScreenJob& job,Trial t,bool early){
         const auto& snapshot=*job.snapshot;const auto& idle=job.idle;
         U delay=job.delay,cadence=job.cadence,main=job.main,enc=job.enc;
         const auto& frozen=job.frozen;
-        ++tested;
+        ++tested;lastConsumedDelay=delay;lastConsumedCadence=cadence;
         if(early){
             ++screened;screenFrames+=t.frames;
             bool check=!t.observed||!t.mainOk||!t.encOk||starter42::is_shiny(t.mon.pid,ot)||tested%128u==0u;
@@ -672,7 +673,8 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
     }
     if(!invalid&&!verified)flush();
     std::cout<<"WILD_POOL_SUMMARY selected_workers="<<selected<<" batches="<<batches<<" dispatched="<<dispatched
-        <<" consumed="<<tested<<" discarded_after_stop="<<discarded<<std::endl;
+        <<" consumed="<<tested<<" discarded_after_stop="<<discarded
+        <<" last_consumed_delay="<<lastConsumedDelay<<" last_consumed_cadence="<<lastConsumedCadence<<std::endl;
     const char* status=verified?"VERIFIED":invalid?"VALIDATION_FAILED":tested>=opt.attemptLimit?"ATTEMPT_LIMIT":"NO_TARGET_IN_SEARCH";
     std::cout<<"WILD_TARGET_SUMMARY status="<<status<<" last_delay="<<lastDelay<<" eligible_delays="<<eligible
         <<" filtered_delays="<<filtered<<" native_attempts="<<tested<<" observed="<<observed<<" shiny_seen="<<shinySeen

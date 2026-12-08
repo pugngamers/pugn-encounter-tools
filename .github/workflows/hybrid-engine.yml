@@ -1,4 +1,4 @@
-name: PugN 3.0 B58 FireRed ordered parallel wild screening
+name: PugN 3.0 B58.1 FireRed ordered parallel wild screening
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -52,7 +52,7 @@ jobs:
           Copy-Item engine3/frame_bench.cpp dist-engine3
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B58-Windows-ROM-replay
+          name: PugN-3.0-B58.1-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:
