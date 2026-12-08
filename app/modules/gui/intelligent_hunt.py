@@ -34,6 +34,7 @@ def open_dialog(parent, preset=None, automatic=False):
     process = None
     log = None
     win = None
+    repeat_authorized = bool(automatic)
     try:
         win = tk.Toplevel(parent)
         win.title("Intelligent hunt — FireRed development preview")
@@ -87,7 +88,7 @@ def open_dialog(parent, preset=None, automatic=False):
         auto_catch=tk.BooleanVar(win,value=bool(preset.get("auto_catch",False)))
         repeat=tk.StringVar(win,value=str(preset.get("repeat","1")))
         ttk.Checkbutton(win,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).grid(row=14,column=0,columnspan=2,sticky="w",padx=8)
-        ttk.Checkbutton(win,style="Intelligent.TCheckbutton",text="Auto catch and save (wild; balls only)",variable=auto_catch).grid(row=15,column=0,columnspan=2,sticky="w",padx=8)
+        ttk.Checkbutton(win,style="Intelligent.TCheckbutton",text="Auto load, catch and save (wild; balls only)",variable=auto_catch).grid(row=15,column=0,columnspan=2,sticky="w",padx=8)
         ttk.Label(win,style="Intelligent.TLabel",text="Maximum captures this session (1-10)").grid(row=16,column=0,sticky="w",padx=8)
         ttk.Entry(win,textvariable=repeat,width=8).grid(row=16,column=1,sticky="w",padx=8)
         status=tk.StringVar(win,value="Choose Start. Original game and battery save are not modified by searching.")
@@ -149,12 +150,12 @@ def open_dialog(parent, preset=None, automatic=False):
                 status.set(f"No verified exact target exported. Original game unchanged. {e}. Log: {result['log']}")
                 return
             result.update(data=data,report=report)
-            status.set(f"Verified shiny! Species {report['species']}, {NATURES[int(report['nature'])]}, IV total {report['iv_total']}. Choose Load to play or Close to keep the exported checkpoint.")
+            status.set(f"Verified shiny! Species {report['species']}, {NATURES[int(report['nature'])]}, IV total {report['iv_total']}. "+("Automatically loading approved target." if result["auto_apply"] else "Choose Load to play or Close to keep the exported checkpoint."))
             load.configure(state="normal")
             dashboard.set(f"Finished in {time.monotonic()-result['started']:.1f}s")
-            if automatic:apply()
+            if result["auto_apply"]:apply()
         def start():
-            nonlocal process,log
+            nonlocal process,log,repeat_authorized
             try:
                 mode=values["mode"].get()
                 if mode=="wild" and get_game_state()!=GameState.OVERWORLD:
@@ -198,7 +199,7 @@ def open_dialog(parent, preset=None, automatic=False):
                     if len(sp.abilities)>1 and len(slots)==1:opts["ability_slot"]=str(slots[0])
                 count=int(repeat.get())
                 if not 1<=count<=10:raise ValueError("Maximum captures must be 1-10.")
-                if automatic and not auto_catch.get():raise ValueError("Repeat session requires automatic capture.")
+                if repeat_authorized and not auto_catch.get():raise ValueError("Repeat session requires automatic capture.")
                 if count>1 and (not auto_catch.get() or mode!="wild" or opts["replay"].strip()):raise ValueError("Repeat requires automatic wild capture and no fixed replay delay.")
                 if auto_catch.get():
                     if mode!="wild":raise ValueError("Automatic catching is wild only.")
@@ -208,7 +209,24 @@ def open_dialog(parent, preset=None, automatic=False):
                     if not any(b.item.index!=1 for b in get_item_bag().poke_balls):raise ValueError("No usable balls; save and restock normally before automatic capture.")
                 args=command(exe.resolve(),rom,backup.resolve(),out.resolve(),mode,
                              nature=str(NATURES.index(values["nature"].get())),balanced=balanced.get(),**opts)
-                result.update(source=source,rom_crc=rom_crc,mode=mode,args=args,out=out,log=folder/"hunt.log",frame=emulator.get_frame_count(),started=time.monotonic(),settings=settings_snapshot(),count=count)
+                cfg=settings_snapshot()
+                # Only the first scheduled retry of an already approved session
+                # inherits authorization; a changed configuration or a manual
+                # retry must obtain fresh consent before any automatic load.
+                inherited=repeat_authorized and cfg==preset and cfg["auto_catch"]
+                repeat_authorized=False
+                approved=False
+                if cfg["auto_catch"]:
+                    approved=inherited or messagebox.askyesno(
+                        "Start automatic hunting",
+                        f"Automatically load verified shiny encounters, catch using Poké Balls, and save normally in-game?\n\n"
+                        f"Maximum captures this session: {count}. Each capture must pass save verification before another hunt starts. "
+                        "Original checkpoints are backed up. Cancel / Close stops the search.",
+                        parent=win)
+                    if not approved:
+                        status.set("Automatic hunt cancelled. Original game unchanged.")
+                        return
+                result.update(source=source,rom_crc=rom_crc,mode=mode,args=args,out=out,log=folder/"hunt.log",frame=emulator.get_frame_count(),started=time.monotonic(),settings=cfg,count=count,auto_apply=approved)
                 log=open(result["log"],"wb")
                 process=subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT,cwd=exe.parent,
                                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
@@ -230,7 +248,7 @@ def open_dialog(parent, preset=None, automatic=False):
                     raise ValueError("The active checkpoint changed. Load the exported result manually instead.")
                 cfg=result["settings"]
                 capture=cfg["auto_catch"]
-                if not automatic and not messagebox.askyesno("Load verified target","Load the verified target? "+("Auto capture will throw balls, save in-game, and repeat up to the selected count only after save verification." if capture else "Manual play only; original checkpoint backed up."),parent=win):
+                if not result.get("auto_apply",False) and not messagebox.askyesno("Load verified target","Load the verified target? "+("Auto capture will throw balls, save in-game, and repeat up to the selected count only after save verification." if capture else "Manual play only; original checkpoint backed up."),parent=win):
                     return
                 session=None
                 if capture:
@@ -261,6 +279,12 @@ def open_dialog(parent, preset=None, automatic=False):
                 else:context.message="Verified shiny loaded — continue manually and save normally when ready."
                 win.destroy()
             except Exception as e:
+                result["auto_apply"]=False
+                try:
+                    with (result["out"].parent/"apply.log").open("a",encoding="utf-8") as f:
+                        f.write(f"LOAD_TARGET_FAILED {type(e).__name__}: {e}\n")
+                except OSError:pass
+                status.set("Automatic/manual load stopped: "+str(e))
                 messagebox.showerror("Intelligent hunt",str(e),parent=win)
         buttons=ttk.Frame(win);buttons.grid(row=19,column=0,columnspan=2,pady=10)
         run=ttk.Button(buttons,text="Start hunt",command=start);run.pack(side="left",padx=5)
