@@ -224,13 +224,13 @@ struct Trial {
     bool continuous=true,observed=false,forecastMade=false,forecastMatch=false;
     Match found{};Mon mon{};
 };
-static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,U delay,bool forecast,U baseOffset,const std::vector<uint8_t>& bios){
-    Instance inst(rom,0,state,bios,true);auto* c=inst.core;
+static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,U delay,bool forecast,U baseOffset,const std::vector<uint8_t>& bios,int mode=0,bool progress=true){
+    Instance inst(rom,mode,state,bios,true);auto* c=inst.core;
     require(c->rawRead8(c,countAddr,0)==0u&&!party(c).valid,"starter checkpoint must have empty player party");
     Trial t;t.delay=delay;U start=c->rawRead32(c,rngAddr,0),last=start;t.startSeed=start;
     Pair expected{};
     // Freeze the forecast before any idle or action input, from the checkpoint seed.
-    if(forecast){expected=predict(advance(start,baseOffset+delay));t.forecastMade=true;}
+    if(forecast){expected=predict(jump(start,baseOffset+delay));t.forecastMade=true;}
     auto frame=[&](U keys){
         c->setKeys(c,keys);inst.frame();++t.frames;
         U s=c->rawRead32(c,rngAddr,0),d=0;
@@ -238,7 +238,7 @@ static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         else t.continuous=false;
         last=s;
     };
-    for(U i=0;i<delay;++i){frame(0u);if(delay>256u&&(i+1u)%2048u==0u)std::cout<<"TARGET_PROGRESS idle_frames="<<i+1u<<" requested="<<delay<<std::endl;}
+    for(U i=0;i<delay;++i){frame(0u);if(progress&&delay>256u&&(i+1u)%2048u==0u)std::cout<<"TARGET_PROGRESS idle_frames="<<i+1u<<" requested="<<delay<<std::endl;}
     t.idle=t.draws;t.actionSeed=last;
     Mon previous{};
     // A pulses only, no movement, no memory writes and no changes to original files.
@@ -262,7 +262,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     const U hash=crc(rom);
     require(hash==0xdd88761cu||hash==0x84ee4776u,"Requires unmodified English FireRed v1.0 or v1.1 (CRC32 DD88761C or 84EE4776)");
     require(!state.empty(),"B42 requires raw native checkpoint at starter confirmation");
-    std::cout<<"STARTER_PROBE B47 custom competitive profile and full-cycle shiny feasibility\n";
+    std::cout<<"STARTER_PROBE B48 native execution mode parity and cost-aware target selection\n";
     std::cout<<"STARTER_ROM revision="<<(hash==0xdd88761cu?"1.0":"1.1")<<std::endl;
     U observed=0,matched=0,repeated=0,forecasts=0,forecastMatches=0,baseOffset=0;
     Trial root{};bool calibrated=false;std::vector<Mon> unique;
@@ -345,6 +345,10 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     auto searchStart=Clock::now();
     uint64_t fullShiny=0,fullExact=0;
     Pick fullBest{},fullEarliest{};
+    // Cost/quality frontier: earliest exact and best exact per practical delay budget.
+    constexpr std::array<U,7> budgets={8192u,16384u,65536u,262144u,1048576u,16777216u,0xffffffffu};
+    std::array<Pick,budgets.size()> frontier{};
+    std::array<uint64_t,budgets.size()> frontierCount{};
     std::array<uint64_t,25> natureCounts{};
     U tx=(root.mon.ot&65535u)^(root.mon.ot>>16u);
     auto visit=[&](U first){
@@ -355,6 +359,9 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         if(better(candidate,fullBest,profile))fullBest=candidate;
         if(fits(p,profile)){
             ++fullExact;if(!fullEarliest.valid||d<fullEarliest.delay)fullEarliest=candidate;
+            for(size_t i=0;i<budgets.size();++i)if(d<=budgets[i]){
+                ++frontierCount[i];if(better(candidate,frontier[i],profile))frontier[i]=candidate;
+            }
         }
         if(d>=low&&d<=high)fromCycle.push_back({d,p.pid,p.ivs});
     };
@@ -372,6 +379,51 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     log_pick("FULL_CYCLE_BEST_SHINY",fullBest,profile);
     log_pick("BOUNDED_EARLIEST_EXACT",boundedEarliest,profile);
     log_pick("BOUNDED_BEST_SHINY",boundedBest,profile);
+    for(size_t i=0;i<budgets.size();++i){
+        std::cout<<"COST_FRONTIER max_modeled_delay="<<budgets[i]<<" exact_matches="<<frontierCount[i];
+        if(frontier[i].valid){
+            std::cout<<" best_delay="<<frontier[i].delay<<" best_iv_total="<<iv_total(frontier[i].value.ivs);
+            log_ivs(frontier[i].value.ivs);
+        }
+        std::cout<<std::endl;
+    }
+    // Measure native modes against the same deterministic checkpoint and inputs.
+    // No raw RNG writes or assumed equivalence between video modes.
+    constexpr U speedDelay=4096u;
+    const int modes[]={0,7,-1};const char* names[]={"full","skip7","headless"};
+    std::array<Trial,3> controls{};
+    std::array<double,3> medians{};
+    std::array<bool,3> modeOk{};
+    std::array<std::array<double,3>,3> timings{};
+    for(U pass=0;pass<3u;++pass)for(U pos=0;pos<3u;++pos){
+        U i=(pass+pos)%3u;
+        auto begin=Clock::now();auto t=run(rom,state,speedDelay,true,baseOffset,bios,modes[i],false);
+        timings[i][pass]=std::chrono::duration<double>(Clock::now()-begin).count();
+        bool correct=t.forecastMatch&&t.startSeed==root.startSeed&&t.mon.ot==root.mon.ot&&t.mon.species==root.mon.species;
+        if(pass==0u){controls[i]=t;modeOk[i]=correct;}
+        else modeOk[i]=modeOk[i]&&correct&&replay(controls[i],t);
+        std::cout<<"EXECUTION_MODE_TRIAL mode="<<names[i]<<" trial="<<pass+1u<<" delay="<<speedDelay
+            <<" seconds="<<timings[i][pass]<<" exact_prediction="<<correct<<std::endl;
+    }
+    int fastest=0;
+    for(U i=0;i<3u;++i){
+        auto sorted=timings[i];std::sort(sorted.begin(),sorted.end());medians[i]=sorted[1];
+        modeOk[i]=modeOk[i]&&replay(controls[0],controls[i]);
+        if(modeOk[i]&&medians[i]<medians[fastest])fastest=int(i);
+        std::cout<<"EXECUTION_MODE_SUMMARY mode="<<names[i]<<" median_seconds="<<medians[i]
+            <<" min_seconds="<<sorted[0]<<" max_seconds="<<sorted[2]
+            <<" speedup_vs_full="<<(medians[i]>0?medians[0]/medians[i]:0)
+            <<" native_outcome_parity="<<modeOk[i]<<std::endl;
+    }
+    if(!modeOk[0]){std::cout<<"TARGET_SUMMARY status=SKIPPED reason=full_control_failed\n";return 2;}
+    std::cout<<"EXECUTION_MODE_SELECTED mode="<<names[fastest]<<" median_seconds="<<medians[fastest]
+        <<" (selected by same-checkpoint native parity; not full serialized state equivalence)"<<std::endl;
+    if(fullEarliest.valid){
+        double fps=double(controls[fastest].frames)/medians[fastest];
+        std::cout<<"EXACT_COST_ESTIMATE earliest_modeled_delay="<<fullEarliest.delay
+            <<" measured_frames_per_second="<<fps<<" extrapolated_seconds="<<double(fullEarliest.delay)/fps
+            <<" (rough extrapolation, not verified distant reachability)"<<std::endl;
+    }
     // Exact profile first; otherwise nearest shiny, explicitly labeled.
     if(!boundedBest.valid){std::cout<<"TARGET_SUMMARY status=SKIPPED reason=no_shiny_in_execution_window\n";return 0;}
     Pick chosen=boundedEarliest.valid?boundedEarliest:boundedBest;
@@ -381,18 +433,18 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         <<" predicted_shiny=1 predicted_nature="<<wanted.pid%25u<<" predicted_iv_total="<<iv_total(wanted.ivs)
         <<" meets_profile="<<fits(wanted,profile)<<" iv_deficit="<<profile_deficit(wanted.ivs,profile);
     log_ivs(wanted.ivs);std::cout<<std::endl;
-    auto executeStart=Clock::now();auto t=run(rom,state,target,true,baseOffset,bios);
+    auto executeStart=Clock::now();auto t=run(rom,state,target,true,baseOffset,bios,modes[fastest]);
     double seconds=std::chrono::duration<double>(Clock::now()-executeStart).count();
     bool exact=t.forecastMatch&&match(wanted,t.mon)&&t.startSeed==root.startSeed&&t.mon.ot==root.mon.ot&&t.mon.species==root.mon.species
         &&is_shiny(t.mon.pid,t.mon.ot)&&fits({t.mon.pid,t.mon.ivs},profile)==fits(wanted,profile);
     bool repeat=false;double replaySeconds=0;
-    if(exact){auto begin=Clock::now();auto r=run(rom,state,target,true,baseOffset,bios);repeat=replay(t,r);replaySeconds=std::chrono::duration<double>(Clock::now()-begin).count();}
+    if(exact){auto begin=Clock::now();auto r=run(rom,state,target,true,baseOffset,bios,0);repeat=replay(t,r);replaySeconds=std::chrono::duration<double>(Clock::now()-begin).count();}
     std::cout<<"TARGET_SUMMARY kind="<<(boundedEarliest.valid?"exact_profile":"closest_shiny")<<" delay="<<target
         <<" observed="<<t.observed<<" continuous="<<t.continuous<<" candidate_matches="<<t.found.count
-        <<" exact_prediction="<<exact<<" replay_match="<<repeat<<" execution_seconds="<<seconds<<" replay_seconds="<<replaySeconds;
+        <<" exact_prediction="<<exact<<" replay_match="<<repeat<<" execution_mode="<<names[fastest]<<" replay_mode=full execution_seconds="<<seconds<<" replay_seconds="<<replaySeconds;
     if(t.observed){std::cout<<" actual_shiny="<<is_shiny(t.mon.pid,t.mon.ot)<<" actual_nature="<<t.mon.pid%25u
         <<" actual_iv_total="<<iv_total(t.mon.ivs)<<" actual_meets_profile="<<fits({t.mon.pid,t.mon.ivs},profile);log_ivs(t.mon.ivs);}
     std::cout<<" status="<<(exact&&repeat?"VERIFIED":"MISS")<<" (disposable native instance; no save writes)"<<std::endl;
-    return exact&&!repeat?2:0;
+    return exact&&repeat?0:2;
 }
 }
