@@ -293,3 +293,6 @@ B64.2 user confirmed manual loading works but the first target did not auto-appl
 
 ## B65: competitive hunt UI controls
 B64.3 user confirmed auto-apply works. B65 replaces CSV input rows with six dual-handle integer sliders, minimum/maximum labels, keyboard handle selection, reset, and named nature carousel (Any + all 25 natures, stat modifiers). Existing preset keys and native command argument order remain unchanged, as does auto-capture/verification/repeat logic. Scrollable settings with fixed action footer for small screens. Guarded single-file patch from exact B64.3 GUI for current isolated preview. Real Tk test in CI; physical Windows UI still needs validation.
+
+## B66: intelligent-first routing
+Primary Play / Hunt button opens Intelligent Hunt on exact clean FireRed v1.1 (wild/starter) or v1.0 (starter only); other ROMs keep the legacy chooser. New Hunting menu always exposes Legacy hunting and tools and Manual play. No original bot modes, batch launchers, capture logic, or engine files removed. Starter remains experimental; static/fishing and other games use legacy. Existing B64.3/B65 UI-only patch checks exact source and backs up both GUI files. No automatic fallback after failed validation. Physical GUI test pending.

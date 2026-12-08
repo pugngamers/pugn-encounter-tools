@@ -1,4 +1,4 @@
-name: PugN 3.0 B65 FireRed development UI integration
+name: PugN 3.0 B66 FireRed development UI integration
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -12,36 +12,41 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python -m py_compile app/modules/gui/intelligent_hunt.py engine3/Apply-B65.py
+      - run: python -m py_compile app/modules/gui/intelligent_hunt.py app/modules/gui/emulator_controls.py engine3/Apply-B66.py
       - run: python -m unittest discover -s release_tests -p test_intelligent_hunt.py -v
       - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk
       - run: xvfb-run -a /usr/bin/python3 -m unittest discover -s release_tests -p test_intelligent_controls.py -v
-      - name: Test guarded patch against isolated fixture
+      - name: Test guarded patch against isolated fixtures
         run: |
           python - <<'PY'
-          import importlib.util, pathlib, tempfile, subprocess, sys, os
-          src=pathlib.Path('engine3/Apply-B65.py').resolve()
+          import importlib.util, pathlib, tempfile, subprocess, sys
+          src=pathlib.Path('engine3/Apply-B66.py').resolve()
           spec=importlib.util.spec_from_file_location('patch',src); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-          assert m.NEW==pathlib.Path('app/modules/gui/intelligent_hunt.py').read_text(encoding='utf-8')
-          with tempfile.TemporaryDirectory() as t:
-              root=pathlib.Path(t)
-              (root/'Start-B64.2.cmd').touch()
-              (root/'intelligent_engine').mkdir()
-              (root/'intelligent_engine/pugn_frame_bench_0102.exe').touch()
-              dest=root/'modules/gui/intelligent_hunt.py'; dest.parent.mkdir(parents=True)
-              dest.write_bytes(m.OLD.encode())
-              subprocess.run([sys.executable,str(src),str(root)],check=True)
-              assert dest.read_text()==m.NEW
-              assert dest.with_name(dest.name+'.B64.3.bak').read_text()==m.OLD
-              subprocess.run([sys.executable,str(src),str(root)],check=True)
-              dest.write_text('different')
-              assert subprocess.run([sys.executable,str(src),str(root)]).returncode!=0
-              assert dest.read_text()=='different'
+          for e in m.FILES:
+              assert e['new']==(pathlib.Path('app')/e['path']).read_text(encoding='utf-8')
+          for variant in (0,1):
+              with tempfile.TemporaryDirectory() as t:
+                  root=pathlib.Path(t)
+                  (root/'Start-B64.2.cmd').touch()
+                  (root/'intelligent_engine').mkdir()
+                  (root/'intelligent_engine/pugn_frame_bench_0102.exe').touch()
+                  for e in m.FILES:
+                      p=root/e['path']; p.parent.mkdir(parents=True,exist_ok=True)
+                      p.write_text(e['old'][min(variant,len(e['old'])-1)],encoding='utf-8')
+                  subprocess.run([sys.executable,str(src),str(root)],check=True)
+                  for e in m.FILES:
+                      p=root/e['path']
+                      assert p.read_text(encoding='utf-8')==e['new']
+                      assert p.with_name(p.name+'.B66.bak').read_text(encoding='utf-8')==e['old'][min(variant,len(e['old'])-1)]
+                  subprocess.run([sys.executable,str(src),str(root)],check=True)
+                  p=root/m.FILES[1]['path'];p.write_text('different')
+                  assert subprocess.run([sys.executable,str(src),str(root)]).returncode!=0
+                  assert p.read_text()=='different'
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B65-IV-controls-patch
-          path: engine3/Apply-B65.py
+          name: PugN-3.0-B66-intelligent-primary-patch
+          path: engine3/Apply-B66.py
           retention-days: 14
   windows:
     needs: reference
@@ -117,12 +122,12 @@ jobs:
         run: |
           python -m py_compile engine3/build_preview.py engine3/preview_start.py app/cloud_save.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python engine3/build_preview.py --out dist-preview/PugN-B65.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
+          python engine3/build_preview.py --out dist-preview/PugN-B66.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B65-isolated-preview
-          path: dist-preview/PugN-B65.zip
+          name: PugN-3.0-B66-isolated-preview
+          path: dist-preview/PugN-B66.zip
           retention-days: 14
       - name: Package development UI overlay
         shell: pwsh
@@ -136,12 +141,12 @@ jobs:
           Copy-Item mgba-reference/LICENSE dist-ui/app/intelligent_engine/mGBA-LICENSE.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B65-development-ui-overlay
+          name: PugN-3.0-B66-development-ui-overlay
           path: dist-ui/*
           retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B65-Windows-ROM-replay
+          name: PugN-3.0-B66-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:

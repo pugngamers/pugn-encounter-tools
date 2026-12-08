@@ -4,6 +4,7 @@ import sys
 import tkinter as tk
 from tkinter import ttk
 import unittest
+from unittest.mock import patch
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"app"))
@@ -12,6 +13,15 @@ gui=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gui)
 
 class Controls(unittest.TestCase):
+    def test_rom_routing(self):
+        with patch.object(gui.Path,"read_bytes",return_value=bytes(16*1024*1024)):
+            for checksum,wanted in ((gui.FIRERED,("wild","starter")),(gui.FIRERED_V10,("starter",)),(123,())):
+                with patch.object(gui,"crc32",return_value=checksum):
+                    self.assertEqual(gui.supported_hunt_modes("test.gba"),wanted)
+        with patch.object(gui.Path,"read_bytes",return_value=b"small"):
+            self.assertEqual(gui.supported_hunt_modes("test.gba"),())
+        with patch.object(gui.Path,"read_bytes",side_effect=OSError):
+            self.assertEqual(gui.supported_hunt_modes("test.gba"),())
     def test_nature(self):
         self.assertEqual(gui.cycle_nature("Any",1),"Hardy")
         self.assertEqual(gui.cycle_nature("Any",-1),"Quirky")

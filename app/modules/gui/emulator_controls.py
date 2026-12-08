@@ -23,6 +23,7 @@ class EmulatorControls:
         self.window = window
         self.last_known_bot_mode = context.bot_mode
         self._next_status_refresh=0.0
+        self._intelligent_available=False
 
         self.frame: Union[ttk.Frame, None] = None
         self.menu_bar: Union[Menu, None] = None
@@ -50,6 +51,8 @@ class EmulatorControls:
     def add_to_window(self) -> None:
         from modules.gui import LoadStateWindow
 
+        from modules.gui.intelligent_hunt import supported_hunt_modes
+        self._intelligent_available=bool(supported_hunt_modes(context.profile.rom.file))
         self.menu_bar = Menu(self.window)
 
         self.emulator_menu = Menu(self.window, tearoff=0)
@@ -79,7 +82,7 @@ class EmulatorControls:
         renderer_supported=callable(getattr(screen,"renderer_status",None)) and callable(getattr(screen,"set_renderer_mode",None))
         self.emulator_menu.add_cascade(label="Display renderer",menu=renderer_menu,state="normal" if renderer_supported else "disabled")
         self.emulator_menu.add_command(label="Edit Poké Balls…",command=self._edit_balls)
-        self.emulator_menu.add_command(label="Intelligent hunt (development preview)…",command=lambda: __import__("modules.gui.intelligent_hunt",fromlist=["open_dialog"]).open_dialog(self.window))
+        self.emulator_menu.add_command(label="Intelligent Hunt…",command=self._open_intelligent_hunt,state="normal" if self._intelligent_available else "disabled")
         self.emulator_menu.add_command(label="Method 1 RNG forecast (experimental)…",command=self._rng_forecast)
         self.emulator_menu.add_command(label="Hunting efficiency advice…",command=self._hunt_advice)
         self.emulator_menu.add_separator()
@@ -132,6 +135,12 @@ class EmulatorControls:
         )
 
         self.menu_bar.add_cascade(label="Emulator", menu=self.emulator_menu)
+        hunt_menu=Menu(self.window,tearoff=0)
+        hunt_menu.add_command(label="Intelligent Hunt (recommended)…",command=self._open_intelligent_hunt,state="normal" if self._intelligent_available else "disabled")
+        hunt_menu.add_command(label="Legacy hunting and tools…",command=lambda:self._open_legacy_modes())
+        hunt_menu.add_separator()
+        hunt_menu.add_command(label="Manual play / Stop automation",command=lambda:context.set_manual_mode())
+        self.menu_bar.add_cascade(label="Hunting",menu=hunt_menu)
         self.menu_bar.add_cascade(label="Profile", menu=self.profile_menu)
         trade_menu = Menu(self.window, tearoff=0)
         trade_menu.add_command(label="Celio trading…", command=lambda: __import__("celio_trade").trading_ui(self.window))
@@ -179,6 +188,17 @@ class EmulatorControls:
             for i in range(6): self.frame.rowconfigure(i,weight=0)
             self.frame.rowconfigure(3 if narrow else 1,weight=1)
         self.bot_message.configure(wraplength=max(80,width-36))
+
+    def _open_intelligent_hunt(self):
+        from tkinter import messagebox
+        from modules.gui.intelligent_hunt import open_dialog
+        if not self._intelligent_available:
+            messagebox.showinfo("Intelligent Hunt","This game uses Legacy hunting and tools until its intelligent engine is verified.",parent=self.window)
+            return
+        if os.environ.get("POKEBOT_TURBO_HANDOFF")=="1":
+            messagebox.showinfo("Intelligent Hunt","Finish the winning encounter and save before starting another hunt.",parent=self.window)
+            return
+        open_dialog(self.window)
 
     def _edit_balls(self):
         from tkinter import messagebox
@@ -263,7 +283,7 @@ class EmulatorControls:
         if self.frame is None:
             return
 
-        self.bot_mode_button.config(text="Choose hunt / mode ▾" if context.bot_mode=="Manual" else f"{context.bot_mode} ▾")
+        self.bot_mode_button.config(text=("Intelligent Hunt…" if self._intelligent_available else "Legacy hunting / tools ▾") if context.bot_mode=="Manual" else f"{context.bot_mode} ▾")
         self._set_button_colour(self.bot_mode_button, active_condition=context.bot_mode == "Manual")
 
         if context.emulation_speed == 0 and not context.video:
@@ -313,6 +333,9 @@ class EmulatorControls:
             if os.environ.get("POKEBOT_TURBO_HANDOFF") == "1" and mode != "Manual":
                 context.message = "Finish the winning encounter and save in-game before starting another hunt."
                 return
+            if mode != "Manual" and context.bot_mode=="Verified intelligent capture":
+                context.message="Stop intelligent capture using Manual play before choosing a legacy mode."
+                return
             if mode == "Manual":
                 context.set_manual_mode(enable_video_and_slow_down=False)
             else:
@@ -326,19 +349,19 @@ class EmulatorControls:
                 self.bot_mode_menu.destroy()
                 self.bot_mode_menu = None
 
-        def open_bot_mode_menu():
+        def open_legacy_modes():
             if not context.debug:
                 from responsive_ui import Sheet
-                sheet=Sheet(self.window,'Hunting mode','Choose what to do','Available modes depend on your game position.',preferred=(560,640))
+                sheet=Sheet(self.window,'Legacy hunting and tools','Original hunting methods','All original modes are retained. Availability depends on the game and your position.',preferred=(560,640))
                 picked=[]
                 def choose(name): picked.append(name); sheet.box.destroy()
                 ttk.Button(sheet.body,text='Manual play',style='Touch.TButton',command=lambda:choose('Manual')).pack(fill='x',pady=3)
                 descriptions={'Spin':'Wild encounters in grass or water.','Sweet Scent':'Wild encounters using the move Sweet Scent.','Fishing':'Use your registered fishing rod.','Starters':'Reset for a starter Pokémon.','Static Soft Resets':'Save before interacting with a fixed Pokémon.','Static Run Away':'Use supported repeatable fixed encounters.','Static Gift Resets':'Reset for a gift Pokémon.'}
-                sheet.label('Shiny hunts',section=True,pady=(10,2))
+                sheet.label('Legacy hunts and utilities',section=True,pady=(10,2))
                 modes=get_bot_modes()
                 for mode in sorted(modes,key=lambda m:(m.name() not in descriptions,m.name())):
                     name=mode.name()
-                    if name=='Manual': continue
+                    if name in ('Manual','Verified intelligent capture'): continue
                     try: enabled=get_game_state() not in (GameState.TITLE_SCREEN,GameState.MAIN_MENU) and mode.is_selectable()
                     except Exception: enabled=False
                     ttk.Button(sheet.body,text=name,style='Touch.TButton',state='normal' if enabled else 'disabled',command=lambda n=name:choose(n)).pack(fill='x',pady=3)
@@ -356,6 +379,7 @@ class EmulatorControls:
             self.bot_mode_menu.add_separator()
             disabled_modes = []
             for mode in get_bot_modes():
+                if mode.name()=="Verified intelligent capture":continue
                 if mode.name() == context.bot_mode:
                     self.bot_mode_menu.add_command(label=mode.name(), font=bold_font)
                     continue
@@ -384,9 +408,16 @@ class EmulatorControls:
                 self.bot_mode_button.winfo_rooty() + self.bot_mode_button.winfo_height(),
             )
 
+        self._open_legacy_modes=open_legacy_modes
+        def open_primary():
+            if self._intelligent_available and context.bot_mode=="Manual":
+                self._open_intelligent_hunt()
+            else:
+                open_legacy_modes()
+
         ttk.Label(group, text="Play / Hunt", justify="left").grid(row=0, sticky="W")
         self.bot_mode_button = ttk.Button(
-            group, text=f"{context.bot_mode} ▾", width=22, padding=(0, 6), cursor="hand2", command=open_bot_mode_menu
+            group, text=f"{context.bot_mode} ▾", width=22, padding=(0, 6), cursor="hand2", command=open_primary
         )
         self.bot_mode_button.grid(row=1, sticky="W", padx=0)
 

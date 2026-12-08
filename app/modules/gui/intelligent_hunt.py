@@ -8,7 +8,7 @@ import tempfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-from intelligent_hunt import NATURES, check_source, command, verify_result, engine_name, report_identity, ivs
+from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
 
 # Display order deliberately matches the command and existing preset format.
 IV_LABELS=("HP","Attack","Defense","Sp. Attack","Sp. Defense","Speed")
@@ -119,6 +119,17 @@ class IVRange(ttk.Frame):
         self.dragging=False
         self.redraw()
 
+def supported_hunt_modes(rom_path):
+    """Exact ROM bytes, not filename or game title, decide routing."""
+    try:
+        data=Path(rom_path).read_bytes()
+        if len(data)!=16*1024*1024:return ()
+        crc=crc32(data)
+        if crc==FIRERED:return ("wild","starter")
+        if crc==FIRERED_V10:return ("starter",)
+    except (OSError,TypeError,ValueError):pass
+    return ()
+
 def open_dialog(parent, preset=None, automatic=False):
     from modules.context import context
     from modules.memory import GameState, get_game_state
@@ -127,6 +138,10 @@ def open_dialog(parent, preset=None, automatic=False):
     from turbo_worker import ACTIVE
     if ACTIVE or context.bot_mode != "Manual" or not context.profile or not context.emulator:
         messagebox.showinfo("Intelligent hunt","Use a single local profile in Manual mode.",parent=parent)
+        return
+    supported=supported_hunt_modes(context.profile.rom.file)
+    if not supported:
+        messagebox.showinfo("Intelligent hunt","This ROM is not supported by the intelligent engine yet. Use Hunting > Legacy hunting and tools.",parent=parent)
         return
     from cloud_save import load_settings
     settings=load_settings(context.profile.path)
@@ -146,7 +161,7 @@ def open_dialog(parent, preset=None, automatic=False):
     repeat_authorized = bool(automatic)
     try:
         win = tk.Toplevel(parent)
-        win.title("Intelligent hunt — FireRed development preview")
+        win.title("Intelligent Hunt — FireRed")
         win.transient(parent)
         style=ttk.Style(win)
         bg=style.lookup("TFrame","background") or "#f0f0f0"
@@ -184,6 +199,9 @@ def open_dialog(parent, preset=None, automatic=False):
             try:preset=json.loads(preset_path.read_text(encoding='utf-8'))
             except (OSError,ValueError):preset={}
         if not isinstance(preset,dict):preset={}
+        if preset.get("mode","wild") not in supported:
+            if automatic:raise ValueError("Repeat encounter mode is not supported by this ROM.")
+            preset={**preset,"mode":supported[0],"auto_catch":False,"repeat":"1"}
         species_names=['Any']
         for i in range(1,412):
             try:
@@ -191,7 +209,7 @@ def open_dialog(parent, preset=None, automatic=False):
                 if 1<=s.national_dex_number<=386:species_names.append(s.name)
             except (IndexError,KeyError):pass
         defaults = [
-            ("mode","Encounter mode","wild"),
+            ("mode","Encounter mode",supported[0]),
             ("nature","Nature","Any"),
             ("iv_panel","Individual IV ranges",""),
             ("species","Wild species name (or internal ID)","Any"),
@@ -250,7 +268,7 @@ def open_dialog(parent, preset=None, automatic=False):
                 ttk.Label(nature_box,textvariable=effect,anchor="center",style="Intelligent.TLabel").grid(row=1,column=0,columnspan=3,sticky="ew")
                 continue
             if key in ("mode","gender","species"):
-                choices={"mode":("wild","starter"),"nature":NATURES,"gender":("Any","Male","Female","Genderless"),"species":tuple(species_names)}[key]
+                choices={"mode":supported,"nature":NATURES,"gender":("Any","Male","Female","Genderless"),"species":tuple(species_names)}[key]
                 ttk.Combobox(form,textvariable=var,values=choices,state="normal" if key=="species" else "readonly",width=22).grid(row=row,column=1,padx=8,sticky="ew")
             else:
                 ttk.Entry(form,textvariable=var,width=24).grid(row=row,column=1,padx=8,sticky="ew")
@@ -332,6 +350,7 @@ def open_dialog(parent, preset=None, automatic=False):
             nonlocal process,log,repeat_authorized
             try:
                 mode=values["mode"].get()
+                if mode not in supported:raise ValueError("Encounter mode is not supported by this ROM.")
                 if mode=="wild" and get_game_state()!=GameState.OVERWORLD:
                     raise ValueError("Wild hunting requires normal overworld grass.")
                 emulator.clear_autosave_inputs()
