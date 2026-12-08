@@ -51,6 +51,8 @@ static Pair predict(U s){
 static bool match(Pair p,const Mon& m){return m.valid&&p.pid==m.pid&&p.ivs==m.ivs;}
 static bool starter(const Mon& m){return m.valid&&m.level==5u&&(m.species==1u||m.species==4u||m.species==7u);}
 static U advance(U seed,U n){while(n--)seed=next(seed);return seed;}
+static bool is_shiny(U pid,U ot){return ((pid&65535u)^(pid>>16u)^(ot&65535u)^(ot>>16u))<8u;}
+static U iv_total(U ivs){U sum=0;for(U i=0;i<6u;++i)sum+=(ivs>>(5u*i))&31u;return sum;}
 static bool distance(U from,U to,U& draws){
     // Actual frame boundary must be reachable by <=4096 standard RNG draws.
     for(U d=0;d<=4096u;++d){if(from==to){draws=d;return true;}from=next(from);}
@@ -93,14 +95,17 @@ static int self_test(){
     std::cout<<"STARTER_SELF_TEST permutations=24 status=PASS (synthetic only)\n";return 0;
 }
 struct Trial {
-    U delay=0,frames=0,draws=0,idle=0,actionSeed=0,endSeed=0;
+    U delay=0,frames=0,draws=0,idle=0,startSeed=0,actionSeed=0,endSeed=0;
     bool continuous=true,observed=false,forecastMade=false,forecastMatch=false;
     Match found{};Mon mon{};
 };
-static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,U delay,bool forecast,U actionOffset,const std::vector<uint8_t>& bios){
+static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,U delay,bool forecast,U baseOffset,const std::vector<uint8_t>& bios){
     Instance inst(rom,0,state,bios,true);auto* c=inst.core;
     require(c->rawRead8(c,countAddr,0)==0u&&!party(c).valid,"starter checkpoint must have empty player party");
-    Trial t;t.delay=delay;U start=c->rawRead32(c,rngAddr,0),last=start;
+    Trial t;t.delay=delay;U start=c->rawRead32(c,rngAddr,0),last=start;t.startSeed=start;
+    Pair expected{};
+    // Freeze the forecast before any idle or action input, from the checkpoint seed.
+    if(forecast){expected=predict(advance(start,baseOffset+delay));t.forecastMade=true;}
     auto frame=[&](U keys){
         c->setKeys(c,keys);inst.frame();++t.frames;
         U s=c->rawRead32(c,rngAddr,0),d=0;
@@ -108,10 +113,8 @@ static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         else t.continuous=false;
         last=s;
     };
-    for(U i=0;i<delay;++i)frame(0u);
+    for(U i=0;i<delay;++i){frame(0u);if(delay>256u&&(i+1u)%2048u==0u)std::cout<<"TARGET_PROGRESS idle_frames="<<i+1u<<" requested="<<delay<<std::endl;}
     t.idle=t.draws;t.actionSeed=last;
-    Pair expected{};
-    if(forecast&&t.continuous){expected=predict(advance(last,actionOffset));t.forecastMade=true;}
     Mon previous{};
     // A pulses only, no movement, no memory writes and no changes to original files.
     for(U i=0;i<240u;++i){
@@ -121,7 +124,7 @@ static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         if(ready&&same(previous,observed)){
             t.observed=true;t.mon=observed;t.endSeed=last;
             if(t.continuous)t.found=locate(start,t.draws,t.mon);
-            t.forecastMatch=t.forecastMade&&match(expected,t.mon);
+            t.forecastMatch=t.forecastMade&&t.continuous&&match(expected,t.mon)&&t.found.count==1u&&t.found.offset==baseOffset+delay;
             return t;
         }
         previous=ready?observed:Mon{};
@@ -134,38 +137,78 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     const U hash=crc(rom);
     require(hash==0xdd88761cu||hash==0x84ee4776u,"Requires unmodified English FireRed v1.0 or v1.1 (CRC32 DD88761C or 84EE4776)");
     require(!state.empty(),"B42 requires raw native checkpoint at starter confirmation");
-    std::cout<<"STARTER_PROBE B44 FireRed English read-only native input experiment; no GPU or shiny guarantee\n";
+    std::cout<<"STARTER_PROBE B45 checkpoint-relative prospective prediction and bounded target test\n";
     std::cout<<"STARTER_ROM revision="<<(hash==0xdd88761cu?"1.0":"1.1")<<std::endl;
-    U observed=0,matched=0,repeated=0,forecasts=0,forecastMatches=0,actionOffset=0;
-    bool calibrated=false;std::vector<Mon> unique;
-    for(U delay:{0u,1u,2u,4u,8u,16u}){
-        bool heldout=calibrated;
-        auto t=run(rom,state,delay,heldout,actionOffset,bios);
-        if(t.forecastMade){++forecasts;if(t.forecastMatch)++forecastMatches;}
+    U observed=0,matched=0,repeated=0,forecasts=0,forecastMatches=0,baseOffset=0;
+    Trial root{};bool calibrated=false;std::vector<Mon> unique;
+    auto replay=[&](const Trial& t,const Trial& r){
+        return r.observed&&same(t.mon,r.mon)&&t.startSeed==r.startSeed&&t.endSeed==r.endSeed&&t.frames==r.frames&&
+            t.continuous==r.continuous&&t.draws==r.draws&&t.found.count==r.found.count&&
+            t.found.offset==r.found.offset&&t.forecastMatch==r.forecastMatch;
+    };
+    for(U delay:{0u,1u,2u,3u,4u,8u,16u,31u,64u,127u,256u}){
+        const bool heldout=calibrated&&delay>=2u;
+        auto t=run(rom,state,delay,heldout,baseOffset,bios);
         bool uniqueMatch=t.observed&&t.continuous&&t.found.count==1u&&t.found.offset>=t.idle;
-        bool replay=false;
+        bool replayMatch=false;
         if(t.observed){
             ++observed;
             if(std::none_of(unique.begin(),unique.end(),[&](const Mon& m){return same(m,t.mon);}))unique.push_back(t.mon);
-            auto r=run(rom,state,delay,heldout,actionOffset,bios);
-            replay=r.observed&&same(t.mon,r.mon)&&t.endSeed==r.endSeed&&t.frames==r.frames&&
-                t.continuous==r.continuous&&t.draws==r.draws&&t.found.count==r.found.count&&t.found.offset==r.found.offset;
-            if(replay)++repeated;
+            auto r=run(rom,state,delay,heldout,baseOffset,bios);
+            replayMatch=replay(t,r);if(replayMatch)++repeated;
         }
         if(uniqueMatch)++matched;
-        if(!calibrated&&uniqueMatch&&replay){actionOffset=t.found.offset-t.idle;calibrated=true;}
+        if(delay==0u){root=t;if(uniqueMatch&&replayMatch)baseOffset=t.found.offset;}
+        bool identity=t.observed&&root.observed&&t.startSeed==root.startSeed&&t.mon.ot==root.mon.ot&&t.mon.species==root.mon.species;
+        if(delay==1u){
+            calibrated=root.observed&&root.continuous&&root.found.count==1u&&repeated==2u&&
+                uniqueMatch&&identity&&t.found.offset==baseOffset+1u;
+            std::cout<<"STARTER_CALIBRATION points=2 base_offset="<<baseOffset<<" slope=1 status="<<(calibrated?"PASS":"INCONCLUSIVE")<<std::endl;
+        }
+        bool forecastOk=t.forecastMatch&&identity&&replayMatch;
+        if(t.forecastMade){++forecasts;if(forecastOk)++forecastMatches;}
         std::cout<<"STARTER_TRIAL delay_frames="<<delay<<" elapsed_frames="<<t.frames<<" observed="<<t.observed
             <<" rng_continuous="<<t.continuous<<" draws="<<t.draws<<" idle_draws="<<t.idle
-            <<" method1_matches="<<t.found.count<<" replay_match="<<replay;
+            <<" method1_matches="<<t.found.count<<" replay_match="<<replayMatch;
         if(uniqueMatch)std::cout<<" candidate_offset="<<t.found.offset<<" action_offset="<<t.found.offset-t.idle;
+        if(heldout)std::cout<<" predicted_offset="<<baseOffset+delay<<" identity_match="<<identity;
         if(t.observed)std::cout<<" species="<<t.mon.species<<" nature="<<t.mon.pid%25u
-            <<" shiny="<<((((t.mon.pid&65535u)^(t.mon.pid>>16u)^(t.mon.ot&65535u)^(t.mon.ot>>16u)))<8u);
-        std::cout<<" prospective="<<(t.forecastMade?(t.forecastMatch?"match":"miss"):"not_tested")<<std::endl;
+            <<" iv_total="<<iv_total(t.mon.ivs)<<" shiny="<<is_shiny(t.mon.pid,t.mon.ot);
+        std::cout<<" prospective="<<(t.forecastMade?(forecastOk?"match":"miss"):"not_tested")<<std::endl;
     }
-    const char* status=!observed?"INCONCLUSIVE":repeated!=observed?"REPLAY_MISMATCH":matched==observed?"CORRELATED":"PARTIAL";
+    bool ready=calibrated&&observed==11u&&matched==11u&&repeated==11u&&forecasts==9u&&forecastMatches==9u;
     std::cout<<"STARTER_SUMMARY observed="<<observed<<" unique_outcomes="<<unique.size()<<" method1_unique="<<matched
         <<" repeated="<<repeated<<" prospective_tests="<<forecasts<<" prospective_matches="<<forecastMatches
-        <<" status="<<status<<" (frame-boundary correlation, not instruction-level RNG trace; no save writes)\n";
-    return repeated!=observed?2:0;
+        <<" status="<<(ready?"PREDICTIVE":repeated!=observed?"REPLAY_MISMATCH":"INCONCLUSIVE")
+        <<" (two calibration points; nine separate holdouts; no save writes)"<<std::endl;
+    if(!ready){std::cout<<"TARGET_SUMMARY status=SKIPPED reason=holdout_gate\n";return repeated!=observed?2:0;}
+    // Enumerate only the fixed bounded delay model; reachability still requires real input.
+    // Prefer the earliest predicted shiny after the holdouts, else best IV sum.
+    constexpr U low=257u,high=16384u;
+    U seed=advance(root.startSeed,baseOffset+low),shinyCount=0,firstShiny=0,bestDelay=low,bestScore=0;
+    for(U delay=low;delay<=high;++delay){
+        auto p=predict(seed);
+        if(is_shiny(p.pid,root.mon.ot)){++shinyCount;if(!firstShiny)firstShiny=delay;}
+        U score=iv_total(p.ivs);
+        if(delay==low||score>bestScore){bestScore=score;bestDelay=delay;}
+        seed=next(seed);
+    }
+    U target=firstShiny?firstShiny:bestDelay;
+    Pair wanted=predict(advance(root.startSeed,baseOffset+target));
+    std::cout<<"TARGET_PLAN horizon_start="<<low<<" horizon_end="<<high<<" modeled_delays="<<high-low+1u
+        <<" predicted_shiny_count="<<shinyCount<<" selected_delay="<<target<<" predicted_offset="<<baseOffset+target
+        <<" predicted_shiny="<<is_shiny(wanted.pid,root.mon.ot)<<" predicted_nature="<<wanted.pid%25u
+        <<" predicted_iv_total="<<iv_total(wanted.ivs)<<" selection="<<(firstShiny?"earliest_shiny":"highest_iv_total")<<std::endl;
+    auto t=run(rom,state,target,true,baseOffset,bios);
+    bool exact=t.forecastMatch&&match(wanted,t.mon)&&t.startSeed==root.startSeed&&
+        t.mon.ot==root.mon.ot&&t.mon.species==root.mon.species;
+    bool replayMatch=false;
+    if(exact){auto r=run(rom,state,target,true,baseOffset,bios);replayMatch=replay(t,r);}
+    std::cout<<"TARGET_SUMMARY delay="<<target<<" observed="<<t.observed<<" continuous="<<t.continuous
+        <<" candidate_matches="<<t.found.count<<" exact_prediction="<<exact<<" replay_match="<<replayMatch;
+    if(t.observed)std::cout<<" actual_shiny="<<is_shiny(t.mon.pid,t.mon.ot)<<" actual_nature="<<t.mon.pid%25u
+        <<" actual_iv_total="<<iv_total(t.mon.ivs);
+    std::cout<<" status="<<(exact&&replayMatch?"VERIFIED":"MISS")<<" (disposable native instance only; no save writes)"<<std::endl;
+    return exact&&!replayMatch?2:0;
 }
 }
