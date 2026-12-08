@@ -74,7 +74,9 @@ class EmulatorControls:
             if gpu is not None and gpu.error:detail+='\nFallback reason: '+gpu.error
             messagebox.showinfo('Display renderer',detail,parent=self.window)
         renderer_menu.add_command(label="Current renderer…",command=renderer_details)
-        self.emulator_menu.add_cascade(label="Display renderer",menu=renderer_menu)
+        screen=getattr(context.gui,"_emulator_screen",None)
+        renderer_supported=callable(getattr(screen,"renderer_status",None)) and callable(getattr(screen,"set_renderer_mode",None))
+        self.emulator_menu.add_cascade(label="Display renderer",menu=renderer_menu,state="normal" if renderer_supported else "disabled")
         self.emulator_menu.add_command(label="Edit Poké Balls…",command=self._edit_balls)
         self.emulator_menu.add_command(label="Intelligent hunt (development preview)…",command=lambda: __import__("modules.gui.intelligent_hunt",fromlist=["open_dialog"]).open_dialog(self.window))
         self.emulator_menu.add_command(label="Method 1 RNG forecast (experimental)…",command=self._rng_forecast)
@@ -512,7 +514,8 @@ class EmulatorControls:
     def _update_stats(self):
         stats = []
         screen=getattr(context.gui,'_emulator_screen',None)
-        if screen is not None:stats.append(screen.renderer_status())
+        renderer_status=getattr(screen,'renderer_status',None)
+        if callable(renderer_status):stats.append(renderer_status())
         current_fps = context.emulator.get_current_fps()
         current_load = context.emulator.get_current_time_spent_in_bot_fraction()
         if current_fps:
