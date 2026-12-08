@@ -290,7 +290,7 @@ static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const 
 // B51: prefilter on shiny-capable main-RNG windows before walking.
 struct SearchOptions{
     U horizon=32768u,attemptLimit=2048u,replayDelay=0xffffffffu,species=0u,startDelay=0u,minimumTotal=0u,workers=0u,gender=0u,genderRatio=255u,abilitySlot=2u;
-    bool benchmarkOnly=false,balanced=false;
+    bool benchmarkOnly=false,balanced=false,shinyOnly=true;
     std::filesystem::path outputDir;
     starter42::HuntProfile profile;
     SearchOptions(){profile.minimum.fill(0u);profile.maximum.fill(31u);profile.nature=25u;}
@@ -303,7 +303,7 @@ static void check_limits(const SearchOptions& opt){
 }
 static U gender_of(U pid,U ratio){return ratio==255u?3u:ratio==254u?2u:ratio==0u?1u:((pid&255u)<ratio?2u:1u);}
 static bool gender_fits(Pair p,const SearchOptions& opt){return !opt.gender||gender_of(p.pid,opt.genderRatio)==opt.gender;}
-static bool actual_fits(const Mon& m,const SearchOptions& opt){return target_fits({m.pid,m.ivs},opt.profile,opt.minimumTotal)&&gender_fits({m.pid,m.ivs},opt)&&(opt.abilitySlot==2u||m.abilitySlot==opt.abilitySlot);}
+static bool actual_fits(const Mon& m,const SearchOptions& opt){return (!opt.shinyOnly||starter42::is_shiny(m.pid,m.ot))&&target_fits({m.pid,m.ivs},opt.profile,opt.minimumTotal)&&gender_fits({m.pid,m.ivs},opt)&&(opt.abilitySlot==2u||m.abilitySlot==opt.abilitySlot);}
 struct IdlePrefix{U frames=0,draws=0,encDraws=0,encChanges=0,mainStart=0,encStart=0;};
 static bool prefix_replay(const Trial& branch,const Trial& full,const IdlePrefix& idle){
     if(!branch.observed||!full.observed||!starter42::same(branch.mon,full.mon)||
@@ -341,6 +341,48 @@ static std::vector<U> shiny_offsets(U origin,U ot){
     std::sort(offsets.begin(),offsets.end());
     require(std::adjacent_find(offsets.begin(),offsets.end())==offsets.end(),"wild shiny offset duplicate");
     return offsets;
+}
+// B69: bounded streaming window for non-shiny-only profiles.
+struct CompetitiveWindow{
+    U origin;
+    uint64_t cursor=0;
+    U seed;
+    std::vector<U> offsets;
+    explicit CompetitiveWindow(U root):origin(root),seed(root){offsets.reserve(513);}
+    void update(U start,U width,const SearchOptions& opt){
+        require(uint64_t(start)+width<=0xffffffffull,"competitive window exceeds RNG cycle");
+        offsets.erase(offsets.begin(),std::lower_bound(offsets.begin(),offsets.end(),start));
+        if(cursor<start){cursor=start;seed=starter42::jump(origin,start);}
+        while(cursor<=uint64_t(start)+width){
+            bool any=false;
+            for(U method:{1u,2u,4u}){
+                auto p=candidate(seed,method,false);
+                if(target_fits(p,opt.profile,opt.minimumTotal)&&gender_fits(p,opt)){any=true;break;}
+            }
+            if(any)offsets.push_back(U(cursor));
+            ++cursor;seed=starter42::next(seed);
+        }
+    }
+};
+static void competitive_window_test(){
+    SearchOptions opt;opt.shinyOnly=false;
+    for(U nature:{25u,10u}){
+        opt.profile.nature=nature;
+        opt.minimumTotal=nature==25u?0u:130u;
+        CompetitiveWindow stream(0x12345678u);
+        for(U start:{0u,1u,17u,512u,513u,1000000u,0xfffffdffu}){
+            stream.update(start,512u,opt);
+            std::vector<U> expected;
+            for(U k=0;k<=512u;++k){
+                U seed=starter42::jump(stream.origin,start+k);
+                bool any=false;
+                for(U method:{1u,2u,4u}){auto p=candidate(seed,method,false);if(target_fits(p,opt.profile,opt.minimumTotal)&&gender_fits(p,opt))any=true;}
+                if(any)expected.push_back(start+k);
+            }
+            require(stream.offsets==expected,"competitive rolling window parity");
+        }
+    }
+    std::cout<<"COMPETITIVE_WINDOW_TEST status=PASS"<<std::endl;
 }
 struct WindowPick{U offset=0;Pair value{};};
 static bool matches_window(const std::vector<WindowPick>& candidates,const Trial& t){
@@ -472,7 +514,10 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
     Instance idleCore(rom,0,state,bios,true);auto* c=idleCore.core;
     IdlePrefix idle{};idle.mainStart=c->rawRead32(c,starter42::rngAddr,0);idle.encStart=c->rawRead32(c,encAddr,0);
     U main=idle.mainStart,enc=idle.encStart;
-    auto indexStart=Clock::now();auto offsets=shiny_offsets(main,ot);
+    std::vector<U> offsets;
+    CompetitiveWindow competitive(main);
+    if(opt.shinyOnly){
+    auto indexStart=Clock::now();offsets=shiny_offsets(main,ot);
     // Independently check the sorted index over a contiguous initial slice.
     std::vector<U> brute;U seed=main;
     for(U i=0;i<=65536u;++i){if(starter42::is_shiny(starter42::predict(seed).pid,ot))brute.push_back(i);seed=starter42::next(seed);}
@@ -522,6 +567,10 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         std::cout<<"WILD_TARGET_SUMMARY status=NO_MATHEMATICAL_PROFILE_MATCH (supported low-high H1/H2/H4 only)"<<std::endl;
         return 0;
     }
+    }else{
+        competitive_window_test();
+        std::cout<<"WILD_PROFILE_INDEX shiny_required=0 strategy=rolling_window full_cycle_feasibility=not_tested"<<std::endl;
+    }
     bool direct=opt.replayDelay!=0xffffffffu;
     require(!opt.benchmarkOnly||!direct,"benchmark only requires blank known replay delay");
     PoolChoice choice{};
@@ -540,7 +589,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
     require(!direct||opt.replayDelay<=opt.horizon,"direct replay delay exceeds horizon");
     std::cout<<"WILD_SEARCH_PLAN horizon="<<opt.horizon<<" max_native_attempts="<<opt.attemptLimit
         <<" candidate_draw_window=0:"<<window<<" cadences=16,32 species_filter="<<opt.species
-        <<" direct_replay="<<direct<<" replay_delay="<<(direct?opt.replayDelay:0u)
+        <<" shiny_required="<<opt.shinyOnly<<" direct_replay="<<direct<<" replay_delay="<<(direct?opt.replayDelay:0u)
         <<" resume_delay="<<opt.startDelay<<" workers="<<selected<<" (heuristic; not exhaustive reachability)"<<std::endl;
     std::vector<ScreenJob> pendingJobs;
     const size_t batchLimit=selected>1u?size_t(selected)*4u:1u;
@@ -552,7 +601,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         ++tested;lastConsumedDelay=delay;lastConsumedCadence=cadence;
         if(early){
             ++screened;screenFrames+=t.frames;
-            bool check=!t.observed||!t.mainOk||!t.encOk||starter42::is_shiny(t.mon.pid,ot)||tested%128u==0u;
+            bool check=!t.observed||!t.mainOk||!t.encOk||starter42::is_shiny(t.mon.pid,ot)||(!opt.shinyOnly&&(!opt.species||t.mon.species==opt.species)&&actual_fits(t.mon,opt))||tested%128u==0u;
             if(check){
                 auto fullBranch=run(rom,snapshot,bios,0u,axis,cadence,-1);++fullRuns;
                 bool ok=screen_parity(t,fullBranch);++screenChecks;if(ok)++screenMatches;
@@ -569,8 +618,9 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                         U hits=0,offset=0;
                         for(U k:{0u,2u,4u}){hits+=t.hits[k].count;if(t.hits[k].count)offset=t.hits[k].offset;}
                         if(hits!=1u||offset>window)++outside;
-                        if(starter42::is_shiny(t.mon.pid,ot)){
-                            ++shinySeen;
+                        const bool shiny=starter42::is_shiny(t.mon.pid,ot);
+                        if(shiny)++shinySeen;
+                        if(shiny||!opt.shinyOnly){
                             if(opt.species&&t.mon.species!=opt.species){++rejectedSpecies;return;}
                             if(!actual_fits(t.mon,opt)){
                                 ++rejectedProfile;return;
@@ -578,7 +628,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                             bool predicted=matches_window(frozen,t);
                             std::cout<<"WILD_TARGET_CANDIDATE delay="<<delay<<" cadence="<<cadence<<" species="<<t.mon.species
                                 <<" level="<<t.mon.level<<" nature="<<t.mon.pid%25u<<" frozen_window_match="<<predicted
-                                <<" predicted_records="<<frozen.size()<<" shiny=1 meets_profile=1";starter42::log_ivs(t.mon.ivs);std::cout<<std::endl;
+                                <<" predicted_records="<<frozen.size()<<" shiny="<<shiny<<" meets_profile=1";starter42::log_ivs(t.mon.ivs);std::cout<<std::endl;
                             auto verifyStart=Clock::now();
                             std::vector<uint8_t> actionState,resultState;
                             auto full=run(rom,state,bios,delay,axis,cadence,0,false,nullptr,&actionState,opt.outputDir.empty()?nullptr:&resultState);
@@ -633,7 +683,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                                     <<"\nsource_crc32="<<starter42::crc(state)<<"\ntarget_crc32="<<starter42::crc(resultState)
                                     <<std::dec<<"\ndelay="<<delay<<"\naxis="<<axis<<"\ncadence="<<cadence<<"\nspecies="<<full.mon.species
                                     <<"\nlevel="<<full.mon.level<<"\nnature="<<full.mon.pid%25u<<"\niv_total="<<starter42::iv_total(full.mon.ivs)
-                                    <<"\nshiny=1\nexact_profile=1\nverified_reload=1\n";
+                                    <<"\nshiny="<<starter42::is_shiny(full.mon.pid,full.mon.ot)<<"\nexact_profile=1\nverified_reload=1\n";
                                 for(U k=0;k<6u;++k)report<<"iv"<<k<<"="<<starter42::display_iv(full.mon.ivs,k)<<"\n";
                                 report<<"pid="<<std::hex<<full.mon.pid<<"\not="<<full.mon.ot<<std::dec<<"\nability_slot="<<full.mon.abilitySlot<<"\n";
                                  if(opt.species)report<<"gender="<<gender_of(full.mon.pid,opt.genderRatio)<<"\n";
@@ -679,8 +729,10 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         }
         if(battle(c)||!field(c)){invalid=true;break;}
         bool control=delay==0u||delay==3u||delay==47u||delay==256u||delay==1024u;
-        auto first=std::lower_bound(offsets.begin(),offsets.end(),idle.draws);
-        auto last=std::upper_bound(first,offsets.end(),idle.draws+window);
+        if(!opt.shinyOnly)competitive.update(idle.draws,window,opt);
+        const auto& activeOffsets=opt.shinyOnly?offsets:competitive.offsets;
+        auto first=std::lower_bound(activeOffsets.begin(),activeOffsets.end(),idle.draws);
+        auto last=std::upper_bound(first,activeOffsets.end(),idle.draws+window);
         if(first==last)++filtered;else ++eligible;
         bool attemptHere=first!=last&&(direct?delay==opt.replayDelay:delay>=opt.startDelay);
         if(!direct&&delay==opt.startDelay)control=true;

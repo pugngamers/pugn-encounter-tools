@@ -47,7 +47,7 @@ def ivs(value):
 
 def command(engine, rom, source, output, mode, nature="25", minimum="0,0,0,0,0,0",
             maximum="31,31,31,31,31,31", horizon="65536", attempts="8192",
-            species="0", axis="0", workers="0", balanced=True, replay="", min_total="0", gender="0", gender_ratio="255", ability_slot="2"):
+            species="0", axis="0", workers="0", balanced=True, replay="", min_total="0", gender="0", gender_ratio="255", ability_slot="2", shiny_only="1"):
     if mode not in ("wild","starter"):
         raise ValueError("Only validated starter and wild modes are available.")
     lo, hi = ivs(minimum), ivs(maximum)
@@ -62,7 +62,7 @@ def command(engine, rom, source, output, mode, nature="25", minimum="0,0,0,0,0,0
     g=integer(gender,0,3,"Gender");slot=integer(ability_slot,0,2,"Ability slot")
     sp=integer(species,0,411,"Species")
     if (g or slot!=2) and (mode!="wild" or not sp):raise ValueError("Gender and ability filters require a specific wild species.")
-    args += ["--"+mode+"-probe",prefix+"min-total",str(total),prefix+"nature",str(n),prefix+"min-ivs",",".join(map(str,lo)),
+    args += ["--"+mode+"-probe",prefix+"shiny-only",str(integer(shiny_only,0,1,"Shiny requirement")),prefix+"min-total",str(total),prefix+"nature",str(n),prefix+"min-ivs",",".join(map(str,lo)),
              prefix+"max-ivs",",".join(map(str,hi)),prefix+"horizon",str(h)]
     if mode=="wild":
         args += ["--wild-attempts",str(integer(attempts,2,MAX_WILD_ATTEMPTS,"Attempts")),
@@ -86,7 +86,7 @@ def verify_result(source, rom_crc, output, mode, args):
     if (len(data)!=STATE_SIZE or data[:12]!=source[:12] or report.get("mode")!=mode
         or int(report["rom_crc32"],16)!=rom_crc or int(report["source_crc32"],16)!=crc32(source)
         or int(report["target_crc32"],16)!=crc32(data)
-        or any(report.get(k)!="1" for k in ("shiny","exact_profile","verified_reload"))):
+        or any(report.get(k)!="1" for k in ("exact_profile","verified_reload"))):
         raise ValueError("Target report or checkpoint integrity check failed.")
     def opt(name):
         return args[args.index(name)+1]
@@ -116,12 +116,17 @@ def verify_result(source, rom_crc, output, mode, args):
         values=tuple(integer(report[f"iv{i}"],0,31,"Reported IV") for i in range(6))
         if sum(values)!=total or any(not a<=v<=b for a,v,b in zip(lo,values,hi)):
             raise ValueError("Starter individual IVs do not match.")
-    report_identity(report)
+    if report.get("shiny") not in ("0","1"):raise ValueError("Missing or invalid shiny status.")
+    report_identity(report,require_shiny=bool(int(opt(prefix+"shiny-only"))))
     return data,report
 
 
-def report_identity(report):
+def report_identity(report,require_shiny=True):
     pid=int(report["pid"],16);ot=int(report["ot"],16)
-    if not 0<=pid<=0xffffffff or not 0<=ot<=0xffffffff or ((pid&65535)^(pid>>16)^(ot&65535)^(ot>>16))>=8:
-        raise ValueError("Invalid shiny identity in target report.")
+    if not 0<=pid<=0xffffffff or not 0<=ot<=0xffffffff:
+        raise ValueError("Invalid identity in target report.")
+    shiny=((pid&65535)^(pid>>16)^(ot&65535)^(ot>>16))<8
+    if "shiny" in report and report["shiny"]!=str(int(shiny)):
+        raise ValueError("Shiny status does not match PID/OT.")
+    if require_shiny and not shiny:raise ValueError("Target is not shiny.")
     return (pid.to_bytes(4,"little")+ot.to_bytes(4,"little")).hex()

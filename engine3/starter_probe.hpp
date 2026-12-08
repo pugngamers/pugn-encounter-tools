@@ -113,6 +113,7 @@ template<class F>static void enumerate_low(U lo,U tx,F& visit){
 }
 struct HuntProfile{
     U nature=25u,horizon=65536u,minimumTotal=0u;
+    bool shinyOnly=true;
     // Display order HP,Atk,Def,SpA,SpD,Spe (not packed order).
     std::array<U,6> minimum={15,15,20,20,15,15},maximum={31,31,31,31,31,31};
 };
@@ -337,16 +338,21 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     Pick boundedBest{},boundedEarliest{};
     for(U d=low;d<=high;++d){
         Pair p=predict(seed);
-        if(is_shiny(p.pid,root.mon.ot)){
-            bounded.push_back({d,p.pid,p.ivs});Pick candidate{true,d,p};
+        if(is_shiny(p.pid,root.mon.ot)||!profile.shinyOnly){
+            if(profile.shinyOnly)bounded.push_back({d,p.pid,p.ivs});Pick candidate{true,d,p};
             if(better(candidate,boundedBest,profile))boundedBest=candidate;
             if(fits(p,profile)){++boundedExact;if(!boundedEarliest.valid)boundedEarliest=candidate;}
         }
         seed=next(seed);
     }
+    Pick fullEarliest{};
+    if(!profile.shinyOnly){
+        std::cout<<"COMPETITIVE_STARTER_SUMMARY bounded_exact="<<boundedExact<<" horizon="<<high<<" full_cycle_feasibility=not_tested"<<std::endl;
+        if(!boundedEarliest.valid){std::cout<<"TARGET_SUMMARY status=SKIPPED reason=no_exact_profile_in_execution_window"<<std::endl;return 0;}
+    }else{
     auto searchStart=Clock::now();
     uint64_t fullShiny=0,fullExact=0;
-    Pick fullBest{},fullEarliest{};
+    Pick fullBest{};
     // Cost/quality frontier: earliest exact and best exact per practical delay budget.
     constexpr std::array<U,7> budgets={8192u,16384u,65536u,262144u,1048576u,16777216u,0xffffffffu};
     std::array<Pick,budgets.size()> frontier{};
@@ -388,6 +394,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
             log_ivs(frontier[i].value.ivs);
         }
         std::cout<<std::endl;
+    }
     }
     // Measure native modes against the same deterministic checkpoint and inputs.
     // No raw RNG writes or assumed equivalence between video modes.
@@ -432,13 +439,13 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     U target=chosen.delay;Pair wanted=chosen.value;
     std::cout<<"TARGET_PLAN kind="<<(boundedEarliest.valid?"exact_profile":"closest_shiny")
         <<" selected_delay="<<target<<" predicted_offset="<<baseOffset+target
-        <<" predicted_shiny=1 predicted_nature="<<wanted.pid%25u<<" predicted_iv_total="<<iv_total(wanted.ivs)
+        <<" predicted_shiny="<<is_shiny(wanted.pid,root.mon.ot)<<" predicted_nature="<<wanted.pid%25u<<" predicted_iv_total="<<iv_total(wanted.ivs)
         <<" meets_profile="<<fits(wanted,profile)<<" iv_deficit="<<profile_deficit(wanted.ivs,profile);
     log_ivs(wanted.ivs);std::cout<<std::endl;
     auto executeStart=Clock::now();auto t=run(rom,state,target,true,baseOffset,bios,modes[fastest]);
     double seconds=std::chrono::duration<double>(Clock::now()-executeStart).count();
     bool exact=t.forecastMatch&&match(wanted,t.mon)&&t.startSeed==root.startSeed&&t.mon.ot==root.mon.ot&&t.mon.species==root.mon.species
-        &&is_shiny(t.mon.pid,t.mon.ot)&&fits({t.mon.pid,t.mon.ivs},profile)==fits(wanted,profile);
+        &&(!profile.shinyOnly||is_shiny(t.mon.pid,t.mon.ot))&&fits({t.mon.pid,t.mon.ivs},profile)==fits(wanted,profile);
     bool repeat=false;double replaySeconds=0;std::vector<uint8_t> resultState;
     if(exact){auto begin=Clock::now();auto r=run(rom,state,target,true,baseOffset,bios,0,true,outputDir.empty()?nullptr:&resultState);repeat=replay(t,r);replaySeconds=std::chrono::duration<double>(Clock::now()-begin).count();}
     std::cout<<"TARGET_SUMMARY kind="<<(boundedEarliest.valid?"exact_profile":"closest_shiny")<<" delay="<<target
@@ -459,7 +466,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
             if(!ok)return 2;
             std::ostringstream report;report<<"mode=starter\nrom_crc32="<<std::hex<<crc(rom)<<"\nsource_crc32="<<crc(state)
                 <<"\ntarget_crc32="<<crc(resultState)<<std::dec<<"\ndelay="<<target<<"\nspecies="<<t.mon.species
-                <<"\nnature="<<t.mon.pid%25u<<"\niv_total="<<iv_total(t.mon.ivs)<<"\nshiny=1\nexact_profile=1\nverified_reload=1\n";
+                <<"\nnature="<<t.mon.pid%25u<<"\niv_total="<<iv_total(t.mon.ivs)<<"\nshiny="<<is_shiny(t.mon.pid,t.mon.ot)<<"\nexact_profile=1\nverified_reload=1\n";
             report<<"pid="<<std::hex<<t.mon.pid<<"\not="<<t.mon.ot<<std::dec<<"\nability_slot="<<t.mon.abilitySlot<<"\n";
             for(U k=0;k<6u;++k)report<<"iv"<<k<<"="<<display_iv(t.mon.ivs,k)<<"\n";
             export_verified_checkpoint(outputDir,resultState,report.str());

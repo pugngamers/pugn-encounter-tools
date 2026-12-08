@@ -320,6 +320,7 @@ def open_dialog(parent, preset=None, automatic=False):
         ability_widget=None
         defaults = [
             ("mode","Encounter mode",supported[0]),
+            ("shiny_only","Shiny requirement","1"),
             ("nature","Nature","Any"),
             ("iv_panel","Individual IV ranges",""),
             ("species","Wild species (type to search)","Any"),
@@ -359,6 +360,9 @@ def open_dialog(parent, preset=None, automatic=False):
                 ttk.Button(panel,text="Reset IVs",command=reset_ivs).grid(row=6,column=1,sticky="e",pady=2)
                 continue
             var=tk.StringVar(win,value=str(preset.get(key,default)));values[key]=var
+            if key=="shiny_only":
+                ttk.Checkbutton(form,text="Require shiny (off = any shininess)",variable=var,onvalue="1",offvalue="0",style="Intelligent.TCheckbutton").grid(row=row,column=1,padx=8,sticky="w")
+                continue
             if key=="nature":
                 if var.get() not in NATURE_CHOICES:raise ValueError("Saved nature is invalid.")
                 nature_box=ttk.Frame(form)
@@ -414,10 +418,10 @@ def open_dialog(parent, preset=None, automatic=False):
         balanced=tk.BooleanVar(win,value=bool(preset.get("balanced",True)))
         auto_catch=tk.BooleanVar(win,value=bool(preset.get("auto_catch",False)))
         repeat=tk.StringVar(win,value=str(preset.get("repeat","1")))
-        ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).grid(row=14,column=0,columnspan=2,sticky="w",padx=8)
-        ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Auto load, catch and save (wild; balls only)",variable=auto_catch).grid(row=15,column=0,columnspan=2,sticky="w",padx=8)
-        ttk.Label(form,style="Intelligent.TLabel",text="Maximum captures this session (1-10)").grid(row=16,column=0,sticky="w",padx=8)
-        ttk.Entry(form,textvariable=repeat,width=8).grid(row=16,column=1,sticky="w",padx=8)
+        ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).grid(row=15,column=0,columnspan=2,sticky="w",padx=8)
+        ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Auto load, catch and save (wild; balls only)",variable=auto_catch).grid(row=16,column=0,columnspan=2,sticky="w",padx=8)
+        ttk.Label(form,style="Intelligent.TLabel",text="Maximum captures this session (1-10)").grid(row=17,column=0,sticky="w",padx=8)
+        ttk.Entry(form,textvariable=repeat,width=8).grid(row=17,column=1,sticky="w",padx=8)
         bind_wheel(form)
         footer=ttk.Frame(win)
         footer.grid(row=1,column=0,sticky="ew")
@@ -481,7 +485,7 @@ def open_dialog(parent, preset=None, automatic=False):
                 status.set(f"No verified exact target exported. Original game unchanged. {e}. Log: {result['log']}")
                 return
             result.update(data=data,report=report)
-            status.set(f"Verified shiny! Species {report['species']}, {NATURES[int(report['nature'])]}, IV total {report['iv_total']}. "+("Automatically loading approved target." if result["auto_apply"] else "Choose Load to play or Close to keep the exported checkpoint."))
+            status.set(f"Verified {'shiny' if report['shiny']=='1' else 'competitive'} target! Species {report['species']}, {NATURES[int(report['nature'])]}, IV total {report['iv_total']}. "+("Automatically loading approved target." if result["auto_apply"] else "Choose Load to play or Close to keep the exported checkpoint."))
             load.configure(state="normal")
             dashboard.set(f"Finished in {time.monotonic()-result['started']:.1f}s")
             if result["auto_apply"]:apply()
@@ -562,7 +566,7 @@ def open_dialog(parent, preset=None, automatic=False):
                 if cfg["auto_catch"]:
                     approved=inherited or messagebox.askyesno(
                         "Start automatic hunting",
-                        f"Automatically load verified shiny encounters, catch using Poké Balls, and save normally in-game?\n\n"
+                        f"Automatically load verified matching encounters, catch using Poké Balls, and save normally in-game?\n\n"
                         f"Maximum captures this session: {count}. Each capture must pass save verification before another hunt starts. "
                         "Original checkpoints are backed up. Cancel / Close stops the search.",
                         parent=win)
@@ -596,11 +600,11 @@ def open_dialog(parent, preset=None, automatic=False):
                 session=None
                 if capture:
                     report=result["report"]
-                    identity=report_identity(report)
+                    identity=report_identity(report,require_shiny=cfg["shiny_only"]=="1")
                     before=(result["out"].parent/"source.sav").read_bytes()
                     collection_ids(before)
                     if before!=emulator.read_save_data():raise ValueError("Battery save changed during search.")
-                    session={"identity":identity,"species":int(report["species"]),"before":before,"folder":result["out"].parent,"deadline_wall":time.monotonic()+600,"remaining":result["count"]}
+                    session={"identity":identity,"shiny":report["shiny"]=="1","species":int(report["species"]),"before":before,"folder":result["out"].parent,"deadline_wall":time.monotonic()+600,"remaining":result["count"]}
                     if result["count"]>1:
                         next_cfg={**cfg,"repeat":str(result["count"]-1)}
                         session["again"]=lambda:open_dialog(parent,next_cfg,automatic=True)
@@ -619,7 +623,7 @@ def open_dialog(parent, preset=None, automatic=False):
                     record(session,'TARGET_LOADED')
                     context.bot_mode=MODE
                     context.message="Verified target loaded — automatic ball-only capture active."
-                else:context.message="Verified shiny loaded — continue manually and save normally when ready."
+                else:context.message="Verified target loaded — continue manually and save normally when ready."
                 win.destroy()
             except Exception as e:
                 result["auto_apply"]=False

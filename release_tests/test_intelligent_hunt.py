@@ -34,6 +34,30 @@ class IntelligentHuntTests(unittest.TestCase):
         with self.assertRaises(ValueError):command("e","r","s","o","wild",attempts=str(MAX_WILD_ATTEMPTS+1))
         with self.assertRaises(ValueError):command("e","r","s","o","wild",horizon=str(MAX_WILD_HORIZON+1))
         with self.assertRaises(ValueError):command("e","r","s","o","starter",horizon=str(MAX_WILD_HORIZON))
+    def test_competitive_identity(self):
+        normal={"pid":"12345678","ot":"0","shiny":"0"}
+        self.assertEqual(report_identity(normal,require_shiny=False),"7856341200000000")
+        with self.assertRaises(ValueError):report_identity(normal)
+        with self.assertRaises(ValueError):report_identity({**normal,"shiny":"1"},require_shiny=False)
+        for mode,prefix in (("wild","--wild-"),("starter","--target-")):
+            args=command("e","r","s","o",mode,shiny_only="0")
+            self.assertEqual(args[args.index(prefix+"shiny-only")+1],"0")
+            default=command("e","r","s","o",mode)
+            self.assertEqual(default[default.index(prefix+"shiny-only")+1],"1")
+            with self.assertRaises(ValueError):command("e","r","s","o",mode,shiny_only="2")
+    def test_competitive_export(self):
+        source=bytes(STATE_SIZE)
+        target=source[:-1]+b"x"
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp)
+            (p/"verified-target.ss0").write_bytes(target)
+            report=f"mode=wild\nrom_crc32=84ee4776\nsource_crc32={crc32(source):x}\ntarget_crc32={crc32(target):x}\nspecies=43\nnature=21\niv_total=128\nshiny=0\nexact_profile=1\nverified_reload=1\npid=12345678\not=0\niv0=28\niv1=27\niv2=19\niv3=13\niv4=17\niv5=24\n"
+            (p/"verification.txt").write_text(report)
+            args=command("e","r","s","o","wild",shiny_only="0")
+            self.assertEqual(verify_result(source,0x84ee4776,p,"wild",args)[0],target)
+            with self.assertRaises(ValueError):verify_result(source,0x84ee4776,p,"wild",command("e","r","s","o","wild"))
+            (p/"verification.txt").write_text(report.replace("shiny=0","shiny=1"))
+            with self.assertRaises(ValueError):verify_result(source,0x84ee4776,p,"wild",args)
     def test_export(self):
         source=bytes(STATE_SIZE)
         target=source[:-1]+b"x"

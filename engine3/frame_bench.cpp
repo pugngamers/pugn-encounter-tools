@@ -1487,7 +1487,7 @@ int main(int argc,char** argv) try{
             }
             mLogSetDefaultLogger(nullptr);return 0;
         }
-        if(a=="--wild-self-test")return wild49::self_test();
+        if(a=="--wild-self-test"){wild49::competitive_window_test();return wild49::self_test();}
         if(a=="--wild-limits-check"){wildLimitsCheck=true;continue;}
         if(a=="--wild-probe"){wildProbe=true;continue;}
         if(a=="--wild-pool-benchmark"){wildProbe=true;wildOptions.benchmarkOnly=true;continue;}
@@ -1519,6 +1519,8 @@ int main(int argc,char** argv) try{
         else if(a=="--static-species")staticSpecies=number(val,1,411);
         else if(a=="--static-horizon")staticHorizon=number(val,257,65536);
         else if(a=="--wild-horizon")wildOptions.horizon=number(val,1024,wild49::maxWildHorizon);
+        else if(a=="--wild-shiny-only")wildOptions.shinyOnly=number(val,0,1)!=0;
+        else if(a=="--target-shiny-only"){huntProfile.shinyOnly=number(val,0,1)!=0;customProfile=true;}
         else if(a=="--wild-attempts")wildOptions.attemptLimit=number(val,2,wild49::maxWildAttempts);
         else if(a=="--wild-replay-delay")wildOptions.replayDelay=number(val,0,wild49::maxWildHorizon);
         else if(a=="--wild-start-delay")wildOptions.startDelay=number(val,0,wild49::maxWildHorizon);
@@ -1554,7 +1556,7 @@ int main(int argc,char** argv) try{
     }
     if(wildLimitsCheck){
         wild49::check_limits(wildOptions);
-        std::cout<<"WILD_LIMITS_CHECK attempts="<<wildOptions.attemptLimit<<" horizon="<<wildOptions.horizon<<" status=PASS"<<std::endl;
+        std::cout<<"WILD_LIMITS_CHECK attempts="<<wildOptions.attemptLimit<<" horizon="<<wildOptions.horizon<<" shiny_required="<<wildOptions.shinyOnly<<" status=PASS"<<std::endl;
         return 0;
     }
     require(targetOutput.empty()||((starterProbe||wildProbe)&&!wildOptions.benchmarkOnly),"target export requires starter or wild hunt, not benchmark");

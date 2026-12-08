@@ -151,7 +151,7 @@ class IntelligentCaptureMode(BotMode):
             stop("Unexpected battle type. Continue manually.")
             return BattleAction.CustomAction
         p=encounter.pokemon
-        if not p.is_valid or not p.is_shiny or p.is_egg or p.data[:8].hex()!=s["identity"] or p.species.index!=s["species"]:
+        if not p.is_valid or bool(p.is_shiny)!=s.get("shiny",True) or p.is_egg or p.data[:8].hex()!=s["identity"] or p.species.index!=s["species"]:
             stop("Live encounter identity mismatch. Continue manually.")
             return BattleAction.CustomAction
         context.config.reload_file("catch_block")
