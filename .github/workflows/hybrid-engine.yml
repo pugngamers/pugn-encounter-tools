@@ -1,4 +1,4 @@
-name: PugN 3.0 B52 FireRed wild strict target diagnostics and direct replay
+name: PugN 3.0 B53 FireRed event-aligned instruction tracing
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -31,8 +31,8 @@ jobs:
       - name: Native fixture to WARP consecutive replay
         shell: pwsh
         run: |
-          $tmp = Join-Path $env:RUNNER_TEMP 'pugn-b52-fixture.bin'
-          $out = Join-Path $env:RUNNER_TEMP 'pugn-b52-readback.bin'
+          $tmp = Join-Path $env:RUNNER_TEMP 'pugn-b53-fixture.bin'
+          $out = Join-Path $env:RUNNER_TEMP 'pugn-b53-readback.bin'
           try {
             & build-engine3/Release/pugn_frame_bench.exe --self-test --capture-replay $tmp
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -51,7 +51,7 @@ jobs:
           Copy-Item engine3/frame_bench.cpp dist-engine3
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B52-Windows-ROM-replay
+          name: PugN-3.0-B53-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:

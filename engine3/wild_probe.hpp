@@ -161,13 +161,14 @@ struct InstructionForecast {
     U species=0,level=0,nature=0,baselineCount=0,expandedCount=0,steps=0,entryFrame=0;
     U prefixFrame=0,finalFrame=0,entryDrawOffset=0,returnDraws=0;
     bool entryRngKnown=false,returnRngKnown=false,baselinePid=false,expandedPid=false;
+    bool aligned=false;U eventCalls=0,boundaryChecks=0,boundaryMismatches=0,firstMismatchFrame=0,entryPcSeen=0,wrongPointer=0;
 };
 // Replay only the prefix around the generation routine; use the earlier
 // discovery run's first-valid frame solely to locate the instruction window.
 // No previously observed PID/IV/nature is used to construct predictions.
 static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
-        const std::vector<uint8_t>& bios,U delay,U axis,U cadence,const Trial& reference,U lead=6u){
-    InstructionForecast out;
+        const std::vector<uint8_t>& bios,U delay,U axis,U cadence,const Trial& reference,U lead=6u,bool aligned=false){
+    InstructionForecast out;out.aligned=aligned;
     if(!reference.firstValid)return out;
     Instance inst(rom,0,state,bios,true);auto* c=inst.core;
     auto* cpu=static_cast<ARMCore*>(c->cpu);
@@ -178,22 +179,51 @@ static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const 
         return axis==0u?(phase?32u:16u):(phase?64u:128u);
     };
     for(U i=0;i<prefix;++i){c->setKeys(c,keys(i));inst.frame();}
+    // An independent native-frame oracle follows the identical inputs.
+    // It is consulted only after the traced frame has executed, never to build the forecast.
+    std::unique_ptr<Instance> oracle;
+    if(aligned){
+        oracle=std::make_unique<Instance>(rom,0,state,bios,true);
+        for(U i=0;i<prefix;++i){
+            U key=0;if(i>=delay&&!battle(oracle->core)){
+                U phase=((i-delay)/cadence)%2u;key=axis==0u?(phase?32u:16u):(phase?64u:128u);
+            }
+            oracle->core->setKeys(oracle->core,key);oracle->frame();
+        }
+    }
     const U startCounter=c->frameCounter(c);
     U previousFrame=prefix,returnPc=0,entrySeed=0;
     Forecast f;
-    c->setKeys(c,keys(prefix));
+    U previousKeys=keys(prefix);c->setKeys(c,previousKeys);
     for(U i=0;i<12000000u;++i){
         out.steps=i+1u;
         U frame=prefix+(c->frameCounter(c)-startCounter);
         out.finalFrame=frame;
         if(frame>reference.firstValid+8u)break;
         if(frame!=previousFrame){
-            c->setKeys(c,keys(frame));previousFrame=frame;
+            if(aligned){
+                auto* oc=oracle->core;oc->setKeys(oc,previousKeys);oracle->frame();
+                auto* oCpu=static_cast<ARMCore*>(oc->cpu);
+                bool parity=frame==previousFrame+1u&&oc->frameCounter(oc)==c->frameCounter(c)
+                    &&oc->rawRead32(oc,starter42::rngAddr,0)==c->rawRead32(c,starter42::rngAddr,0)
+                    &&oc->rawRead32(oc,encAddr,0)==c->rawRead32(c,encAddr,0)
+                    &&oCpu->gprs[15]==cpu->gprs[15]&&oCpu->executionMode==cpu->executionMode;
+                for(U k=0;k<25u&&parity;++k)parity=oc->rawRead32(oc,enemyAddr+4u*k,0)==c->rawRead32(c,enemyAddr+4u*k,0);
+                ++out.boundaryChecks;
+                if(!parity){++out.boundaryMismatches;if(out.boundaryMismatches==1u)out.firstMismatchFrame=frame;break;}
+            }
+            previousKeys=keys(frame);c->setKeys(c,previousKeys);previousFrame=frame;
             for(int ch=0;ch<2;++ch){auto* audio=c->getAudioChannel(c,ch);if(audio)blip_clear(audio);}
         }
+        // ARMRun processes due events AND executes an instruction in one call;
+        // ARMRunLoop can return immediately after an event changes frameCounter.
+        // Process events separately to preserve the native input boundary and
+        // make the first instruction after an event observable.
+        if(aligned&&cpu->cycles>=cpu->nextEvent){++out.eventCalls;cpu->irqh.processEvents(cpu);continue;}
         if(!cpu->halted&&cpu->cycles<cpu->nextEvent&&cpu->executionMode==MODE_THUMB){
             U pc=U(cpu->gprs[15])-2u;
             // FireRed v1.1 function entry, thumb AAPCS stack argument #5.
+            if(pc==0x0803ddacu){++out.entryPcSeen;if(U(cpu->gprs[0])!=enemyAddr)++out.wrongPointer;}
             if(!out.entry&&pc==0x0803ddacu&&U(cpu->gprs[0])==enemyAddr){
                 out.entry=true;out.entryFrame=frame;
                 out.species=U(cpu->gprs[1])&65535u;out.level=U(cpu->gprs[2])&255u;
@@ -274,10 +304,14 @@ static void log_target_trace(const InstructionForecast& f,U lead){
         <<" expanded_candidates="<<f.expandedCount<<" baseline_pid="<<f.baselinePid<<" expanded_pid="<<f.expandedPid
         <<" baseline_match="<<f.baselineMatch<<" expanded_match="<<f.expandedMatch
         <<" entry_rng_in_reference="<<f.entryRngKnown<<" entry_draw_offset="<<f.entryDrawOffset
-        <<" return_rng_in_reference="<<f.returnRngKnown<<" return_draws="<<f.returnDraws<<" steps="<<f.steps<<std::endl;
+        <<" return_rng_in_reference="<<f.returnRngKnown<<" return_draws="<<f.returnDraws<<" steps="<<f.steps
+        <<" event_aligned="<<f.aligned<<" event_calls="<<f.eventCalls<<" boundary_checks="<<f.boundaryChecks
+        <<" boundary_mismatches="<<f.boundaryMismatches<<" first_mismatch_frame="<<f.firstMismatchFrame
+        <<" entry_pc_seen="<<f.entryPcSeen<<" wrong_enemy_pointer="<<f.wrongPointer<<std::endl;
 }
 static bool strict_trace(const InstructionForecast& f){
-    return f.entry&&f.args&&f.returned&&f.nativeMatch&&f.identity&&f.entryRngKnown&&f.returnRngKnown&&f.expandedMatch;
+    return f.entry&&f.args&&f.returned&&f.nativeMatch&&f.identity&&f.entryRngKnown&&f.returnRngKnown&&f.expandedMatch
+        &&(!f.aligned||(f.boundaryChecks>0u&&f.boundaryMismatches==0u));
 }
 static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
         const std::vector<uint8_t>& bios,U axis,U ot,const SearchOptions& opt){
@@ -356,9 +390,14 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                             InstructionForecast f{};bool traceOk=false;
                             if(predicted&&repeat){
                                 for(U lead:{6u,12u,24u}){
-                                    f=trace_forecast(rom,state,bios,delay,axis,cadence,full,lead);
+                                    f=trace_forecast(rom,state,bios,delay,axis,cadence,full,lead,true);
                                     log_target_trace(f,lead);
                                     if(strict_trace(f)){traceOk=true;break;}
+                                }
+                                if(!traceOk){
+                                    // Retain legacy trace only as a diagnostic, not a substitute for aligned verification.
+                                    auto legacy=trace_forecast(rom,state,bios,delay,axis,cadence,full,6u,false);
+                                    log_target_trace(legacy,6u);
                                 }
                             }
                             verified=predicted&&repeat&&traceOk;
@@ -391,12 +430,12 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     self_test();
     require(rom.size()==16u*1024u*1024u&&starter42::crc(rom)==0x84ee4776u,"B49 wild probe requires clean English FireRed v1.1");
     require(!state.empty(),"wild probe requires raw overworld checkpoint");
-    std::cout<<"WILD_PROBE B52 FireRed v1.1 strict target diagnostics and direct replay, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
+    std::cout<<"WILD_PROBE B53 FireRed v1.1 event-aligned target tracing, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
     constexpr const char* names[]={"H1_lowhigh","H1_highlow","H2_lowhigh","H2_highlow","H4_lowhigh","H4_highlow"};
     U observed=0,repeated=0,correlated=0,encContinuous=0;std::vector<Mon> unique;
     std::array<U,6> totals{};
     U trainerOt=0;bool trainerSet=false,trainerConsistent=true;
-    U entries=0,returned=0,referenceMatches=0,baseMatches=0,expandedMatches=0,newTests=0,newMatches=0;
+    U entries=0,returned=0,referenceMatches=0,baseMatches=0,expandedMatches=0,newTests=0,newMatches=0,alignedTests=0,alignedPass=0;
     for(U cadence:{16u,32u})for(U delay:{0u,4u,16u,64u,3u,7u,19u,47u}){
         auto t=run(rom,state,bios,delay,axis,cadence,0);bool repeat=false;U hits=0;
         if(t.observed){
@@ -423,6 +462,12 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         if(heldout)++newTests;
         if(t.observed&&repeat){
             auto f=trace_forecast(rom,state,bios,delay,axis,cadence,t);
+            if(cadence==16u&&(delay==0u||delay==4u||delay==47u)){
+                ++alignedTests;auto af=trace_forecast(rom,state,bios,delay,axis,cadence,t,6u,true);
+                bool ok=strict_trace(af);if(ok)++alignedPass;
+                std::cout<<"WILD_ALIGNED_CONTROL delay="<<delay<<" status="<<(ok?"PASS":"FAIL")<<std::endl;
+                log_target_trace(af,6u);
+            }
             if(f.entry)++entries;
             if(f.returned)++returned;
             if(f.nativeMatch&&f.identity)++referenceMatches;
@@ -446,6 +491,9 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         <<" headless_repeated="<<repeated<<" encounter_continuous="<<encContinuous
         <<" status="<<(!observed?"NO_ENCOUNTERS":repeated!=observed?"REPLAY_MISMATCH":correlated==observed?"CORRELATED":"PARTIAL")
         <<" (retrospective, no save writes, no shiny target execution)"<<std::endl;
+    std::cout<<"WILD_ALIGNED_SUMMARY controls="<<alignedTests<<" passed="<<alignedPass<<std::endl;
+    // Allow direct target diagnostics even if aligned controls fail, but never
+    // label the target verified unless the target's aligned trace passes.
     if(observed==16u&&repeated==16u&&correlated==16u&&encContinuous==16u&&baseMatches==16u&&trainerConsistent&&trainerSet)
         return targeted_search(rom,state,bios,axis,trainerOt,options);
     std::cout<<"WILD_TARGET_SUMMARY status=SKIPPED reason=calibration_gate\n";
