@@ -1,0 +1,4 @@
+@echo off
+cd /d "%~dp0"
+powershell -NoProfile -Command "$rom = (Read-Host 'Enter or drag clean FireRed English v1.1 ROM path').Trim().Trim([char]34); $state = (Read-Host 'Raw mGBA state facing stationary target before pressing A').Trim().Trim([char]34); if (-not $rom -or -not $state) { exit 1 }; $bios = (Read-Host 'Matching GBA BIOS (Enter built-in)').Trim().Trim([char]34); $species = (Read-Host 'Species 143 Snorlax, 144 Articuno, 145 Zapdos, 146 Moltres, 150 Mewtwo').Trim(); if (-not $species) { exit 1 }; $horizon = (Read-Host 'Max idle delay 257-65536 (Enter 32768)').Trim(); $opts = @('--rom',$rom,'--state',$state,'--static-probe','--static-species',$species); if ($bios) { $opts += @('--bios',$bios) }; if ($horizon) { $opts += @('--static-horizon',$horizon) }; & '.\pugn_frame_bench.exe' @opts 2>&1 | Tee-Object -FilePath 'static-result.txt'; $rc = $LASTEXITCODE; ('STATIC_EXIT code=' + $rc) | Tee-Object -FilePath 'static-result.txt' -Append; exit $rc"
+pause
