@@ -141,6 +141,34 @@ struct Instance {
         }
     }
 };
+// B60: publish only to an explicitly requested NEW directory. Never overwrite
+// an input checkpoint, ROM, battery save, or previous result.
+static void export_verified_checkpoint(const std::filesystem::path& dir,
+        const std::vector<uint8_t>& bytes,const std::string& report){
+    require(!dir.empty()&&!bytes.empty(),"missing target export path or bytes");
+    require(std::filesystem::create_directory(dir),"target export directory must be new (parent must exist)");
+    auto temporary=dir/"verified-target.partial";
+    {
+        std::ofstream f(temporary,std::ios::binary|std::ios::out);
+        require(bool(f),"cannot create target checkpoint");
+        f.write(reinterpret_cast<const char*>(bytes.data()),std::streamsize(bytes.size()));
+        f.close();require(bool(f),"target checkpoint write failed");
+    }
+    std::vector<uint8_t> check(bytes.size());
+    {
+        std::ifstream f(temporary,std::ios::binary);
+        require(bool(f.read(reinterpret_cast<char*>(check.data()),std::streamsize(check.size())))
+            &&f.peek()==std::char_traits<char>::eof()&&check==bytes,"target checkpoint disk readback mismatch");
+    }
+    {
+        std::ofstream f(dir/"verification.txt",std::ios::out);
+        require(bool(f),"cannot create target verification report");
+        f<<report;f.close();require(bool(f),"target verification report write failed");
+    }
+    // Final checkpoint name appears only after complete write/readback and report.
+    std::filesystem::rename(temporary,dir/"verified-target.ss0");
+    std::cout<<"TARGET_EXPORT status=EXPORTED bytes="<<bytes.size()<<" directory="<<dir.string()<<std::endl;
+}
 #include "starter_probe.hpp"
 #include "wild_probe.hpp"
 #include "static_probe.hpp"
@@ -1441,7 +1469,7 @@ static unsigned number(const std::string& s,unsigned lo,unsigned hi){
     return (unsigned)n;
 }
 int main(int argc,char** argv) try{
-    bool self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false,wildProbe=false,staticProbe=false,fishProbe=false;unsigned fishRod=0,fishAttempts=0,staticSpecies=0,staticHorizon=32768,wildAxis=0;wild49::SearchOptions wildOptions;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult,biosPath;
+    bool self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false,wildProbe=false,staticProbe=false,fishProbe=false;unsigned fishRod=0,fishAttempts=0,staticSpecies=0,staticHorizon=32768,wildAxis=0;wild49::SearchOptions wildOptions;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult,biosPath,targetOutput;
     unsigned frames=12000,warmup=600,trials=3,maxWorkers=24;
     std::string video="all";
     starter42::HuntProfile huntProfile;bool customProfile=false;
@@ -1470,6 +1498,7 @@ int main(int argc,char** argv) try{
         if(a=="--rom")path=std::filesystem::path(val);
         else if(a=="--state")statePath=std::filesystem::path(val);
         else if(a=="--bios")biosPath=std::filesystem::path(val);
+        else if(a=="--target-output-dir")targetOutput=std::filesystem::path(val);
         else if(a=="--wild-axis")wildAxis=number(val,0,1);
         else if(a=="--wild-workers")wildOptions.workers=number(val,0,24);
         else if(a=="--fish-rod")fishRod=number(val,0,2);
@@ -1506,6 +1535,9 @@ int main(int argc,char** argv) try{
         else if(a=="--trials")trials=number(val,1,5);
         else throw std::runtime_error("unknown argument: "+a);
     }
+    require(targetOutput.empty()||((starterProbe||wildProbe)&&!wildOptions.benchmarkOnly),"target export requires starter or wild hunt, not benchmark");
+    if(!targetOutput.empty())require(!std::filesystem::exists(targetOutput),"target export directory already exists; choose a new directory");
+    wildOptions.outputDir=targetOutput;
     require(!customProfile||starterProbe,"target options require --starter-probe");
     for(unsigned i=0;i<6u;++i)require(huntProfile.minimum[i]<=huntProfile.maximum[i],"IV minimum exceeds maximum");
     require(!wildProbe||(!starterProbe&&!self&&!traceOnly&&replayOutput.empty()&&handoffInput.empty()),"choose standalone wild probe");
@@ -1554,7 +1586,7 @@ int main(int argc,char** argv) try{
     if(wildProbe){int result=wild49::probe(rom,state,bios,wildAxis,wildOptions);mLogSetDefaultLogger(nullptr);return result;}
     if(starterProbe){
         require(!self&&!traceOnly&&replayOutput.empty(),"choose standalone starter probe");
-        int result=starter42::probe(rom,state,bios,huntProfile);mLogSetDefaultLogger(nullptr);return result;
+        int result=starter42::probe(rom,state,bios,huntProfile,targetOutput);mLogSetDefaultLogger(nullptr);return result;
     }
     if(!replayOutput.empty()){
         require(!traceOnly,"choose trace or replay capture");

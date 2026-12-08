@@ -224,7 +224,7 @@ struct Trial {
     bool continuous=true,observed=false,forecastMade=false,forecastMatch=false;
     Match found{};Mon mon{};
 };
-static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,U delay,bool forecast,U baseOffset,const std::vector<uint8_t>& bios,int mode=0,bool progress=true){
+static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,U delay,bool forecast,U baseOffset,const std::vector<uint8_t>& bios,int mode=0,bool progress=true,std::vector<uint8_t>* resultState=nullptr){
     Instance inst(rom,mode,state,bios,true);auto* c=inst.core;
     require(c->rawRead8(c,countAddr,0)==0u&&!party(c).valid,"starter checkpoint must have empty player party");
     Trial t;t.delay=delay;U start=c->rawRead32(c,rngAddr,0),last=start;t.startSeed=start;
@@ -250,13 +250,14 @@ static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
             t.observed=true;t.mon=observed;t.endSeed=last;
             if(t.continuous)t.found=locate(start,t.draws,t.mon);
             t.forecastMatch=t.forecastMade&&t.continuous&&match(expected,t.mon)&&t.found.count==1u&&t.found.offset==baseOffset+delay;
+            if(resultState){resultState->resize(c->stateSize(c));require(c->saveState(c,resultState->data()),"starter result snapshot failed");}
             return t;
         }
         previous=ready?observed:Mon{};
     }
     t.endSeed=last;return t;
 }
-static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::vector<uint8_t>& bios,const HuntProfile& profile){
+static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::vector<uint8_t>& bios,const HuntProfile& profile,const std::filesystem::path& outputDir={}){
     self_test();
     require(rom.size()==16u*1024u*1024u,"FireRed ROM must be 16 MiB");
     const U hash=crc(rom);
@@ -437,14 +438,30 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     double seconds=std::chrono::duration<double>(Clock::now()-executeStart).count();
     bool exact=t.forecastMatch&&match(wanted,t.mon)&&t.startSeed==root.startSeed&&t.mon.ot==root.mon.ot&&t.mon.species==root.mon.species
         &&is_shiny(t.mon.pid,t.mon.ot)&&fits({t.mon.pid,t.mon.ivs},profile)==fits(wanted,profile);
-    bool repeat=false;double replaySeconds=0;
-    if(exact){auto begin=Clock::now();auto r=run(rom,state,target,true,baseOffset,bios,0);repeat=replay(t,r);replaySeconds=std::chrono::duration<double>(Clock::now()-begin).count();}
+    bool repeat=false;double replaySeconds=0;std::vector<uint8_t> resultState;
+    if(exact){auto begin=Clock::now();auto r=run(rom,state,target,true,baseOffset,bios,0,true,outputDir.empty()?nullptr:&resultState);repeat=replay(t,r);replaySeconds=std::chrono::duration<double>(Clock::now()-begin).count();}
     std::cout<<"TARGET_SUMMARY kind="<<(boundedEarliest.valid?"exact_profile":"closest_shiny")<<" delay="<<target
         <<" observed="<<t.observed<<" continuous="<<t.continuous<<" candidate_matches="<<t.found.count
         <<" exact_prediction="<<exact<<" replay_match="<<repeat<<" execution_mode="<<names[fastest]<<" replay_mode=full execution_seconds="<<seconds<<" replay_seconds="<<replaySeconds;
     if(t.observed){std::cout<<" actual_shiny="<<is_shiny(t.mon.pid,t.mon.ot)<<" actual_nature="<<t.mon.pid%25u
         <<" actual_iv_total="<<iv_total(t.mon.ivs)<<" actual_meets_profile="<<fits({t.mon.pid,t.mon.ivs},profile);log_ivs(t.mon.ivs);}
     std::cout<<" status="<<(exact&&repeat?"VERIFIED":"MISS")<<" (disposable native instance; no save writes)"<<std::endl;
+    if(exact&&repeat&&!outputDir.empty()){
+        // Closest-shiny fallback must not silently become an acquired exact target.
+        if(!fits(wanted,profile)){
+            std::cout<<"TARGET_EXPORT status=SKIPPED reason=closest_shiny_not_exact_profile"<<std::endl;
+        }else{
+            require(!resultState.empty(),"missing verified starter state");
+            Instance reload(rom,0,resultState,bios,true);auto* c=reload.core;
+            bool ok=c->rawRead8(c,countAddr,0)==1u&&same(party(c),t.mon)&&c->rawRead32(c,rngAddr,0)==t.endSeed;
+            std::cout<<"TARGET_RELOAD mode=starter parity="<<ok<<std::endl;
+            if(!ok)return 2;
+            std::ostringstream report;report<<"mode=starter\nrom_crc32="<<std::hex<<crc(rom)<<"\nsource_crc32="<<crc(state)
+                <<"\ntarget_crc32="<<crc(resultState)<<std::dec<<"\ndelay="<<target<<"\nspecies="<<t.mon.species
+                <<"\nnature="<<t.mon.pid%25u<<"\niv_total="<<iv_total(t.mon.ivs)<<"\nshiny=1\nexact_profile=1\nverified_reload=1\n";
+            export_verified_checkpoint(outputDir,resultState,report.str());
+        }
+    }
     return exact&&repeat?0:2;
 }
 }

@@ -117,7 +117,7 @@ struct Trial{
     U encChanges=0,fieldFrames=0,firstValid=0;bool mainOk=true,encOk=true,observed=false,nonstandard=false;
     Mon mon{};Hits hits{};
 };
-static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::vector<uint8_t>& bios,U delay,U axis,U cadence,int mode,bool screen=false,Instance* reusable=nullptr,std::vector<uint8_t>* actionState=nullptr){
+static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::vector<uint8_t>& bios,U delay,U axis,U cadence,int mode,bool screen=false,Instance* reusable=nullptr,std::vector<uint8_t>* actionState=nullptr,std::vector<uint8_t>* resultState=nullptr){
     std::unique_ptr<Instance> owned;
     if(!reusable){owned=std::make_unique<Instance>(rom,mode,state,bios,true);reusable=owned.get();}
     else{
@@ -166,6 +166,7 @@ static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
                 if(starter42::same(m,pending)){
                     t.observed=true;t.mon=m;
                     if(t.mainOk)t.hits=locate_wild_candidates(t.mainStart,t.mainDraws,m);
+                    if(resultState){resultState->resize(c->stateSize(c));require(c->saveState(c,resultState->data()),"wild result snapshot failed");}
                     return t;
                 }
                 pending=m;
@@ -285,6 +286,7 @@ static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const 
 struct SearchOptions{
     U horizon=32768u,attemptLimit=2048u,replayDelay=0xffffffffu,species=0u,startDelay=0u,minimumTotal=0u,workers=0u;
     bool benchmarkOnly=false,balanced=false;
+    std::filesystem::path outputDir;
     starter42::HuntProfile profile;
     SearchOptions(){profile.minimum.fill(0u);profile.maximum.fill(31u);profile.nature=25u;}
 };
@@ -564,8 +566,8 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                                 <<" level="<<t.mon.level<<" nature="<<t.mon.pid%25u<<" frozen_window_match="<<predicted
                                 <<" predicted_records="<<frozen.size()<<" shiny=1 meets_profile=1";starter42::log_ivs(t.mon.ivs);std::cout<<std::endl;
                             auto verifyStart=Clock::now();
-                            std::vector<uint8_t> actionState;
-                            auto full=run(rom,state,bios,delay,axis,cadence,0,false,nullptr,&actionState);
+                            std::vector<uint8_t> actionState,resultState;
+                            auto full=run(rom,state,bios,delay,axis,cadence,0,false,nullptr,&actionState,opt.outputDir.empty()?nullptr:&resultState);
                             bool repeat=prefix_replay(t,full,idle);
                             double fullSeconds=std::chrono::duration<double>(Clock::now()-verifyStart).count();
                             // This snapshot originates from the independent full original-checkpoint replay,
@@ -604,6 +606,23 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                                 <<" original_checkpoint_replay="<<repeat<<" native_entry_forecast="<<traceOk
                                 <<" baseline_match="<<f.baselineMatch<<" expanded_match="<<f.expandedMatch
                                 <<" actual_profile_match="<<actualProfile<<" actual_shiny="<<(full.observed&&starter42::is_shiny(full.mon.pid,ot))<<" status="<<(verified?"VERIFIED":"UNVERIFIED")<<std::endl;
+                            if(verified&&!opt.outputDir.empty()){
+                                require(!resultState.empty(),"missing verified wild battle state");
+                                Instance reload(rom,0,resultState,bios,true);auto* rc=reload.core;
+                                bool ok=battle(rc)&&rc->rawRead32(rc,flagsAddr,0)==full.flags
+                                    &&starter42::same(enemy(rc),full.mon)&&rc->rawRead32(rc,starter42::rngAddr,0)==full.mainEnd
+                                    &&rc->rawRead32(rc,encAddr,0)==full.encEnd;
+                                std::cout<<"TARGET_RELOAD mode=wild parity="<<ok<<std::endl;
+                                if(!ok){verified=false;invalid=true;return;}
+                                std::ostringstream report;
+                                report<<"mode=wild\nrom_crc32="<<std::hex<<starter42::crc(rom)
+                                    <<"\nsource_crc32="<<starter42::crc(state)<<"\ntarget_crc32="<<starter42::crc(resultState)
+                                    <<std::dec<<"\ndelay="<<delay<<"\naxis="<<axis<<"\ncadence="<<cadence<<"\nspecies="<<full.mon.species
+                                    <<"\nlevel="<<full.mon.level<<"\nnature="<<full.mon.pid%25u<<"\niv_total="<<starter42::iv_total(full.mon.ivs)
+                                    <<"\nshiny=1\nexact_profile=1\nverified_reload=1\n";
+                                for(U k=0;k<6u;++k)report<<"iv"<<k<<"="<<starter42::display_iv(full.mon.ivs,k)<<"\n";
+                                export_verified_checkpoint(opt.outputDir,resultState,report.str());
+                            }
                             if(!verified)invalid=true;
                             return;
                         }
@@ -721,7 +740,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     require(options.profile.nature<=25u&&options.minimumTotal<=186u,"invalid wild profile");
     for(U i=0;i<6u;++i)require(options.profile.minimum[i]<=options.profile.maximum[i]&&options.profile.maximum[i]<=31u,"invalid wild IV range");
     std::cout<<"WILD_CHECKPOINT bytes="<<state.size()<<" crc32="<<std::hex<<std::setw(8)<<std::setfill('0')<<starter42::crc(state)<<std::dec<<std::setfill(' ')<<std::endl;
-    std::cout<<"WILD_PROBE B59 FireRed v1.1 parallel hunting and shortened verified trace, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
+    std::cout<<"WILD_PROBE B60 FireRed v1.1 verified local encounter checkpoint export, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
     constexpr const char* names[]={"H1_lowhigh","H1_highlow","H2_lowhigh","H2_highlow","H4_lowhigh","H4_highlow"};
     U observed=0,repeated=0,correlated=0,encContinuous=0;std::vector<Mon> unique;
     std::array<U,6> totals{};
