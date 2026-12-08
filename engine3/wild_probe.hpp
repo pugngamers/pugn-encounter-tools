@@ -110,8 +110,14 @@ struct Trial{
     U encChanges=0,fieldFrames=0,firstValid=0;bool mainOk=true,encOk=true,observed=false,nonstandard=false;
     Mon mon{};Hits hits{};
 };
-static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::vector<uint8_t>& bios,U delay,U axis,U cadence,int mode){
-    Instance inst(rom,mode,state,bios,true);auto* c=inst.core;
+static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::vector<uint8_t>& bios,U delay,U axis,U cadence,int mode,bool screen=false,Instance* reusable=nullptr){
+    std::unique_ptr<Instance> owned;
+    if(!reusable){owned=std::make_unique<Instance>(rom,mode,state,bios,true);reusable=owned.get();}
+    else{
+        auto* rc=reusable->core;require(state.size()==rc->stateSize(rc)&&rc->loadState(rc,state.data()),"private screening state restore failed");
+        rc->setKeys(rc,0);for(int ch=0;ch<2;++ch){auto* a=rc->getAudioChannel(rc,ch);if(a)blip_clear(a);}
+    }
+    Instance& inst=*reusable;auto* c=inst.core;
     require(!battle(c)&&field(c),"wild checkpoint must be in normal overworld, not menu or battle");
     require(c->rawRead8(c,starter42::countAddr,0)>=1u&&c->rawRead8(c,starter42::countAddr,0)<=6u&&starter42::party(c).valid,"wild checkpoint needs a valid player party");
     const Mon stale=enemy(c);
@@ -125,7 +131,7 @@ static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         if(b!=t.encEnd)++t.encChanges;
         t.mainEnd=a;t.encEnd=b;if(field(c))++t.fieldFrames;
     };
-    Mon pending{};
+    Mon pending{},early{};
     for(U i=0;i<delay+2400u;++i){
         U key=0;
         if(i>=delay&&!battle(c)){
@@ -135,6 +141,16 @@ static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         frame(key);
         Mon m=enemy(c);
         if(!t.firstValid&&m.valid&&!starter42::same(m,stale))t.firstValid=t.frames;
+        // Screening is never used as final battle verification. Only stop on
+        // a changed checksum-valid slot stable across consecutive frames.
+        if(screen&&m.valid&&!starter42::same(m,stale)){
+            if(starter42::same(m,early)){
+                t.observed=true;t.mon=m;t.flags=c->rawRead32(c,flagsAddr,0);
+                if(t.mainOk)t.hits=locate_wild_candidates(t.mainStart,t.mainDraws,m);
+                return t;
+            }
+            early=m;
+        }else early=Mon{};
         if(battle(c)){
             t.flags=c->rawRead32(c,flagsAddr,0);
             if(t.flags!=0u){t.nonstandard=true;return t;}
@@ -258,7 +274,7 @@ static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const 
     return out;
 }
 // B51: prefilter on shiny-capable main-RNG windows before walking.
-struct SearchOptions{U horizon=32768u,attemptLimit=2048u,replayDelay=0xffffffffu,species=0u;};
+struct SearchOptions{U horizon=32768u,attemptLimit=2048u,replayDelay=0xffffffffu,species=0u,startDelay=0u;};
 struct IdlePrefix{U frames=0,draws=0,encDraws=0,encChanges=0,mainStart=0,encStart=0;};
 static bool prefix_replay(const Trial& branch,const Trial& full,const IdlePrefix& idle){
     if(!branch.observed||!full.observed||!starter42::same(branch.mon,full.mon)||
@@ -273,6 +289,15 @@ static bool prefix_replay(const Trial& branch,const Trial& full,const IdlePrefix
         if(branch.hits[k].count!=full.hits[k].count)return false;
         if(branch.hits[k].count&&full.hits[k].offset!=idle.draws+branch.hits[k].offset)return false;
     }
+    return true;
+}
+static bool screen_parity(const Trial& early,const Trial& full){
+    if(!early.observed||!full.observed||!starter42::same(early.mon,full.mon)
+        ||!early.mainOk||!early.encOk||!full.mainOk||!full.encOk
+        ||early.mainStart!=full.mainStart||early.encStart!=full.encStart
+        ||early.firstValid!=full.firstValid||early.frames>full.frames
+        ||early.mainDraws>full.mainDraws||early.encDraws>full.encDraws
+        ||!equal_hits(early.hits,full.hits))return false;
     return true;
 }
 static std::vector<U> shiny_offsets(U origin,U ot){
@@ -328,13 +353,18 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
     std::cout<<"WILD_SEARCH_INDEX full_period_shiny_offsets="<<offsets.size()<<" bounded_parity=match seconds="
         <<std::chrono::duration<double>(Clock::now()-indexStart).count()<<std::endl;
     std::vector<uint8_t> snapshot(c->stateSize(c));
+    Instance screeningCore(rom,-1,state,bios,true);
+    bool fastScreen=true;U screenChecks=0,screenMatches=0,screened=0,fullRuns=0;
+    uint64_t screenFrames=0,controlEarlyFrames=0,controlFullFrames=0;
     U tested=0,eligible=0,filtered=0,observed=0,outside=0,controls=0,controlMatches=0,shinySeen=0;
     U lastDelay=0,rejectedSpecies=0;bool verified=false,invalid=false;auto begin=Clock::now();
     bool direct=opt.replayDelay!=0xffffffffu;
+    require(opt.startDelay<=opt.horizon,"resume delay exceeds horizon");
     require(!direct||opt.replayDelay<=opt.horizon,"direct replay delay exceeds horizon");
     std::cout<<"WILD_SEARCH_PLAN horizon="<<opt.horizon<<" max_native_attempts="<<opt.attemptLimit
         <<" candidate_draw_window=0:"<<window<<" cadences=16,32 species_filter="<<opt.species
-        <<" direct_replay="<<direct<<" replay_delay="<<(direct?opt.replayDelay:0u)<<" (heuristic; not exhaustive reachability)"<<std::endl;
+        <<" direct_replay="<<direct<<" replay_delay="<<(direct?opt.replayDelay:0u)
+        <<" resume_delay="<<opt.startDelay<<" (heuristic; not exhaustive reachability)"<<std::endl;
     for(U delay=0;delay<=opt.horizon;++delay){
         lastDelay=delay;
         if(delay){
@@ -351,7 +381,8 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         auto first=std::lower_bound(offsets.begin(),offsets.end(),idle.draws);
         auto last=std::upper_bound(first,offsets.end(),idle.draws+window);
         if(first==last)++filtered;else ++eligible;
-        bool attemptHere=first!=last&&(!direct||delay==opt.replayDelay);
+        bool attemptHere=first!=last&&(direct?delay==opt.replayDelay:delay>=opt.startDelay);
+        if(!direct&&delay==opt.startDelay)control=true;
         if(control||attemptHere){
             require(c->saveState(c,snapshot.data()),"idle checkpoint snapshot failed");
             if(control){
@@ -362,6 +393,16 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                 std::cout<<"WILD_IDLE_CONTROL delay="<<delay<<" parity="<<ok<<" branch_frames="<<branch.frames
                     <<" native_full_frames="<<full.frames<<std::endl;
                 if(!ok){invalid=true;break;}
+                if(fastScreen){
+                    auto early=run(rom,snapshot,bios,0u,axis,16u,-1,true,&screeningCore);
+                    auto second=run(rom,snapshot,bios,0u,axis,16u,-1,true,&screeningCore);
+                    bool screenOk=screen_parity(early,branch)&&screen_parity(second,branch)&&early.frames==second.frames
+                        &&early.mainEnd==second.mainEnd&&early.encEnd==second.encEnd;
+                    ++screenChecks;if(screenOk){++screenMatches;controlEarlyFrames+=early.frames;controlFullFrames+=branch.frames;}
+                    else fastScreen=false;
+                    std::cout<<"WILD_SCREEN_CONTROL delay="<<delay<<" parity="<<screenOk<<" early_frames="<<early.frames
+                        <<" full_frames="<<branch.frames<<" screening_enabled="<<fastScreen<<std::endl;
+                }
             }
             if(attemptHere){
                 std::vector<WindowPick> frozen;
@@ -371,7 +412,22 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                 }
                 for(U cadence:{16u,32u}){
                     if(tested>=opt.attemptLimit)break;
-                    ++tested;auto t=run(rom,snapshot,bios,0u,axis,cadence,-1);
+                    ++tested;Trial t{};
+                    if(fastScreen&&!direct){
+                        t=run(rom,snapshot,bios,0u,axis,cadence,-1,true,&screeningCore);++screened;screenFrames+=t.frames;
+                        // Full native replay for all potential shinies, missing/ambiguous screens,
+                        // and periodic independent negative controls.
+                        bool check=!t.observed||!t.mainOk||!t.encOk||starter42::is_shiny(t.mon.pid,ot)||tested%128u==0u;
+                        if(check){
+                            auto fullBranch=run(rom,snapshot,bios,0u,axis,cadence,-1);++fullRuns;
+                            bool ok=screen_parity(t,fullBranch);++screenChecks;if(ok)++screenMatches;
+                            if(!ok){
+                                std::cout<<"WILD_SCREEN_MISMATCH delay="<<delay<<" cadence="<<cadence<<" status=VALIDATION_FAILED (prior screens not validated)"<<std::endl;
+                                invalid=true;break;
+                            }
+                            t=fullBranch;
+                        }
+                    }else{t=run(rom,snapshot,bios,0u,axis,cadence,-1);++fullRuns;}
                     if(t.observed){
                         ++observed;
                         if(t.mon.ot!=ot||t.mainStart!=main||t.encStart!=enc||!t.mainOk||!t.encOk){invalid=true;break;}
@@ -424,13 +480,17 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         <<" outside_window_or_ambiguous="<<outside<<" species_rejected="<<rejectedSpecies<<" idle_controls="<<controls<<" idle_controls_matched="<<controlMatches
         <<" seconds="<<std::chrono::duration<double>(Clock::now()-begin).count()
         <<" (bounded prefilter plus native input testing; no live save or memory edits)"<<std::endl;
+    std::cout<<"WILD_SCREEN_SUMMARY checks="<<screenChecks<<" matched="<<screenMatches<<" early_attempts="<<screened
+        <<" full_attempts="<<fullRuns<<" early_frames="<<screenFrames<<" control_early_frames="<<controlEarlyFrames
+        <<" control_full_frames="<<controlFullFrames<<" enabled="<<fastScreen
+        <<" (negative screening experimental; all accepted targets fully replayed)"<<std::endl;
     return invalid?2:0;
 }
 static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::vector<uint8_t>& bios,U axis,const SearchOptions& options){
     self_test();
     require(rom.size()==16u*1024u*1024u&&starter42::crc(rom)==0x84ee4776u,"B49 wild probe requires clean English FireRed v1.1");
     require(!state.empty(),"wild probe requires raw overworld checkpoint");
-    std::cout<<"WILD_PROBE B53 FireRed v1.1 event-aligned target tracing, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
+    std::cout<<"WILD_PROBE B54 FireRed v1.1 resumed search and early screening, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
     constexpr const char* names[]={"H1_lowhigh","H1_highlow","H2_lowhigh","H2_highlow","H4_lowhigh","H4_highlow"};
     U observed=0,repeated=0,correlated=0,encContinuous=0;std::vector<Mon> unique;
     std::array<U,6> totals{};
