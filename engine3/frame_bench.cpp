@@ -971,18 +971,19 @@ static bool chain_allowed(const Prediction& p,const ExtendedState& s){
     }
     return true;
 }
-struct ChainSchedule { const char* name; uint small,large,gap; bool recoverPrefix,adaptive,nativeOnly; };
+struct ChainSchedule { const char* name; uint small,large,gap; bool recoverPrefix,adaptive,nativeOnly; uint copies=1u; };
 using ChainEndpoints=std::map<uint,std::vector<uint8_t>>;
 static int verify_chain_schedule(const replay22::Packet& packet,const std::vector<uint>& code,HybridBackend& backend,bool self,bool cpuOnly,bool warp,
     const ChainSchedule& schedule,ChainEndpoints& endpoints,bool baseline){
     std::cout<<"SCHEDULE_BEGIN name="<<schedule.name<<" small_budget="<<schedule.small
         <<" large_budget="<<schedule.large<<" native_gap="<<schedule.gap<<" recover_prefix="<<schedule.recoverPrefix
-        <<" adaptive="<<schedule.adaptive<<" native_only="<<schedule.nativeOnly<<std::endl;
+        <<" adaptive="<<schedule.adaptive<<" native_only="<<schedule.nativeOnly<<" root_copies="<<schedule.copies<<std::endl;
     const uint bytes=(uint)packet.rom.size();
     constexpr size_t stride=74247u;
     constexpr uint64_t target=2048u; // same number of native-equivalent step calls per lane for all schedules
     uint rounds=0;
     std::vector<ChainLane> lanes;
+    std::vector<const replay22::Record*> roots;
     for(const auto& r:packet.records){
         if(!r.handoffDeadline||lanes.size()>=4u||
             std::any_of(lanes.begin(),lanes.end(),[&](const ChainLane& l){return l.frame==r.frame;}))continue;
@@ -994,8 +995,20 @@ static int verify_chain_schedule(const replay22::Packet& packet,const std::vecto
         static_cast<GBA*>(b->board)->idleOptimization=IDLE_LOOP_IGNORE;
         if(!same_replay_state(replay_state(b,0),r.initial)||replay_ram(b)!=r.before||
            handoff_snapshot(a)!=handoff_snapshot(b))continue;
+        roots.push_back(&r);lanes.push_back(std::move(l));
+    }
+    for(uint copy=1u;copy<schedule.copies;++copy)for(const auto* r:roots){
+        ChainLane l;l.frame=r->frame;
+        l.reference=std::make_unique<Instance>(packet.rom,-1,r->checkpoint);
+        l.hybrid=std::make_unique<Instance>(packet.rom,-1,r->checkpoint);
+        auto* a=l.reference->core;auto* b=l.hybrid->core;
+        static_cast<GBA*>(a->board)->idleOptimization=IDLE_LOOP_IGNORE;
+        static_cast<GBA*>(b->board)->idleOptimization=IDLE_LOOP_IGNORE;
+        require(same_replay_state(replay_state(b,0),r->initial)&&replay_ram(b)==r->before&&
+            handoff_snapshot(a)==handoff_snapshot(b),"B36 replicated root mismatch");
         lanes.push_back(std::move(l));
     }
+    require(lanes.size()==roots.size()*schedule.copies&&lanes.size()<=16u,"B36 lane count");
     if(lanes.empty()){
         std::cout<<"CHAIN_SUMMARY lanes=0 accepted=0 (inconclusive: no compatible roots)\n";
         return self?2:0;
@@ -1008,7 +1021,8 @@ static int verify_chain_schedule(const replay22::Packet& packet,const std::vecto
     std::map<std::string,uint64_t> rejected;
     uint64_t attempts=0,accepted=0,dispatches=0;
     uint64_t unsupportedResults=0,prefixCandidates=0,prefixAccepted=0,prefixSteps=0;
-    double dispatchSeconds=0;
+    double dispatchSeconds=0,rawNativeSeconds=0;
+    uint64_t peakBatch=0;
     auto wallStart=Clock::now();
     auto native_pair=[&](ChainLane& l,uint count){
         auto* a=l.reference->core;auto* b=l.hybrid->core;auto* ac=static_cast<ARMCore*>(a->cpu);
@@ -1021,11 +1035,13 @@ static int verify_chain_schedule(const replay22::Packet& packet,const std::vecto
     if(schedule.nativeOnly){
         // Uninstrumented single-core execution per lane; endpoint equality is checked
         // below against the fully verified baseline. No GPU or second core in timed loop.
+        auto nativeStart=Clock::now();
         for(auto& l:lanes){
             auto* b=l.hybrid->core;
             for(uint64_t n=0;n<target;++n)b->step(b);
             l.nativeSteps=target;
         }
+        rawNativeSeconds=std::chrono::duration<double>(Clock::now()-nativeStart).count();
         rounds=1u;
     }else while(std::any_of(lanes.begin(),lanes.end(),[&](const ChainLane& l){return l.gpuSteps+l.nativeSteps<target;})){
         const uint round=rounds++;
@@ -1060,7 +1076,7 @@ static int verify_chain_schedule(const replay22::Packet& packet,const std::vecto
             auto actual=backend.execute(initial,code,budget,ram);
             ++budgetCounts[budget];
             dispatchSeconds+=std::chrono::duration<double>(Clock::now()-t).count();
-            ++dispatches;attempts+=initial.size();
+            ++dispatches;attempts+=initial.size();peakBatch=std::max<uint64_t>(peakBatch,initial.size());
             require(actual.size()==initial.size()&&ram.size()==before.size(),"B29 backend dimensions");
             for(size_t k=0;k<initial.size();++k){
                 roundOutcome[indices[k]]=-1;
@@ -1181,7 +1197,7 @@ static int verify_chain_schedule(const replay22::Packet& packet,const std::vecto
     }
     for(const auto& r:rejected)std::cout<<"CHAIN_FALLBACK "<<r.first<<" count="<<r.second<<"\n";
     double wall=std::chrono::duration<double>(Clock::now()-wallStart).count();
-    require(endpoints.size()==lanes.size(),"B33 root set mismatch");
+    require(endpoints.size()==roots.size(),"B36 root set mismatch");
     std::cout<<"CHAIN_SUMMARY schedule="<<schedule.name<<" backend="<<(schedule.nativeOnly?"native-only":cpuOnly?"CPU":warp?"WARP":"hardware-GPU")
         <<" lanes="<<lanes.size()<<" rounds="<<rounds<<" attempted="<<attempts<<" accepted="<<accepted<<" repeated_lanes="<<repeated
         <<" offloaded_steps="<<gpuSteps<<" native_steps="<<nativeSteps<<" native_event_steps="<<events<<" dispatches="<<dispatches
@@ -1189,7 +1205,7 @@ static int verify_chain_schedule(const replay22::Packet& packet,const std::vecto
         <<" (fixed native-equivalent steps; validation overhead included; not frame or hunt throughput)\n";
     if(!cpuOnly&&!schedule.nativeOnly){
         auto stats=backend.stats();
-        require(stats.codeUploads==1u&&stats.dispatches==dispatches&&stats.bufferSets<=4u&&
+        require(stats.codeUploads==1u&&stats.dispatches==dispatches&&stats.bufferSets<=lanes.size()&&
             stats.bufferSets<=dispatches,"B30 persistent transfer accounting");
         if(warp)require(stats.parityChecks==dispatches,"B31 full cached/uncached dispatch parity missing");
         require(stats.fullRamUploads+stats.partialRamUploads==dispatches&&stats.ramUploadBytes<=stats.ramBaselineBytes&&stats.emptyRamUploads<=stats.partialRamUploads,"B31 RAM transfer accounting");
@@ -1215,6 +1231,13 @@ static int verify_chain_schedule(const replay22::Packet& packet,const std::vecto
         for(const auto& kv:budgetCounts)std::cout<<"ADAPTIVE_BUDGET budget="<<kv.first<<" dispatches="<<kv.second<<"\n";
         std::cout<<"ADAPTIVE_SUMMARY short_gaps="<<shortGaps<<" normal_gaps="<<normalGaps<<" long_gaps="<<longGaps<<"\n";
     }
+    std::cout<<"SCALING_SUMMARY schedule="<<schedule.name<<" lanes="<<lanes.size()
+        <<" unique_roots="<<roots.size()<<" peak_batch="<<peakBatch
+        <<" avg_batch="<<(dispatches?double(attempts)/dispatches:0.0)
+        <<" useful_steps_per_dispatch="<<(dispatches?double(gpuSteps)/dispatches:0.0)
+        <<" useful_steps_per_dispatch_second="<<(dispatchSeconds>0?gpuSteps/dispatchSeconds:0.0)
+        <<" raw_native_seconds="<<rawNativeSeconds
+        <<" (replicated roots are load tests, not independent hunts)\n";
     std::cout<<"SCHEDULE_SUMMARY name="<<schedule.name<<" fixed_steps="<<gpuSteps+nativeSteps
         <<" offloaded_steps="<<gpuSteps<<" accepted="<<accepted<<" attempts="<<attempts
         <<" dispatches="<<dispatches<<" dispatch_seconds="<<dispatchSeconds
@@ -1227,10 +1250,14 @@ static int verify_chain_schedule(const replay22::Packet& packet,const std::vecto
     return 0;
 }
 static int verify_chain(const std::filesystem::path& input,const std::filesystem::path& shader,bool self,bool cpuOnly,bool warp){
-    const ChainSchedule schedules[]={{"baseline",8u,32u,64u,false,false,false},
+    std::vector<ChainSchedule> schedules={{"baseline",8u,32u,64u,false,false,false},
         {"long_recover",32u,128u,16u,true,false,false},
         {"adaptive_recover",8u,128u,16u,true,true,false},
         {"native_only",0u,0u,0u,false,false,true}};
+    if(!cpuOnly&&!warp){
+        schedules.push_back({"wide_adaptive",8u,128u,16u,true,true,false,4u});
+        schedules.push_back({"wide_native",0u,0u,0u,false,false,true,4u});
+    }
     auto packet=replay22::read(input);
     std::vector<uint> code;code.reserve((packet.rom.size()+packet.bios.size())/2u);
     for(const auto* v:{&packet.rom,&packet.bios})
@@ -1241,11 +1268,11 @@ static int verify_chain(const std::filesystem::path& input,const std::filesystem
     std::cout<<"CHAIN_INIT stage=program_ready shared_setup_seconds="
         <<std::chrono::duration<double>(Clock::now()-start).count()<<std::endl;
     ChainEndpoints endpoints;
-    for(size_t i=0;i<sizeof(schedules)/sizeof(schedules[0]);++i){
+    for(size_t i=0;i<schedules.size();++i){
         const int result=verify_chain_schedule(packet,code,*backend,self,cpuOnly,warp,schedules[i],endpoints,i==0u);
         if(result||endpoints.empty())return result;
     }
-    std::cout<<"SCHEDULE_PARITY schedules="<<sizeof(schedules)/sizeof(schedules[0])<<" matched_lanes="<<endpoints.size()
+    std::cout<<"SCHEDULE_PARITY schedules="<<schedules.size()<<" matched_lanes="<<endpoints.size()
         <<" fixed_steps_per_lane=2048 (all serialized final states equal)\n";
     return 0;
 }

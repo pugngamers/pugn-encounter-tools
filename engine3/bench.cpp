@@ -471,7 +471,7 @@ class DirectCompute {
         // Last confirmed complete readback for this exact buffer set.
         std::vector<uint> ramShadow;
     };
-    std::array<std::array<ChainBuffers,4>,3> chainBatches;
+    std::array<std::array<ChainBuffers,16>,3> chainBatches;
     ComPtr<ID3D11Buffer> chainProgram;
     ComPtr<ID3D11ShaderResourceView> chainCodeView;
     uint chainCodeWords=0;
@@ -600,6 +600,23 @@ public:
         chainStats.readbackBytes+=uint64_t(stateBytes)+ramBytes;
         return result;
     }
+    // Packaged bytecode is built from the same checked-out shader and include.
+    // Custom shader names and source-only developer runs compile as before.
+    static ComPtr<ID3DBlob> mixed_bytecode(const std::filesystem::path& source,bool allowPackaged){
+        ComPtr<ID3DBlob> code,errors;
+        auto packaged=source.parent_path()/"mixed_main.cso";
+        if(allowPackaged&&source.filename()=="thumb_compute.hlsl"&&std::filesystem::exists(packaged)){
+            check(D3DReadFileToBlob(packaged.c_str(),&code),"Read packaged mixed shader");
+            std::cout<<"MIXED_SHADER source=packaged_bytecode"<<std::endl;
+        }else{
+            std::cout<<"MIXED_SHADER source=runtime_compile"<<std::endl;
+            auto hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
+                "mixed_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+            if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
+            check(hr,"Compile mixed shader");
+        }
+        return code;
+    }
     explicit DirectCompute(const std::filesystem::path& source,bool warp,int adapterIndex,bool mixedOnly=false) {
         ComPtr<IDXGIAdapter1> adapter;
         if(!warp) {
@@ -629,10 +646,7 @@ public:
         ComPtr<ID3DBlob> code,errors;
         if(mixedOnly){
             std::cout<<"CHAIN_INIT stage=compile_begin"<<std::endl;
-            auto hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
-                "mixed_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
-            if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
-            check(hr,"Compile hybrid mixed shader");
+            code=mixed_bytecode(source,true);
             std::cout<<"CHAIN_INIT stage=compile_done"<<std::endl;
             check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&mixedShader),"Create hybrid mixed shader");
             std::cout<<"CHAIN_INIT stage=shader_ready"<<std::endl;
@@ -674,10 +688,7 @@ public:
         check(hr,"Compile ARM RAM shader");
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&armRamShader),"Create ARM RAM shader");
         code.Reset();errors.Reset();
-        hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
-            "mixed_main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
-        if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
-        check(hr,"Compile mixed-mode shader");
+        code=mixed_bytecode(source,true);
         check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&mixedShader),"Create mixed-mode shader");
         code.Reset();errors.Reset();
         hr=D3DCompileFromFile(source.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
@@ -977,7 +988,7 @@ std::unique_ptr<HybridBackend> make_hybrid_backend(const std::filesystem::path& 
 #ifndef PUGN_HYBRID_LIBRARY
 int main(int argc,char** argv) try {
     size_t lanes=65536,length=512;bool cpuOnly=false,warp=false;int adapter=-1;
-    std::filesystem::path replayPath,handoffOutput;
+    std::filesystem::path replayPath,handoffOutput,compileMixedOutput;
     std::filesystem::path shader=std::filesystem::absolute(argv[0]).parent_path()/"thumb_compute.hlsl";
     for(int i=1;i<argc;++i) {
         std::string arg=argv[i];
@@ -988,12 +999,22 @@ int main(int argc,char** argv) try {
         else if(arg=="--steps")length=std::stoull(value());
         else if(arg=="--adapter")adapter=std::stoi(value());
         else if(arg=="--shader")shader=value();
+        else if(arg=="--compile-mixed")compileMixedOutput=value();
         else if(arg=="--replay")replayPath=value();
         else if(arg=="--handoff-output")handoffOutput=value();
         else throw std::runtime_error("Unknown argument: "+arg);
     }
     require(lanes>=1 && lanes<=262144 && length>=1 && length<=2048 && lanes*length<=134217728,"Benchmark work limit exceeded");
     require(!(warp&&cpuOnly),"Choose one backend");
+    if(!compileMixedOutput.empty()){
+#ifdef _WIN32
+        auto blob=DirectCompute::mixed_bytecode(shader,false);
+        check(D3DWriteBlobToFile(blob.Get(),compileMixedOutput.c_str(),TRUE),"Write mixed shader bytecode");
+        std::cout<<"PASS: packaged mixed shader compiled"<<std::endl;return 0;
+#else
+        throw std::runtime_error("mixed shader compilation requires Windows");
+#endif
+    }
     if(!replayPath.empty())return replay_bench(replayPath,shader,cpuOnly,warp,adapter,handoffOutput);
     vectors();
     std::mt19937 rng(0x50334742);
