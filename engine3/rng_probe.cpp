@@ -2,6 +2,9 @@
 // Not an encounter generator: overlapping two-output windows, no ROM or save.
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <exception>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -37,21 +40,71 @@ static std::vector<U> serial(U seed,U count,U tx){
     for(U i=0;i<count;++i){U second=next(first);if(shiny(first,second,tx))hits.push_back(i);first=second;}
     return hits;
 }
-static std::vector<U> parallel(U seed,U count,U tx,U workers){
-    workers=std::max(1u,std::min(workers,count));
-    std::vector<std::vector<U>> pieces(workers);
+// Persistent workers: thread startup is not charged to every search.
+class CpuPool {
+    U workers,seed=0,count=0,tx=0,active=0,finished=0;
+    uint64_t epoch=0;
+    bool stop=false;
+    std::mutex mutex;
+    std::condition_variable work,done;
     std::vector<std::thread> threads;
-    try{
-        for(U w=0;w<workers;++w)threads.emplace_back([&,w]{
-            U start=U(uint64_t(count)*w/workers),end=U(uint64_t(count)*(w+1u)/workers);
-            U first=next(jump(seed,start));auto& hits=pieces[w];
-            for(U i=start;i<end;++i){U second=next(first);if(shiny(first,second,tx))hits.push_back(i);first=second;}
-        });
-    }catch(...){for(auto& t:threads)t.join();throw;}
-    for(auto& t:threads)t.join();
-    std::vector<U> hits;
-    for(auto& p:pieces)hits.insert(hits.end(),p.begin(),p.end());
-    return hits;
+    std::vector<std::vector<U>> pieces;
+    std::vector<std::exception_ptr> errors;
+    void worker(U w){
+        uint64_t seen=0;
+        std::unique_lock<std::mutex> lock(mutex);
+        for(;;){
+            work.wait(lock,[&]{return stop||epoch!=seen;});
+            if(stop)return;
+            seen=epoch;
+            if(w>=active)continue;
+            U s=seed,n=count,t=tx,k=active;
+            lock.unlock();
+            try{
+                auto& hits=pieces[w];hits.clear();
+                U begin=U(uint64_t(n)*w/k),end=U(uint64_t(n)*(w+1u)/k);
+                U first=next(jump(s,begin));
+                for(U i=begin;i<end;++i){U second=next(first);if(shiny(first,second,t))hits.push_back(i);first=second;}
+            }catch(...){errors[w]=std::current_exception();}
+            lock.lock();if(++finished==active)done.notify_one();
+        }
+    }
+    void shutdown(){
+        {std::lock_guard<std::mutex> lock(mutex);stop=true;}
+        work.notify_all();for(auto& t:threads)t.join();
+    }
+public:
+    explicit CpuPool(U n):workers(n),pieces(n),errors(n){
+        try{for(U w=0;w<n;++w)threads.emplace_back([this,w]{worker(w);});}
+        catch(...){shutdown();throw;}
+    }
+    ~CpuPool(){shutdown();}
+    std::vector<U> run(U s,U n,U t,U k){
+        std::unique_lock<std::mutex> lock(mutex);
+        seed=s;count=n;tx=t;active=std::max(1u,std::min({workers,n,k}));finished=0;
+        std::fill(errors.begin(),errors.end(),std::exception_ptr{});
+        ++epoch;work.notify_all();done.wait(lock,[&]{return finished==active;});
+        std::vector<U> hits;
+        for(U w=0;w<active;++w){if(errors[w])std::rethrow_exception(errors[w]);hits.insert(hits.end(),pieces[w].begin(),pieces[w].end());}
+        return hits;
+    }
+};
+// Independent scalar chains expose CPU instruction-level parallelism.
+// Preserve sorted offsets and verify against the original sequential stream.
+static std::vector<U> interleaved(U seed,U count,U tx){
+    constexpr U lanes=8u;
+    U first[lanes],begin[lanes],end[lanes];
+    std::vector<U> pieces[lanes],out;
+    for(U w=0;w<lanes;++w){begin[w]=U(uint64_t(count)*w/lanes);end[w]=U(uint64_t(count)*(w+1u)/lanes);first[w]=next(jump(seed,begin[w]));}
+    U common=count/lanes;
+    for(U i=0;i<common;++i)for(U w=0;w<lanes;++w){
+        U second=next(first[w]);if(shiny(first[w],second,tx))pieces[w].push_back(begin[w]+i);first[w]=second;
+    }
+    for(U w=0;w<lanes;++w){
+        for(U i=begin[w]+common;i<end[w];++i){U second=next(first[w]);if(shiny(first[w],second,tx))pieces[w].push_back(i);first[w]=second;}
+        out.insert(out.end(),pieces[w].begin(),pieces[w].end());
+    }
+    return out;
 }
 static void selfcheck(){
     require(next(0u)==0x6073u&&next(0x6073u)==0xe97e7b6au,"known LCRNG vector");
@@ -69,7 +122,7 @@ static void selfcheck(){
 #ifdef _WIN32
 static void check(HRESULT hr,const char* message){if(FAILED(hr))throw std::runtime_error(std::string(message)+" HRESULT "+std::to_string((unsigned long)hr));}
 static const char shaderSource[]=R"hlsl(
-cbuffer Params:register(b0){uint seed;uint count;uint tx;uint capacity;};
+cbuffer Params:register(b0){uint seed;uint count;uint tx;uint capacity; uint blockSize; uint pad0; uint pad1; uint pad2;};
 RWStructuredBuffer<uint> hits:register(u0);
 uint step_rng(uint x){return x*0x41c64e6du+0x6073u;}
 uint jump_rng(uint x,uint n){
@@ -79,10 +132,10 @@ uint jump_rng(uint x,uint n){
 }
 [numthreads(128,1,1)]
 void main(uint3 id:SV_DispatchThreadID){
-    uint start=id.x*256u;
+    uint start=id.x*blockSize;
     if(start>=count)return;
     uint first=step_rng(jump_rng(seed,start));
-    uint end=min(start+256u,count);
+    uint end=min(start+blockSize,count);
     [loop] for(uint i=start;i<end;++i){
         uint second=step_rng(first);
         if(((first>>16u)^(second>>16u)^tx)<8u){
@@ -121,7 +174,7 @@ public:
         if(FAILED(hr)&&errors)std::cerr<<static_cast<const char*>(errors->GetBufferPointer())<<"\n";
         check(hr,"Compile RNG shader");
         check(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader),"Create RNG shader");
-        D3D11_BUFFER_DESC d{};d.ByteWidth=16;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        D3D11_BUFFER_DESC d{};d.ByteWidth=32;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         check(dev->CreateBuffer(&d,nullptr,&params),"Create RNG constants");
     }
     void prepare(U count){
@@ -135,13 +188,15 @@ public:
         d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.MiscFlags=0;d.StructureByteStride=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         check(dev->CreateBuffer(&d,nullptr,&staging),"Create RNG staging");
     }
-    std::vector<U> run(U seed,U count,U tx){
-        U values[]={seed,count,tx,capacity};const UINT zero[4]={};
+    std::vector<U> run(U seed,U count,U tx,U blockSize){
+        require(blockSize>=32u&&blockSize<=256u,"bad GPU block size");
+        U values[]={seed,count,tx,capacity,blockSize,0u,0u,0u};const UINT zero[4]={};
         ctx->UpdateSubresource(params.Get(),0,nullptr,values,0,0);
         ctx->ClearUnorderedAccessViewUint(view.Get(),zero);
         ID3D11Buffer* cb[]={params.Get()};ID3D11UnorderedAccessView* uv[]={view.Get()};
         ctx->CSSetShader(shader.Get(),nullptr,0);ctx->CSSetConstantBuffers(0,1,cb);ctx->CSSetUnorderedAccessViews(0,1,uv,nullptr);
-        ctx->Dispatch((count+32767u)/32768u,1,1);
+        U groupSize=128u*blockSize;
+        ctx->Dispatch((count+groupSize-1u)/groupSize,1,1);
         ID3D11UnorderedAccessView* empty[]={nullptr};ctx->CSSetUnorderedAccessViews(0,1,empty,nullptr);
         ctx->CSSetShader(nullptr,nullptr,0);ctx->CopyResource(staging.Get(),output.Get());
         D3D11_MAPPED_SUBRESOURCE m{};check(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&m),"Read RNG results");
@@ -164,7 +219,8 @@ int main(int argc,char** argv)try{
     for(int i=1;i<argc;++i){std::string a=argv[i];if(a=="--cpu-only")cpu=true;else if(a=="--warp")warp=true;else if(a=="--self-test")self=true;else throw std::runtime_error("unknown option");}
     require(!(cpu&&warp),"choose one backend");selfcheck();
     U workers=std::min(32u,std::max(1u,std::thread::hardware_concurrency()));
-    std::cout<<"RNG_PROBE B39 overlapping two-output LCRNG windows; NOT encounters or game integration\n";
+    CpuPool pool(workers);
+    std::cout<<"RNG_PROBE B40 persistent CPU workers and GPU block sweep; NOT encounters or game integration\n";
 #ifdef _WIN32
     std::unique_ptr<Gpu> gpu;
     if(!cpu){auto start=Clock::now();gpu=std::make_unique<Gpu>(warp);std::cout<<"RNG_SETUP seconds="<<std::chrono::duration<double>(Clock::now()-start).count()<<std::endl;}
@@ -180,25 +236,46 @@ int main(int argc,char** argv)try{
         for(U seed:{0u,0x12345678u,0xffffffffu}){
             U tx=seed==0u?0u:0x1234u;
             const auto expected=serial(seed,n,tx); // outside timing; full sorted offsets
-            std::vector<double> a,b,g;
-            const U trials=self?1u:5u;
-            for(U i=0;i<trials;++i){
-                // Rotate order; timing includes candidate materialization and GPU readback/sort.
-                for(U j=0;j<3u;++j)switch((i+j)%3u){
-                    case 0:a.push_back(measure([&]{return serial(seed,n,tx);},expected));break;
-                    case 1:b.push_back(measure([&]{return parallel(seed,n,tx,workers);},expected));break;
-                    case 2:
+            struct Method {std::string name;U param;std::vector<double> times;bool gpu;};
+            std::vector<Method> methods={{"serial",0u,{},false},{"interleaved8",0u,{},false}};
+            std::vector<U> threadCounts={std::min(4u,workers),std::min(8u,workers),workers};
+            std::sort(threadCounts.begin(),threadCounts.end());threadCounts.erase(std::unique(threadCounts.begin(),threadCounts.end()),threadCounts.end());
+            for(U k:threadCounts)methods.push_back({"pool",k,{},false});
 #ifdef _WIN32
-                        if(gpu)g.push_back(measure([&]{return gpu->run(seed,n,tx);},expected));
+            if(gpu)for(U k:{32u,64u,128u,256u})methods.push_back({"gpu",k,{},true});
 #endif
-                        break;
-                }
+            auto execute=[&](const Method& m){
+                if(m.name=="serial")return serial(seed,n,tx);
+                if(m.name=="interleaved8")return interleaved(seed,n,tx);
+                if(m.name=="pool")return pool.run(seed,n,tx,m.param);
+#ifdef _WIN32
+                if(m.gpu)return gpu->run(seed,n,tx,m.param);
+#endif
+                throw std::runtime_error("unknown method");
+            };
+            // Warm each method once, then rotate across all paths. Every timed
+            // output is checked exactly, including the smallest/tail workloads.
+            for(const auto& m:methods)require(execute(m)==expected,"RNG warmup parity");
+            U trials=self?1u:9u;
+            for(U i=0;i<trials;++i)for(size_t j=0;j<methods.size();++j){
+                auto& m=methods[(j+i)%methods.size()];
+                m.times.push_back(measure([&]{return execute(m);},expected));
             }
-            double st=median(a),pt=median(b);
+            double bestCpu=std::numeric_limits<double>::infinity(),bestGpu=bestCpu;
+            std::string cpuName,gpuName;
+            for(auto& m:methods){
+                std::sort(m.times.begin(),m.times.end());double t=median(m.times);
+                auto label=m.name+(m.param?std::to_string(m.param):"");
+                if(m.gpu){if(t<bestGpu){bestGpu=t;gpuName=label;}}
+                else if(t<bestCpu){bestCpu=t;cpuName=label;}
+                std::cout<<"RNG_TRIAL candidates="<<n<<" seed="<<seed<<" method="<<label
+                    <<" median_seconds="<<t<<" min_seconds="<<m.times.front()<<" max_seconds="<<m.times.back()
+                    <<" candidates_per_second="<<n/t<<" trials="<<trials<<" exact_offsets=match"<<std::endl;
+            }
             std::cout<<"RNG_RESULT candidates="<<n<<" seed="<<seed<<" trainer_xor="<<tx<<" matches="<<expected.size()
-                <<" threads="<<workers<<" serial_seconds="<<st<<" parallel_seconds="<<pt
-                <<" serial_candidates_per_second="<<n/st<<" parallel_candidates_per_second="<<n/pt;
-            if(!g.empty()){double gt=median(g);std::cout<<" gpu_seconds="<<gt<<" gpu_candidates_per_second="<<n/gt<<" gpu_vs_parallel="<<pt/gt<<" gpu_vs_best_cpu="<<std::min(st,pt)/gt;}
+                <<" best_cpu="<<cpuName<<" best_cpu_seconds="<<bestCpu<<" best_cpu_candidates_per_second="<<n/bestCpu;
+            if(!gpuName.empty())std::cout<<" best_gpu="<<gpuName<<" best_gpu_seconds="<<bestGpu
+                <<" best_gpu_candidates_per_second="<<n/bestGpu<<" gpu_vs_best_cpu="<<bestCpu/bestGpu;
             std::cout<<" trials="<<trials<<" exact_offsets=match"<<std::endl;++cases;
         }
     }
