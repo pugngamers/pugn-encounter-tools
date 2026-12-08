@@ -130,9 +130,12 @@ static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
 }
 static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state){
     self_test();
-    require(rom.size()==16u*1024u*1024u&&crc(rom)==0xdd88761cu,"B42 requires unmodified FireRed USA v1.0 (CRC32 DD88761C)");
+    require(rom.size()==16u*1024u*1024u,"FireRed ROM must be 16 MiB");
+    const U hash=crc(rom);
+    require(hash==0xdd88761cu||hash==0x84ee4776u,"Requires unmodified English FireRed v1.0 or v1.1 (CRC32 DD88761C or 84EE4776)");
     require(!state.empty(),"B42 requires raw native checkpoint at starter confirmation");
-    std::cout<<"STARTER_PROBE B42 FireRed USA v1.0 read-only native input experiment; no GPU or shiny guarantee\n";
+    std::cout<<"STARTER_PROBE B43 FireRed English read-only native input experiment; no GPU or shiny guarantee\n";
+    std::cout<<"STARTER_ROM revision="<<(hash==0xdd88761cu?"1.0":"1.1")<<std::endl;
     U observed=0,matched=0,repeated=0,forecasts=0,forecastMatches=0,actionOffset=0;
     bool calibrated=false;std::vector<Mon> unique;
     for(U delay:{0u,1u,2u,4u,8u,16u}){
