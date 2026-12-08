@@ -1,4 +1,4 @@
-name: PugN 3.0 B49.1 FireRed wild dual RNG observation
+name: PugN 3.0 B50 FireRed wild prospective nature-loop candidate model
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -31,8 +31,8 @@ jobs:
       - name: Native fixture to WARP consecutive replay
         shell: pwsh
         run: |
-          $tmp = Join-Path $env:RUNNER_TEMP 'pugn-b49-fixture.bin'
-          $out = Join-Path $env:RUNNER_TEMP 'pugn-b49-readback.bin'
+          $tmp = Join-Path $env:RUNNER_TEMP 'pugn-b50-fixture.bin'
+          $out = Join-Path $env:RUNNER_TEMP 'pugn-b50-readback.bin'
           try {
             & build-engine3/Release/pugn_frame_bench.exe --self-test --capture-replay $tmp
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -51,7 +51,7 @@ jobs:
           Copy-Item engine3/frame_bench.cpp dist-engine3
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B49.1-Windows-ROM-replay
+          name: PugN-3.0-B50-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:
