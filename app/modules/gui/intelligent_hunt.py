@@ -1,14 +1,16 @@
 """Opt-in FireRed intelligent hunt dialog. Runs on the GUI thread between frames."""
 from pathlib import Path
 import os
+import json
+import time
 import subprocess
 import tempfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-from intelligent_hunt import NATURES, check_source, command, verify_result, engine_name
+from intelligent_hunt import NATURES, check_source, command, verify_result, engine_name, report_identity
 
-def open_dialog(parent):
+def open_dialog(parent, preset=None, automatic=False):
     from modules.context import context
     from modules.memory import GameState, get_game_state
     from modules.modes import get_bot_listeners
@@ -43,13 +45,29 @@ def open_dialog(parent):
         style.configure("Intelligent.TLabel",background=bg,foreground=fg)
         style.configure("Intelligent.TCheckbutton",background=bg,foreground=fg)
         win.columnconfigure(1,weight=1)
+        from modules.pokemon import get_species_by_index, get_species_by_name
+        from turbo_common import atomic_json, collection_ids
         values = {}
+        preset_path=profile.path/'intelligent-preset.json'
+        if preset is None:
+            try:preset=json.loads(preset_path.read_text(encoding='utf-8'))
+            except (OSError,ValueError):preset={}
+        if not isinstance(preset,dict):preset={}
+        species_names=['Any']
+        for i in range(1,412):
+            try:
+                s=get_species_by_index(i)
+                if 1<=s.national_dex_number<=386:species_names.append(s.name)
+            except (IndexError,KeyError):pass
         defaults = [
             ("mode","Encounter mode","wild"),
             ("nature","Nature","Any"),
             ("minimum","Minimum IVs (HP,Atk,Def,SpA,SpD,Spe)","0,0,0,0,0,0"),
             ("maximum","Maximum IVs","31,31,31,31,31,31"),
-            ("species","Wild species ID (0 = any)","0"),
+            ("species","Wild species name (or internal ID)","Any"),
+            ("min_total","Minimum total IVs","0"),
+            ("gender","Wild gender","Any"),
+            ("ability","Wild ability name (Any or name)","Any"),
             ("axis","Wild direction (0 horizontal, 1 vertical)","0"),
             ("horizon","Maximum idle frames","65536"),
             ("attempts","Maximum wild attempts","8192"),
@@ -59,17 +77,29 @@ def open_dialog(parent):
         ttk.Label(win,style="Intelligent.TLabel",text="Game pauses while this dialog is open. Stand in clear grass, or choose starter at its Yes confirmation.\nStatic and fishing intelligence remain disabled.",wraplength=550).grid(row=0,column=0,columnspan=2,padx=12,pady=8,sticky="w")
         for row,(key,label,default) in enumerate(defaults,1):
             ttk.Label(win,style="Intelligent.TLabel",text=label).grid(row=row,column=0,padx=8,pady=3,sticky="w")
-            var=tk.StringVar(win,value=default);values[key]=var
-            if key in ("mode","nature"):
-                choices=("wild","starter") if key=="mode" else NATURES
-                ttk.Combobox(win,textvariable=var,values=choices,state="readonly",width=22).grid(row=row,column=1,padx=8,sticky="ew")
+            var=tk.StringVar(win,value=str(preset.get(key,default)));values[key]=var
+            if key in ("mode","nature","gender","species"):
+                choices={"mode":("wild","starter"),"nature":NATURES,"gender":("Any","Male","Female","Genderless"),"species":tuple(species_names)}[key]
+                ttk.Combobox(win,textvariable=var,values=choices,state="normal" if key=="species" else "readonly",width=22).grid(row=row,column=1,padx=8,sticky="ew")
             else:
                 ttk.Entry(win,textvariable=var,width=24).grid(row=row,column=1,padx=8,sticky="ew")
-        balanced=tk.BooleanVar(win,value=True)
-        ttk.Checkbutton(win,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).grid(row=11,column=0,columnspan=2,sticky="w",padx=8)
+        balanced=tk.BooleanVar(win,value=bool(preset.get("balanced",True)))
+        auto_catch=tk.BooleanVar(win,value=bool(preset.get("auto_catch",False)))
+        repeat=tk.StringVar(win,value=str(preset.get("repeat","1")))
+        ttk.Checkbutton(win,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).grid(row=14,column=0,columnspan=2,sticky="w",padx=8)
+        ttk.Checkbutton(win,style="Intelligent.TCheckbutton",text="Auto catch and save (wild; balls only)",variable=auto_catch).grid(row=15,column=0,columnspan=2,sticky="w",padx=8)
+        ttk.Label(win,style="Intelligent.TLabel",text="Maximum captures this session (1-10)").grid(row=16,column=0,sticky="w",padx=8)
+        ttk.Entry(win,textvariable=repeat,width=8).grid(row=16,column=1,sticky="w",padx=8)
         status=tk.StringVar(win,value="Choose Start. Original game and battery save are not modified by searching.")
-        ttk.Label(win,style="Intelligent.TLabel",textvariable=status,wraplength=550).grid(row=12,column=0,columnspan=2,padx=8,pady=8,sticky="w")
+        ttk.Label(win,style="Intelligent.TLabel",textvariable=status,wraplength=550).grid(row=18,column=0,columnspan=2,padx=8,pady=8,sticky="w")
+        dashboard=tk.StringVar(win,value="Ready")
+        ttk.Label(win,style="Intelligent.TLabel",textvariable=dashboard,wraplength=550).grid(row=17,column=0,columnspan=2,sticky="w",padx=8)
         result={}
+        def settings_snapshot():
+            return {**{k:v.get() for k,v in values.items()},"balanced":balanced.get(),"auto_catch":auto_catch.get(),"repeat":repeat.get()}
+        def save_preset():
+            atomic_json(preset_path,settings_snapshot())
+            status.set("Local hunt preset saved.")
         def close():
             if process is not None and process.poll() is None:
                 process.terminate()
@@ -82,6 +112,10 @@ def open_dialog(parent):
                         f.seek(max(0,os.fstat(f.fileno()).st_size-4096))
                         lines=f.read().decode("utf-8",errors="replace").splitlines()
                     if lines: status.set(lines[-1][:350])
+                    for line in lines:
+                        if line.startswith("WILD_POOL_SELECTED") or line.startswith("WILD_SEARCH_PROGRESS"):
+                            result["progress"]=line
+                    dashboard.set(f"Elapsed {time.monotonic()-result['started']:.1f}s | "+result.get("progress","Calibrating / indexing")[:220])
                 except OSError: pass
                 win.after(250,poll)
                 return
@@ -99,6 +133,8 @@ def open_dialog(parent):
             result.update(data=data,report=report)
             status.set(f"Verified shiny! Species {report['species']}, {NATURES[int(report['nature'])]}, IV total {report['iv_total']}. Choose Load to play or Close to keep the exported checkpoint.")
             load.configure(state="normal")
+            dashboard.set(f"Finished in {time.monotonic()-result['started']:.1f}s")
+            if automatic:apply()
         def start():
             nonlocal process,log
             try:
@@ -126,10 +162,32 @@ def open_dialog(parent):
                 # Preserve a separate battery snapshot, without changing the live save.
                 (folder/"source.sav").write_bytes(emulator.read_save_data())
                 out=folder/"target"
-                opts={k:v.get() for k,v in values.items() if k not in ("mode","nature")}
+                opts={k:v.get() for k,v in values.items() if k not in ("mode","nature","ability","gender","species")}
+                wanted=values["species"].get().strip()
+                sp=None
+                if wanted.lower() not in ("any","0",""):
+                    sp=get_species_by_index(int(wanted)) if wanted.isdecimal() else get_species_by_name(wanted)
+                opts["species"]=str(sp.index if sp else 0)
+                opts["gender"]=str(("Any","Male","Female","Genderless").index(values["gender"].get()))
+                opts["gender_ratio"]=str(sp.gender_ratio if sp else 255)
+                ability=values["ability"].get().strip()
+                opts["ability_slot"]="2"
+                if ability.lower() not in ("any",""):
+                    if sp is None or mode!="wild":raise ValueError("Choose a wild species before filtering ability.")
+                    slots=[i for i,a in enumerate(sp.abilities) if a.name.casefold()==ability.casefold()]
+                    if not slots:raise ValueError("Ability does not belong to selected species.")
+                    if len(sp.abilities)>1 and len(slots)==1:opts["ability_slot"]=str(slots[0])
+                count=int(repeat.get())
+                if not 1<=count<=10:raise ValueError("Maximum captures must be 1-10.")
+                if count>1 and (not auto_catch.get() or mode!="wild" or opts["replay"].strip()):raise ValueError("Repeat requires automatic wild capture and no fixed replay delay.")
+                if auto_catch.get():
+                    if mode!="wild":raise ValueError("Automatic catching is wild only.")
+                    collection_ids((folder/"source.sav").read_bytes())
+                    from modules.items import get_item_bag
+                    if not any(b.item.index!=1 for b in get_item_bag().poke_balls):raise ValueError("No usable balls; save and restock normally before automatic capture.")
                 args=command(exe.resolve(),rom,backup.resolve(),out.resolve(),mode,
                              nature=str(NATURES.index(values["nature"].get())),balanced=balanced.get(),**opts)
-                result.update(source=source,rom_crc=rom_crc,mode=mode,args=args,out=out,log=folder/"hunt.log",frame=emulator.get_frame_count())
+                result.update(source=source,rom_crc=rom_crc,mode=mode,args=args,out=out,log=folder/"hunt.log",frame=emulator.get_frame_count(),started=time.monotonic(),settings=settings_snapshot(),count=count)
                 log=open(result["log"],"wb")
                 process=subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT,cwd=exe.parent,
                                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
@@ -144,8 +202,21 @@ def open_dialog(parent):
             try:
                 if context.emulator is not emulator or context.profile is not profile or context.bot_mode!="Manual" or emulator.get_frame_count()!=result["frame"] or bytes(emulator.get_save_state())!=result["source"]:
                     raise ValueError("The active checkpoint changed. Load the exported result manually instead.")
-                if not messagebox.askyesno("Load verified target","Replace the current paused emulator state with this verified result? Your original state and battery snapshot are backed up. No in-game save or cloud upload is performed by this operation.",parent=win):
+                cfg=result["settings"]
+                capture=cfg["auto_catch"]
+                if not automatic and not messagebox.askyesno("Load verified target","Load the verified target? "+("Auto capture will throw balls, save in-game, and repeat up to the selected count only after save verification." if capture else "Manual play only; original checkpoint backed up."),parent=win):
                     return
+                session=None
+                if capture:
+                    report=result["report"]
+                    identity=report_identity(report)
+                    before=(result["out"].parent/"source.sav").read_bytes()
+                    collection_ids(before)
+                    if before!=emulator.read_save_data():raise ValueError("Battery save changed during search.")
+                    session={"identity":identity,"species":int(report["species"]),"before":before,"folder":result["out"].parent,"deadline":36000}
+                    if result["count"]>1:
+                        next_cfg={**cfg,"repeat":str(result["count"]-1)}
+                        session["again"]=lambda:open_dialog(parent,next_cfg,automatic=True)
                 if not emulator.load_save_state(result["data"]):
                     if not emulator.load_save_state(result["source"]):
                         raise RuntimeError("Target and rollback failed. Original backup is preserved; restore it before continuing.")
@@ -155,16 +226,23 @@ def open_dialog(parent):
                 if context.state_cache is not None:context.state_cache.reset()
                 context.controller_stack=[]
                 context.bot_listeners=get_bot_listeners(context.rom)
-                context.message="Verified shiny loaded — continue manually and save normally when ready."
+                if session is not None:
+                    from modules.modes.intelligent_capture import MODE
+                    context._intelligent_capture=session
+                    context.bot_mode=MODE
+                    context.message="Verified target loaded — automatic ball-only capture active."
+                else:context.message="Verified shiny loaded — continue manually and save normally when ready."
                 win.destroy()
             except Exception as e:
                 messagebox.showerror("Intelligent hunt",str(e),parent=win)
-        buttons=ttk.Frame(win);buttons.grid(row=13,column=0,columnspan=2,pady=10)
+        buttons=ttk.Frame(win);buttons.grid(row=19,column=0,columnspan=2,pady=10)
         run=ttk.Button(buttons,text="Start hunt",command=start);run.pack(side="left",padx=5)
         load=ttk.Button(buttons,text="Load verified target",command=apply,state="disabled");load.pack(side="left",padx=5)
+        ttk.Button(buttons,text="Save preset",command=save_preset).pack(side="left",padx=5)
         ttk.Button(buttons,text="Cancel / Close",command=close).pack(side="left",padx=5)
         win.protocol("WM_DELETE_WINDOW",close)
         win.grab_set()
+        if automatic:win.after(100,start)
         parent.wait_window(win)
     finally:
         if process is not None and process.poll() is None:

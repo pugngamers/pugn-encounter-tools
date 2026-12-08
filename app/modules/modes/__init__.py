@@ -15,6 +15,7 @@ def get_bot_modes() -> list[Type[BotMode]]:
     global _bot_modes
 
     if len(_bot_modes) == 0:
+        from .intelligent_capture import IntelligentCaptureMode
         from .berry_blend import BerryBlendMode
         from .bunny_hop import BunnyHopMode
         from .daycare import DaycareMode
@@ -40,6 +41,7 @@ def get_bot_modes() -> list[Type[BotMode]]:
         from .sweet_scent import SweetScentMode
 
         _bot_modes = [
+            IntelligentCaptureMode,
             BerryBlendMode,
             BunnyHopMode,
             DaycareMode,

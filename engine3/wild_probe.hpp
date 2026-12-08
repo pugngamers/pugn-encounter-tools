@@ -284,12 +284,15 @@ static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const 
 }
 // B51: prefilter on shiny-capable main-RNG windows before walking.
 struct SearchOptions{
-    U horizon=32768u,attemptLimit=2048u,replayDelay=0xffffffffu,species=0u,startDelay=0u,minimumTotal=0u,workers=0u;
+    U horizon=32768u,attemptLimit=2048u,replayDelay=0xffffffffu,species=0u,startDelay=0u,minimumTotal=0u,workers=0u,gender=0u,genderRatio=255u,abilitySlot=2u;
     bool benchmarkOnly=false,balanced=false;
     std::filesystem::path outputDir;
     starter42::HuntProfile profile;
     SearchOptions(){profile.minimum.fill(0u);profile.maximum.fill(31u);profile.nature=25u;}
 };
+static U gender_of(U pid,U ratio){return ratio==255u?3u:ratio==254u?2u:ratio==0u?1u:((pid&255u)<ratio?2u:1u);}
+static bool gender_fits(Pair p,const SearchOptions& opt){return !opt.gender||gender_of(p.pid,opt.genderRatio)==opt.gender;}
+static bool actual_fits(const Mon& m,const SearchOptions& opt){return target_fits({m.pid,m.ivs},opt.profile,opt.minimumTotal)&&gender_fits({m.pid,m.ivs},opt)&&(opt.abilitySlot==2u||m.abilitySlot==opt.abilitySlot);}
 struct IdlePrefix{U frames=0,draws=0,encDraws=0,encChanges=0,mainStart=0,encStart=0;};
 static bool prefix_replay(const Trial& branch,const Trial& full,const IdlePrefix& idle){
     if(!branch.observed||!full.observed||!starter42::same(branch.mon,full.mon)||
@@ -479,7 +482,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         U pre=starter42::jump(main,offset);bool any=false;
         for(U k=0;k<3u;++k){
             auto p=candidate(pre,methods[k],false);
-            if(target_fits(p,opt.profile,opt.minimumTotal)){++byMethod[k];++qualifiedRecords;any=true;}
+            if(target_fits(p,opt.profile,opt.minimumTotal)&&gender_fits(p,opt)){++byMethod[k];++qualifiedRecords;any=true;}
         }
         if(any)qualified.push_back(offset);
     }
@@ -488,7 +491,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
     for(U i=0;i<=65536u;++i){
         if(starter42::is_shiny(starter42::predict(seed).pid,ot)){
             bool any=false;
-            for(U method:methods)if(target_fits(candidate(seed,method,false),opt.profile,opt.minimumTotal))any=true;
+            for(U method:methods)if(target_fits(candidate(seed,method,false),opt.profile,opt.minimumTotal)&&gender_fits(candidate(seed,method,false),opt))any=true;
             if(any)profileBrute.push_back(i);
         }
         seed=starter42::next(seed);
@@ -558,7 +561,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                         if(starter42::is_shiny(t.mon.pid,ot)){
                             ++shinySeen;
                             if(opt.species&&t.mon.species!=opt.species){++rejectedSpecies;return;}
-                            if(!target_fits({t.mon.pid,t.mon.ivs},opt.profile,opt.minimumTotal)){
+                            if(!actual_fits(t.mon,opt)){
                                 ++rejectedProfile;return;
                             }
                             bool predicted=matches_window(frozen,t);
@@ -599,7 +602,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                             std::cout<<"WILD_VERIFY_TIMING full_replay_seconds="<<fullSeconds<<" trace_seconds="
                                 <<std::chrono::duration<double>(Clock::now()-traceStart).count()
                                 <<" action_snapshot_parity="<<snapshotParity<<" short_trace_used="<<shortTrace<<std::endl;
-                            bool actualProfile=full.observed&&target_fits({full.mon.pid,full.mon.ivs},opt.profile,opt.minimumTotal)
+                            bool actualProfile=full.observed&&actual_fits(full.mon,opt)
                                 &&(!opt.species||full.mon.species==opt.species);
                             verified=predicted&&repeat&&traceOk&&actualProfile;
                             std::cout<<"WILD_TARGET_VERIFY delay="<<delay<<" cadence="<<cadence<<" prewalk_candidate_match="<<predicted
@@ -621,7 +624,9 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                                     <<"\nlevel="<<full.mon.level<<"\nnature="<<full.mon.pid%25u<<"\niv_total="<<starter42::iv_total(full.mon.ivs)
                                     <<"\nshiny=1\nexact_profile=1\nverified_reload=1\n";
                                 for(U k=0;k<6u;++k)report<<"iv"<<k<<"="<<starter42::display_iv(full.mon.ivs,k)<<"\n";
-                                export_verified_checkpoint(opt.outputDir,resultState,report.str());
+                                report<<"pid="<<std::hex<<full.mon.pid<<"\not="<<full.mon.ot<<std::dec<<"\nability_slot="<<full.mon.abilitySlot<<"\n";
+                                 if(opt.species)report<<"gender="<<gender_of(full.mon.pid,opt.genderRatio)<<"\n";
+                                 export_verified_checkpoint(opt.outputDir,resultState,report.str());
                             }
                             if(!verified)invalid=true;
                             return;
@@ -696,7 +701,7 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                     U offset=*it-idle.draws,pre=starter42::jump(main,offset);
                     for(U method:{1u,2u,4u}){
                         auto p=candidate(pre,method,false);
-                        if(target_fits(p,opt.profile,opt.minimumTotal))frozen.push_back({offset,p});
+                        if(target_fits(p,opt.profile,opt.minimumTotal)&&gender_fits(p,opt))frozen.push_back({offset,p});
                     }
                 }
                 auto shared=std::make_shared<const std::vector<uint8_t>>(snapshot);
@@ -737,7 +742,8 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     self_test();
     require(rom.size()==16u*1024u*1024u&&starter42::crc(rom)==0x84ee4776u,"B49 wild probe requires clean English FireRed v1.1");
     require(!state.empty(),"wild probe requires raw overworld checkpoint");
-    require(options.profile.nature<=25u&&options.minimumTotal<=186u,"invalid wild profile");
+    require(options.profile.nature<=25u&&options.minimumTotal<=186u&&options.gender<=3u&&options.genderRatio<=255u&&options.abilitySlot<=2u,"invalid wild profile");
+    require((!options.gender&&options.abilitySlot==2u)||options.species,"gender/ability filters require a specific species");
     for(U i=0;i<6u;++i)require(options.profile.minimum[i]<=options.profile.maximum[i]&&options.profile.maximum[i]<=31u,"invalid wild IV range");
     std::cout<<"WILD_CHECKPOINT bytes="<<state.size()<<" crc32="<<std::hex<<std::setw(8)<<std::setfill('0')<<starter42::crc(state)<<std::dec<<std::setfill(' ')<<std::endl;
     std::cout<<"WILD_PROBE B60 FireRed v1.1 verified local encounter checkpoint export, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;

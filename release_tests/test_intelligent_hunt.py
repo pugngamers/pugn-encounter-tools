@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
-from intelligent_hunt import command, crc32, verify_result, STATE_SIZE, engine_name
+from intelligent_hunt import command, crc32, verify_result, STATE_SIZE, engine_name, report_identity
 
 class IntelligentHuntTests(unittest.TestCase):
     def test_engine_selection(self):
@@ -12,9 +12,15 @@ class IntelligentHuntTests(unittest.TestCase):
             self.assertEqual(engine_name(source),name)
         with self.assertRaises(ValueError):engine_name(bytes(STATE_SIZE))
         with self.assertRaises(ValueError):engine_name((0x01000007).to_bytes(4,"little")+bytes(STATE_SIZE-4))
+    def test_identity(self):
+        self.assertEqual(report_identity({'pid':'9835f589','ot':'6dbc0000'}),'89f535980000bc6d')
+        with self.assertRaises(ValueError):report_identity({'pid':'12345678','ot':'0'})
     def test_command(self):
         args=command("engine","rom","source","out","wild",replay="25045",species="43",workers="24")
         self.assertIn("--wild-balanced",args)
+        args2=command("e","r","s","o","wild",species="43",min_total="128",gender="1",gender_ratio="127",ability_slot="0")
+        self.assertEqual(args2[args2.index("--wild-min-total")+1],"128")
+        with self.assertRaises(ValueError):command("e","r","s","o","wild",gender="1")
         self.assertEqual(args[args.index("--wild-replay-delay")+1],"25045")
         with self.assertRaises(ValueError):command("e","r","s","o","fish")
         with self.assertRaises(ValueError):command("e","r","s","o","wild",minimum="31,0,0,0,0,0",maximum="0,31,31,31,31,31")

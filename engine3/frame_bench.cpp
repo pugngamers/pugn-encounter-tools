@@ -1524,6 +1524,10 @@ int main(int argc,char** argv) try{
         else if(a=="--wild-species")wildOptions.species=number(val,0,411);
         else if(a=="--wild-nature")wildOptions.profile.nature=number(val,0,25);
         else if(a=="--wild-min-total")wildOptions.minimumTotal=number(val,0,186);
+        else if(a=="--wild-gender")wildOptions.gender=number(val,0,3);
+        else if(a=="--wild-gender-ratio")wildOptions.genderRatio=number(val,0,255);
+        else if(a=="--wild-ability-slot")wildOptions.abilitySlot=number(val,0,2);
+        else if(a=="--target-min-total"){huntProfile.minimumTotal=number(val,0,186);customProfile=true;}
         else if(a=="--wild-min-ivs"||a=="--wild-max-ivs"){
             auto& arr=a=="--wild-min-ivs"?wildOptions.profile.minimum:wildOptions.profile.maximum;
             std::istringstream in(val);std::string part;

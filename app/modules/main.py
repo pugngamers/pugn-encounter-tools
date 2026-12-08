@@ -121,6 +121,8 @@ def main_loop() -> None:
                 context.controller_stack.append(context.bot_mode_instance.run())
 
             try:
+                from modules.modes.intelligent_capture import tick as intelligent_capture_tick
+                intelligent_capture_tick()
                 for listener in context.bot_listeners.copy():
                     listener.handle_frame(context.bot_mode_instance, frame_info)
                 if turbo_active:

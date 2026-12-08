@@ -10,9 +10,9 @@ static U crc(const std::vector<uint8_t>& bytes){
     for(auto b:bytes){c^=b;for(int i=0;i<8;++i)c=(c>>1u)^((0u-(c&1u))&0xedb88320u);}
     return ~c;
 }
-struct Mon {U pid=0,ot=0,ivs=0,species=0,level=0;bool valid=false;};
+struct Mon {U pid=0,ot=0,ivs=0,species=0,level=0,abilitySlot=0;bool valid=false;};
 static bool same(const Mon& a,const Mon& b){
-    return a.valid&&b.valid&&a.pid==b.pid&&a.ot==b.ot&&a.ivs==b.ivs&&a.species==b.species&&a.level==b.level;
+    return a.valid&&b.valid&&a.pid==b.pid&&a.ot==b.ot&&a.ivs==b.ivs&&a.species==b.species&&a.level==b.level&&a.abilitySlot==b.abilitySlot;
 }
 static constexpr const char* orders[]={
     "GAEM","GAME","GEAM","GEMA","GMAE","GMEA","AGEM","AGME","AEGM","AEMG","AMGE","AMEG",
@@ -33,7 +33,7 @@ static Mon decode(const std::array<U,25>& raw){
         if(order[i]=='M'){
             U value=plain[i*3u+1u];
             if(value&0x40000000u)return m;
-            m.ivs=value&ivMask;
+            m.ivs=value&ivMask;m.abilitySlot=value>>31u;
         }
     }
     m.valid=m.species>0u&&m.species<=411u&&m.level>=1u&&m.level<=100u;return m;
@@ -112,7 +112,7 @@ template<class F>static void enumerate_low(U lo,U tx,F& visit){
     for(U h=0;h<8u;++h)shiny_prefix(lo,carry,tx,h,3u,visit);
 }
 struct HuntProfile{
-    U nature=25u,horizon=65536u;
+    U nature=25u,horizon=65536u,minimumTotal=0u;
     // Display order HP,Atk,Def,SpA,SpD,Spe (not packed order).
     std::array<U,6> minimum={15,15,20,20,15,15},maximum={31,31,31,31,31,31};
 };
@@ -126,6 +126,7 @@ static U profile_deficit(U packed,const HuntProfile& profile){
         if(v<profile.minimum[i])result+=profile.minimum[i]-v;
         if(v>profile.maximum[i])result+=v-profile.maximum[i];
     }
+    U total=iv_total(packed);if(total<profile.minimumTotal)result+=profile.minimumTotal-total;
     return result;
 }
 static bool nature_ok(Pair p,const HuntProfile& profile){return profile.nature==25u||p.pid%25u==profile.nature;}
@@ -459,6 +460,8 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
             std::ostringstream report;report<<"mode=starter\nrom_crc32="<<std::hex<<crc(rom)<<"\nsource_crc32="<<crc(state)
                 <<"\ntarget_crc32="<<crc(resultState)<<std::dec<<"\ndelay="<<target<<"\nspecies="<<t.mon.species
                 <<"\nnature="<<t.mon.pid%25u<<"\niv_total="<<iv_total(t.mon.ivs)<<"\nshiny=1\nexact_profile=1\nverified_reload=1\n";
+            report<<"pid="<<std::hex<<t.mon.pid<<"\not="<<t.mon.ot<<std::dec<<"\nability_slot="<<t.mon.abilitySlot<<"\n";
+            for(U k=0;k<6u;++k)report<<"iv"<<k<<"="<<display_iv(t.mon.ivs,k)<<"\n";
             export_verified_checkpoint(outputDir,resultState,report.str());
         }
     }

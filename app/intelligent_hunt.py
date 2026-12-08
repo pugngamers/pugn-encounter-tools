@@ -45,7 +45,7 @@ def ivs(value):
 
 def command(engine, rom, source, output, mode, nature="25", minimum="0,0,0,0,0,0",
             maximum="31,31,31,31,31,31", horizon="65536", attempts="8192",
-            species="0", axis="0", workers="0", balanced=True, replay=""):
+            species="0", axis="0", workers="0", balanced=True, replay="", min_total="0", gender="0", gender_ratio="255", ability_slot="2"):
     if mode not in ("wild","starter"):
         raise ValueError("Only validated starter and wild modes are available.")
     lo, hi = ivs(minimum), ivs(maximum)
@@ -55,13 +55,19 @@ def command(engine, rom, source, output, mode, nature="25", minimum="0,0,0,0,0,0
     h = integer(horizon,1024 if mode=="wild" else 257,131072 if mode=="wild" else 262144,"Horizon")
     args = [str(engine),"--rom",str(rom),"--state",str(source),"--target-output-dir",str(output)]
     prefix = "--wild-" if mode=="wild" else "--target-"
-    args += ["--"+mode+"-probe",prefix+"nature",str(n),prefix+"min-ivs",",".join(map(str,lo)),
+    total=integer(min_total,0,186,"Minimum total IVs")
+    if total>sum(hi):raise ValueError("Minimum total IVs exceeds maximum spread.")
+    g=integer(gender,0,3,"Gender");slot=integer(ability_slot,0,2,"Ability slot")
+    sp=integer(species,0,411,"Species")
+    if (g or slot!=2) and (mode!="wild" or not sp):raise ValueError("Gender and ability filters require a specific wild species.")
+    args += ["--"+mode+"-probe",prefix+"min-total",str(total),prefix+"nature",str(n),prefix+"min-ivs",",".join(map(str,lo)),
              prefix+"max-ivs",",".join(map(str,hi)),prefix+"horizon",str(h)]
     if mode=="wild":
         args += ["--wild-attempts",str(integer(attempts,2,8192,"Attempts")),
                  "--wild-species",str(integer(species,0,411,"Species")),
                  "--wild-axis",str(integer(axis,0,1,"Movement axis")),
-                 "--wild-workers",str(integer(workers,0,24,"Worker cap"))]
+                 "--wild-workers",str(integer(workers,0,24,"Worker cap")),
+                 "--wild-gender",str(g),"--wild-gender-ratio",str(integer(gender_ratio,0,255,"Gender ratio")),"--wild-ability-slot",str(slot)]
         if balanced: args += ["--wild-balanced"]
         if replay.strip(): args += ["--wild-replay-delay",str(integer(replay,0,h,"Replay delay"))]
     return args
@@ -90,9 +96,13 @@ def verify_result(source, rom_crc, output, mode, args):
     species = integer(report["species"],1,411,"Reported species")
     total = integer(report["iv_total"],0,186,"Reported IV total")
     lo, hi = ivs(opt(prefix+"min-ivs")), ivs(opt(prefix+"max-ivs"))
-    if not sum(lo)<=total<=sum(hi):
+    if not max(sum(lo),int(opt(prefix+"min-total")))<=total<=sum(hi):
         raise ValueError("Target IV total is outside profile.")
     if mode=="wild":
+        if int(opt("--wild-gender")) and int(report["gender"])!=int(opt("--wild-gender")):
+            raise ValueError("Target gender does not match.")
+        if int(opt("--wild-ability-slot"))!=2 and int(report["ability_slot"])!=int(opt("--wild-ability-slot")):
+            raise ValueError("Target ability does not match.")
         if int(opt("--wild-species")) not in (0,species):
             raise ValueError("Target species does not match.")
         values = tuple(integer(report[f"iv{i}"],0,31,"Reported IV") for i in range(6))
@@ -100,6 +110,15 @@ def verify_result(source, rom_crc, output, mode, args):
             raise ValueError("Target individual IVs do not match.")
     elif species not in (1,4,7):
         raise ValueError("Unexpected starter species.")
-    # The native engine checks individual starter IVs; B60's starter report
-    # only exposes their total. It does not independently attest each IV here.
+    if mode=="starter":
+        values=tuple(integer(report[f"iv{i}"],0,31,"Reported IV") for i in range(6))
+        if sum(values)!=total or any(not a<=v<=b for a,v,b in zip(lo,values,hi)):
+            raise ValueError("Starter individual IVs do not match.")
     return data,report
+
+
+def report_identity(report):
+    pid=int(report["pid"],16);ot=int(report["ot"],16)
+    if not 0<=pid<=0xffffffff or not 0<=ot<=0xffffffff or ((pid&65535)^(pid>>16)^(ot&65535)^(ot>>16))>=8:
+        raise ValueError("Invalid shiny identity in target report.")
+    return (pid.to_bytes(4,"little")+ot.to_bytes(4,"little")).hex()
