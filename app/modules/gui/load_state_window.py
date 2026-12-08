@@ -9,6 +9,7 @@ import PIL.ImageDraw
 import PIL.ImageTk
 
 from modules.context import context
+from responsive_ui import attach_scroll, touch_styles
 from modules.gui.scaling import get_integer_ui_scale, scaled
 from modules.runtime import get_sprites_path
 
@@ -61,7 +62,8 @@ class LoadStateWindow:
         canvas = Canvas(scrollable_frame)
         canvas.pack(side="left", fill="both", expand=True)
 
-        scrollbar = ttk.Scrollbar(scrollable_frame, orient="vertical", command=canvas.yview)
+        touch_styles(canvas)
+        scrollbar = ttk.Scrollbar(scrollable_frame, orient="vertical", command=canvas.yview, style="Touch.Vertical.TScrollbar")
         scrollbar.pack(side="right", fill="y")
 
         canvas.configure(yscrollcommand=scrollbar.set)
@@ -162,6 +164,8 @@ class LoadStateWindow:
             button.grid(sticky="NSWE")
             column = 1 if column == 0 else 0
             row += 0.5
+
+        attach_scroll(canvas, frame)
 
         while self._load_save_window is not None:
             self._load_save_window.update_idletasks()

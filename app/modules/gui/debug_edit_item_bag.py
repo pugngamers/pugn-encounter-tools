@@ -2,6 +2,7 @@ import time
 from tkinter import ttk, Tk, Toplevel, StringVar, IntVar, Canvas
 
 from modules.context import context
+from responsive_ui import attach_scroll, touch_styles
 from modules.gui.scaling import scaled
 from modules.debug_utilities import debug_write_item_bag
 from modules.items import ItemPocket, get_item_bag, _items_by_index, get_item_by_name, ItemSlot
@@ -99,7 +100,8 @@ class ItemPocketFrame:
         canvas = Canvas(frame)
         canvas.pack(side="left", fill="both", expand=True)
 
-        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview)
+        touch_styles(canvas)
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview, style="Touch.Vertical.TScrollbar")
         scrollbar.pack(side="right", fill="y")
 
         canvas.configure(yscrollcommand=scrollbar.set)
@@ -130,6 +132,8 @@ class ItemPocketFrame:
                 inner_frame, from_=0, to=self._slot_size, textvariable=self._quantity_vars[n], width=4
             )
             spinbox.grid(sticky="w", row=n, column=2, padx=5, pady=5)
+
+        attach_scroll(canvas, inner_frame)
 
         return frame
 

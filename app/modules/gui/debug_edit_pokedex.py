@@ -2,6 +2,7 @@ import time
 from tkinter import Tk, Toplevel, ttk, StringVar, Canvas
 
 from modules.context import context
+from responsive_ui import attach_scroll, touch_styles
 from modules.gui.scaling import scaled
 from modules.debug_utilities import debug_write_pokedex
 from modules.pokedex import get_pokedex
@@ -26,7 +27,8 @@ class PokedexEditMenu:
         canvas = Canvas(self.frame)
         canvas.pack(side="left", fill="both", expand=True)
 
-        scrollbar = ttk.Scrollbar(self.frame, orient="vertical", command=canvas.yview)
+        touch_styles(canvas)
+        scrollbar = ttk.Scrollbar(self.frame, orient="vertical", command=canvas.yview, style="Touch.Vertical.TScrollbar")
         scrollbar.pack(side="right", fill="y")
 
         canvas.configure(yscrollcommand=scrollbar.set)
@@ -75,6 +77,8 @@ class PokedexEditMenu:
             radio_none.grid(sticky="W", row=n, column=1, padx=10, pady=5)
             radio_seen.grid(sticky="W", row=n, column=2, padx=10, pady=5)
             radio_owned.grid(sticky="W", row=n, column=3, padx=10, pady=5)
+
+        attach_scroll(canvas, inner_frame)
 
     def loop(self) -> None:
         while self.window is not None:

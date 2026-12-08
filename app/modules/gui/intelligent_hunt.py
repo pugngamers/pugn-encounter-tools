@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+from responsive_ui import attach_scroll, touch_styles, place_window
 
 from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
 
@@ -148,8 +149,12 @@ class SpeciesAutocomplete(ttk.Frame):
         self.arrow=ttk.Button(self,text="▾",width=3,command=self.toggle)
         self.arrow.grid(row=0,column=1,sticky="ns")
         self.list=tk.Listbox(self,height=6,bg=bg,fg=fg,selectbackground="#328be2",selectforeground="white",exportselection=False,activestyle="none",takefocus=True)
-        self.list.grid(row=1,column=0,columnspan=2,sticky="ew")
+        self.list.grid(row=1,column=0,sticky="ew")
+        self.list_bar=ttk.Scrollbar(self,orient="vertical",command=self.list.yview,style="Touch.Vertical.TScrollbar")
+        self.list_bar.grid(row=1,column=1,sticky="ns")
+        self.list.configure(yscrollcommand=self.list_bar.set)
         self.list.grid_remove()
+        self.list_bar.grid_remove()
         self.entry.bind("<KeyRelease>",self.typed)
         self.entry.bind("<Down>",self.down)
         self.entry.bind("<Up>",self.up)
@@ -167,15 +172,17 @@ class SpeciesAutocomplete(ttk.Frame):
         self.list.delete(0,"end")
         for name in self.matches:self.list.insert("end",name)
         if not self.matches:
-            self.list.grid_remove()
+            self.hide()
             return
         self.list.configure(height=min(6,len(self.matches)))
         self.list.grid()
+        self.list_bar.grid()
         self.list.selection_set(0)
         self.list.activate(0)
         self.list.see(0)
     def hide(self,event=None):
         self.list.grid_remove()
+        self.list_bar.grid_remove()
         return "break" if event is not None else None
     def visible(self):return bool(self.list.winfo_manager())
     def toggle(self):
@@ -189,7 +196,7 @@ class SpeciesAutocomplete(ttk.Frame):
     def defer_hide(self,event=None):
         self.after_idle(self.check_focus)
     def check_focus(self):
-        if self.focus_get() not in (self.entry,self.list,self.arrow):self.hide()
+        if self.focus_get() not in (self.entry,self.list,self.arrow,self.list_bar):self.hide()
     def move_selection(self,step):
         if not self.visible():
             self.show()
@@ -267,6 +274,7 @@ def open_dialog(parent, preset=None, automatic=False):
         win = tk.Toplevel(parent)
         win.title("Intelligent Hunt — FireRed")
         win.transient(parent)
+        touch_styles(win)
         style=ttk.Style(win)
         bg=style.lookup("TFrame","background") or "#f0f0f0"
         fg=style.lookup("TLabel","foreground") or "#202020"
@@ -281,7 +289,7 @@ def open_dialog(parent, preset=None, automatic=False):
         viewport.rowconfigure(0,weight=1)
         scroll=tk.Canvas(viewport,bg=bg,highlightthickness=0,width=600,height=530)
         scroll.grid(row=0,column=0,sticky="nsew")
-        scrollbar=ttk.Scrollbar(viewport,orient="vertical",command=scroll.yview)
+        scrollbar=ttk.Scrollbar(viewport,orient="vertical",command=scroll.yview,style="Touch.Vertical.TScrollbar")
         scrollbar.grid(row=0,column=1,sticky="ns")
         scroll.configure(yscrollcommand=scrollbar.set)
         form=ttk.Frame(scroll)
@@ -289,12 +297,7 @@ def open_dialog(parent, preset=None, automatic=False):
         embedded=scroll.create_window(0,0,window=form,anchor="nw")
         form.bind("<Configure>",lambda e:scroll.configure(scrollregion=scroll.bbox("all")))
         scroll.bind("<Configure>",lambda e:scroll.itemconfigure(embedded,width=e.width))
-        def wheel(event):
-            if event.delta:scroll.yview_scroll(-int(event.delta/120) or (-1 if event.delta>0 else 1),"units")
-        def bind_wheel(widget):
-            widget.bind("<MouseWheel>",wheel,add="+")
-            for child in widget.winfo_children():
-                if not isinstance(child,ttk.Combobox):bind_wheel(child)
+ 
         from modules.pokemon import get_species_by_national_dex
         from turbo_common import atomic_json, collection_ids
         values = {}
@@ -422,7 +425,7 @@ def open_dialog(parent, preset=None, automatic=False):
         ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Auto load, catch and save (wild; balls only)",variable=auto_catch).grid(row=16,column=0,columnspan=2,sticky="w",padx=8)
         ttk.Label(form,style="Intelligent.TLabel",text="Maximum captures this session (1-10)").grid(row=17,column=0,sticky="w",padx=8)
         ttk.Entry(form,textvariable=repeat,width=8).grid(row=17,column=1,sticky="w",padx=8)
-        bind_wheel(form)
+        attach_scroll(scroll,form)
         footer=ttk.Frame(win)
         footer.grid(row=1,column=0,sticky="ew")
         footer.columnconfigure(0,weight=1)
@@ -640,9 +643,7 @@ def open_dialog(parent, preset=None, automatic=False):
         ttk.Button(buttons,text="Cancel / Close",command=close).pack(side="left",padx=5)
         win.protocol("WM_DELETE_WINDOW",close)
         win.update_idletasks()
-        width=min(650,max(420,win.winfo_screenwidth()-60))
-        height=min(820,max(340,win.winfo_screenheight()-100))
-        win.geometry(f"{width}x{height}")
+        width,height=place_window(win,(680,850),parent)
         win.minsize(min(520,width),min(340,height))
         win.grab_set()
         if automatic:win.after(100,start)

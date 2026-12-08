@@ -7,6 +7,7 @@ from rich.prompt import Prompt
 
 from modules.console import console
 from modules.context import context
+from responsive_ui import attach_scroll, touch_styles
 from modules.gui.scaling import scaled
 
 
@@ -116,7 +117,8 @@ def ask_for_choice_scroll(
     canvas = Canvas(frame)
     canvas.pack(side="left", fill="both", expand=True)
 
-    scrollbar = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview)
+    touch_styles(canvas)
+    scrollbar = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview, style="Touch.Vertical.TScrollbar")
     scrollbar.pack(side="right", fill="y")
 
     canvas.configure(yscrollcommand=scrollbar.set)
@@ -157,6 +159,8 @@ def ask_for_choice_scroll(
 
     for i in range(options_per_row):
         content_frame.columnconfigure(i, weight=1)
+
+    attach_scroll(canvas, content_frame)
 
     while window is not None:
         window.update_idletasks()

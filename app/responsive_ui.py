@@ -55,6 +55,65 @@ def touch_styles(window):
     style.configure('Section.TLabel',font=('Segoe UI',11,'bold'))
 
 
+def attach_scroll(canvas, body):
+    """Route wheel events locally; never replace global or popup bindings."""
+    canvas.configure(yscrollincrement=1)
+    if not getattr(canvas, "_scroll_ready", False):
+        canvas._scroll_ready=True
+        canvas._wheel_remainder=0.0
+        def region(_=None):
+            if canvas.winfo_exists():
+                canvas.configure(scrollregion=canvas.bbox("all") or (0,0,0,0))
+        body.bind("<Configure>",region,add="+")
+        canvas.bind("<Configure>",region,add="+")
+        canvas.after_idle(region)
+        def wheel(event):
+            # Windows sends 120 per notch; precision devices can send fractions.
+            # Aqua sends smaller native deltas; X11 emits button 4/5.
+            button=getattr(event,"num",None)
+            if button in (4,5):
+                pixels=-48 if button==4 else 48
+            else:
+                delta=getattr(event,"delta",0)
+                if not delta:return "break"
+                scale=12 if canvas.tk.call("tk","windowingsystem")=="aqua" else 48/120
+                amount=canvas._wheel_remainder-delta*scale
+                pixels=int(amount)
+                canvas._wheel_remainder=amount-pixels
+            if pixels:canvas.yview_scroll(pixels,"units")
+            return "break"
+        def page(event):
+            canvas.yview_scroll(-1 if event.keysym=="Prior" else 1,"pages")
+            return "break"
+        def reveal(event):
+            w=event.widget
+            if not w.winfo_ismapped():return
+            top=w.winfo_rooty()-canvas.winfo_rooty()
+            height=w.winfo_height()
+            visible=canvas.winfo_height()
+            if height>visible:return
+            if top<0:canvas.yview_scroll(top-8,"units")
+            elif top+height>visible:canvas.yview_scroll(top+height-visible+8,"units")
+        canvas._scroll_handlers=(wheel,page,reveal)
+    wheel,page,reveal=canvas._scroll_handlers
+    def visit(w):
+        # Nested scrolling controls retain their own native navigation.
+        if isinstance(w,(tk.Listbox,tk.Text,ttk.Treeview,tk.Scrollbar,ttk.Scrollbar)):
+            return
+        if w is not canvas and getattr(w,"_scroll_ready",False):
+            return
+        if getattr(w,"_scroll_owner",None) is not canvas:
+            w._scroll_owner=canvas
+            for sequence in ("<MouseWheel>","<Button-4>","<Button-5>"):
+                w.bind(sequence,wheel,add="+")
+            for sequence in ("<Prior>","<Next>"):
+                if not w.bind(sequence) and not isinstance(w,(tk.Entry,ttk.Entry,ttk.Combobox,tk.Spinbox,ttk.Spinbox,tk.Scale,ttk.Scale)):
+                    w.bind(sequence,page,add="+")
+            if w is not canvas:w.bind("<FocusIn>",reveal,add="+")
+        for child in w.winfo_children():visit(child)
+    visit(canvas)
+
+
 class Sheet:
     """Resizable modal with scrollable content and always-visible action footer."""
     def __init__(self,parent,title,heading,subtitle='',preferred=(640,650)):
@@ -77,9 +136,7 @@ class Sheet:
         self.footer=ttk.Frame(self.box,padding=(12,8)); self.footer.grid(row=2,column=0,sticky='ew'); self.footer.columnconfigure(0,weight=1)
         self.actions=ttk.Frame(self.footer); self._buttons=[]
         self._footer_ready=False
-        self.box.bind('<MouseWheel>',lambda e:self.canvas.yview_scroll(-1 if e.delta>0 else 1,'units'))
-        self.box.bind('<Button-4>',lambda _:self.canvas.yview_scroll(-1,'units'))
-        self.box.bind('<Button-5>',lambda _:self.canvas.yview_scroll(1,'units'))
+        attach_scroll(self.canvas,self.body)
         self.box.bind('<Escape>',lambda _:self.box.destroy())
         self.preferred=preferred; self.parent=parent
     def resize(self,e):
@@ -96,6 +153,7 @@ class Sheet:
         w=ttk.Button(self.actions,text=text,command=command,style='Primary.TButton' if primary else 'Touch.TButton')
         self._buttons.append(w); w.pack(fill='x',pady=2); return w
     def show(self):
+        attach_scroll(self.canvas,self.body)
         if not self._footer_ready:
             self.actions.pack(fill='x'); self._footer_ready=True
         self.box.update_idletasks()

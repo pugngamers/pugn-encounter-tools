@@ -14,6 +14,41 @@ gui=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gui)
 
 class Controls(unittest.TestCase):
+    def test_shared_scroll(self):
+        from responsive_ui import attach_scroll
+        root=tk.Tk()
+        try:
+            canvas=tk.Canvas(root,width=280,height=120)
+            canvas.pack()
+            body=ttk.Frame(canvas)
+            canvas.create_window(0,0,window=body,anchor="nw")
+            combo=ttk.Combobox(body,values=("A","B"),state="readonly")
+            combo.set("A")
+            combo.pack()
+            child=ttk.Button(body,text="Scroll here")
+            child.pack()
+            lst=tk.Listbox(body,height=3)
+            lst.pack()
+            for i in range(50):lst.insert("end",str(i))
+            for i in range(40):ttk.Label(body,text=str(i)).pack()
+            attach_scroll(canvas,body)
+            attach_scroll(canvas,body)  # no duplicate bindings
+            root.update()
+            before=canvas.canvasy(0)
+            combo.event_generate("<MouseWheel>",delta=-120)
+            root.update()
+            self.assertEqual(combo.get(),"A")
+            self.assertAlmostEqual(canvas.canvasy(0)-before,48,delta=2)
+            child.event_generate("<Button-5>")
+            root.update()
+            self.assertAlmostEqual(canvas.canvasy(0)-before,96,delta=2)
+            self.assertIsNone(getattr(lst,"_scroll_owner",None))
+            canvas.yview_moveto(0)
+            root.update()
+            for i in range(4):child.event_generate("<MouseWheel>",delta=-30)
+            root.update()
+            self.assertAlmostEqual(canvas.canvasy(0)-before,48,delta=2)
+        finally:root.destroy()
     def test_rom_routing(self):
         with patch.object(gui.Path,"read_bytes",return_value=bytes(16*1024*1024)):
             for checksum,wanted in ((gui.FIRERED,("wild","starter")),(gui.FIRERED_V10,("starter",)),(123,())):
