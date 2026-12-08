@@ -1,0 +1,63 @@
+"""Package a complete isolated Windows development preview, not a release installer."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+import zipfile
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from build_release import clean_files, metadata_files
+from build.generate_brand_assets import png, ico
+
+PREFIX="PugN-B63/"
+ENGINES=("pugn_frame_bench.exe","pugn_frame_bench_0102.exe")
+
+def build(out, modern, legacy, modern_license, legacy_license):
+    expected=metadata_files()
+    out=Path(out)
+    out.parent.mkdir(parents=True,exist_ok=True)
+    with zipfile.ZipFile(out,"x",zipfile.ZIP_DEFLATED,compresslevel=6) as z:
+        for p,r in clean_files():
+            name=r.as_posix()
+            if name in {"release.json","compatibility_requirements.json","turbo_icon.png","turbo_icon.ico"}:
+                continue
+            if name.startswith("modules/data/") and name[len("modules/data/"):] in expected:
+                continue
+            z.write(p,PREFIX+name)
+        z.writestr(PREFIX+"release.json",json.dumps({"name":"PugN Encounter Tools","version":"3.0.0","github_repository":"","update_public_key":""},indent=2))
+        z.writestr(PREFIX+"compatibility_requirements.json",json.dumps({"schema":1,"files":expected},sort_keys=True,indent=2)+"\n")
+        z.writestr(PREFIX+"turbo_icon.png",png(512))
+        z.writestr(PREFIX+"turbo_icon.ico",ico())
+        for src,name in zip((modern,legacy),ENGINES):
+            z.write(src,PREFIX+"intelligent_engine/"+name)
+        for src,name in ((modern_license,"mGBA-0.10.5-LICENSE.txt"),(legacy_license,"mGBA-0.10.2-LICENSE.txt")):
+            z.write(src,PREFIX+"intelligent_engine/"+name)
+        z.write(ROOT/"engine3"/"preview_start.py",PREFIX+"preview_start.py")
+        z.writestr(PREFIX+"Start-B63.cmd",'@echo off\r\ncd /d "%~dp0"\r\npy -X utf8 preview_start.py\r\nif errorlevel 1 pause\r\n')
+        z.writestr(PREFIX+"README-B63.txt","Private development preview. Extract into a NEW folder; do not overlay your installation. Run Start-B63.cmd. Requires the existing verified local mGBA Python runtime and compatibility metadata; no automatic dependency installs. Optional local test profile import copies a hunt source snapshot and ROM only. Cloud sync is disabled, no signed update feed. Not for distribution; existing third-party review gate remains.\n")
+    verify(out, expected, modern, legacy)
+    print("PREVIEW_PACKAGE",out,hashlib.sha256(out.read_bytes()).hexdigest())
+
+def verify(out,expected,modern,legacy):
+    with zipfile.ZipFile(out) as z:
+        names=z.namelist()
+        assert len(names)==len(set(names))
+        assert z.testzip() is None
+        assert all(n.startswith(PREFIX) for n in names)
+        assert not any(n.startswith(PREFIX+part+"/") for n in names for part in ("profiles","roms","mgba","shared_monitor_data"))
+        assert all(PREFIX+"modules/data/"+n not in names for n in expected)
+        assert not any(n.endswith(("latest.json","latest.unsigned.json",".gba",".sav",".ss0",".ss1")) for n in names)
+        assert json.loads(z.read(PREFIX+"release.json"))["update_public_key"]==""
+        for src,name in zip((modern,legacy),ENGINES):
+            assert z.read(PREFIX+"intelligent_engine/"+name)==Path(src).read_bytes()
+        for n in ("pokebot.py","modules/gui/emulator_screen.py","modules/gui/intelligent_hunt.py","preview_start.py","Start-B63.cmd"):
+            assert PREFIX+n in names
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser()
+    for name in ("out","modern","legacy","modern-license","legacy-license"):
+        p.add_argument("--"+name,type=Path,required=True)
+    a=p.parse_args()
+    build(a.out,a.modern,a.legacy,a.modern_license,a.legacy_license)

@@ -1,4 +1,4 @@
-name: PugN 3.0 B62 FireRed development UI integration
+name: PugN 3.0 B63 FireRed development UI integration
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -74,6 +74,18 @@ jobs:
           Copy-Item build-engine3/Release/pugn_rng_probe.exe,engine3/Run-RNG-Benchmark.cmd,engine3/Run-Method1-Benchmark.cmd,engine3/Run-Starter-Probe.cmd,engine3/Run-Wild-Probe.cmd,engine3/Run-Static-Probe.cmd,engine3/Run-Fishing-Probe.cmd,engine3/fishing_probe.hpp,engine3/static_probe.hpp,engine3/wild_probe.hpp,engine3/starter_probe.hpp,engine3/rng_probe.cpp,build-engine3/Release/mixed_main.cso,build-engine3/Release/pugn_compute_bench.exe,build-engine3/Release/thumb_compute.hlsl,build-engine3/Release/thumb_kernel.inc,engine3/README.md,engine3/Run-Benchmark.cmd,engine3/baseline_mgba.py,build-engine3/Release/pugn_frame_bench.exe,engine3/Run-Frame-Baseline.cmd,engine3/Run-ROM-Trace.cmd,engine3/Run-GPU-Replay.cmd,engine3/replay_packet.hpp,engine3/thumb_cpu.hpp,engine3/hybrid_backend.hpp dist-engine3
           Copy-Item mgba-reference/LICENSE dist-engine3/mGBA-LICENSE.txt
           Copy-Item engine3/frame_bench.cpp dist-engine3
+      - name: Package and verify isolated development preview
+        shell: pwsh
+        run: |
+          python -m py_compile engine3/build_preview.py engine3/preview_start.py app/cloud_save.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python engine3/build_preview.py --out dist-preview/PugN-B63.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PugN-3.0-B63-isolated-preview
+          path: dist-preview/PugN-B63.zip
+          retention-days: 14
       - name: Package development UI overlay
         shell: pwsh
         run: |
@@ -86,12 +98,12 @@ jobs:
           Copy-Item mgba-reference/LICENSE dist-ui/app/intelligent_engine/mGBA-LICENSE.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B62-development-ui-overlay
+          name: PugN-3.0-B63-development-ui-overlay
           path: dist-ui/*
           retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B62-Windows-ROM-replay
+          name: PugN-3.0-B63-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:

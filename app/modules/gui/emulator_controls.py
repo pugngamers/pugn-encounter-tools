@@ -1,3 +1,4 @@
+import os
 import tkinter.font
 import webbrowser
 from textwrap import dedent
@@ -117,7 +118,7 @@ class EmulatorControls:
         self.profile_menu.add_command(label="Cloud saves…", command=lambda: __import__("cloud_save_ui").settings(self.window))
 
         self.help_menu = Menu(self.window, tearoff=0)
-        self.help_menu.add_command(label="Software updates…", command=lambda: __import__("update_client").settings(self.window))
+        self.help_menu.add_command(label="Software updates…", command=lambda: __import__("update_client").settings(self.window),state="disabled" if os.environ.get("PUGN_ISOLATED_PREVIEW") else "normal")
         self.help_menu.add_separator()
         self.help_menu.add_command(
             label=f"{pokebot_name} Wiki",
