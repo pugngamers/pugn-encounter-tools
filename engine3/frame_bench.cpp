@@ -1449,6 +1449,7 @@ int main(int argc,char** argv) try{
         std::string a=argv[i];
         if(a=="--wild-self-test")return wild49::self_test();
         if(a=="--wild-probe"){wildProbe=true;continue;}
+        if(a=="--wild-pool-benchmark"){wildProbe=true;wildOptions.benchmarkOnly=true;continue;}
         if(a=="--static-probe"){staticProbe=true;continue;}
         if(a=="--fish-self-test")return fish57::self_test();
         if(a=="--fish-probe"){fishProbe=true;continue;}
@@ -1469,6 +1470,7 @@ int main(int argc,char** argv) try{
         else if(a=="--state")statePath=std::filesystem::path(val);
         else if(a=="--bios")biosPath=std::filesystem::path(val);
         else if(a=="--wild-axis")wildAxis=number(val,0,1);
+        else if(a=="--wild-workers")wildOptions.workers=number(val,0,24);
         else if(a=="--fish-rod")fishRod=number(val,0,2);
         else if(a=="--fish-attempts")fishAttempts=number(val,0,2048);
         else if(a=="--static-species")staticSpecies=number(val,1,411);
