@@ -38,9 +38,15 @@ def record(s,phase,detail=""):
         atomic_json(folder/"capture.json",{"status":phase,"detail":detail,"identity":s["identity"],"species":s["species"],"remaining":s.get("remaining",1)})
     except OSError as e:print("Capture diagnostic write failed:",e,flush=True)
 
+def interrupt_queue(s,reason):
+    if s is not None and s.get("queue_interrupt") is not None:
+        try:s["queue_interrupt"](reason)
+        except (OSError,ValueError) as e:print("Queue journal needs review:",e,flush=True)
+
 def stop(message,phase="STOPPED"):
     s=getattr(context,"_intelligent_capture",None)
     record(s,phase,message)
+    interrupt_queue(s,message)
     context._intelligent_capture=None
     context.set_manual_mode()
     context.message=message
@@ -50,6 +56,7 @@ def tick():
     if s is None:return
     if context.bot_mode!=MODE:
         record(s,"INTERRUPTED",context.message)
+        interrupt_queue(s,context.message)
         context._intelligent_capture=None
     elif time.monotonic()>s["deadline_wall"]:
         stop("Capture time limit reached. Verified encounter backup preserved.")
@@ -112,10 +119,16 @@ def finish_capture(outcome):
         context.emulator.create_save_state("Intelligent_Caught")
         record(s,"VERIFIED_CAUGHT_AND_SAVED")
         again=s.get("again")
+        queue_error=None
+        if s.get("queue_finish") is not None:
+            try:s["queue_finish"]()
+            except (OSError,ValueError) as e:
+                queue_error=str(e);again=None
+                print("Verified save kept; queue stopped:",e,flush=True)
         profile=context.profile;emulator=context.emulator
         context._intelligent_capture=None
         context.set_manual_mode()
-        context.message="Verified target caught and saved. Collection integrity passed."
+        context.message="Verified target caught and saved. Collection integrity passed."+(" Queue stopped: "+queue_error if queue_error else "")
         if again is not None:
             from modules.main import work_queue
             def resume():

@@ -70,3 +70,33 @@ class IntelligentHuntTests(unittest.TestCase):
             self.assertEqual(verify_result(source,0x84ee4776,p,"wild",args)[0],target)
             (p/"verified-target.ss0").write_bytes(source)
             with self.assertRaises(ValueError):verify_result(source,0x84ee4776,p,"wild",args)
+
+
+class HuntQueueTests(unittest.TestCase):
+    def test_order_and_interruption(self):
+        from intelligent_hunt import HuntQueue
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp);q=HuntQueue(p)
+            cfg={"mode":"wild","auto_catch":True,"repeat":"2","species":"Abra"}
+            q.add(cfg);q.add({**cfg,"repeat":"1","species":"Caterpie"})
+            jobs=q.read();self.assertEqual(len(jobs),3)
+            self.assertEqual(jobs[0]["preset"]["repeat"],"1")
+            folder=p/"intelligent_hunts"/"hunt-test";folder.mkdir(parents=True)
+            with self.assertRaises(ValueError):q.begin(jobs[1]["id"],folder)
+            q.begin(jobs[0]["id"],folder)
+            self.assertEqual(HuntQueue(p).next()["state"],"running")
+            self.assertEqual(q.recover()["state"],"interrupted")
+            q.retry(jobs[0]["id"])
+            q.begin(jobs[0]["id"],folder)
+            q.transition(jobs[0]["id"],"done")
+            self.assertEqual(q.next()["id"],jobs[1]["id"])
+            q.clear_done()
+            self.assertEqual(len(q.read()),2)
+            with self.assertRaises(ValueError):q.add({**cfg,"auto_catch":False})
+            with self.assertRaises(ValueError):q.add({**cfg,"replay":"42"})
+    def test_corrupt_journal_is_not_overwritten(self):
+        from intelligent_hunt import HuntQueue
+        with tempfile.TemporaryDirectory() as temp:
+            q=HuntQueue(temp);q.path.write_text("broken")
+            with self.assertRaises(ValueError):q.add({"mode":"wild","auto_catch":True})
+            self.assertEqual(q.path.read_text(),"broken")

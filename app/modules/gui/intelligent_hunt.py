@@ -266,7 +266,7 @@ def supported_hunt_modes(rom_path):
     except (OSError,TypeError,ValueError):pass
     return ()
 
-def open_dialog(parent, preset=None, automatic=False):
+def open_dialog(parent, preset=None, automatic=False, queue_job=None):
     from modules.context import context
     from modules.memory import GameState, get_game_state
     from modules.modes import get_bot_listeners
@@ -295,6 +295,10 @@ def open_dialog(parent, preset=None, automatic=False):
     log = None
     win = None
     repeat_authorized = bool(automatic)
+    from intelligent_hunt import HuntQueue
+    queue=HuntQueue(profile.path)
+    queue_started=False
+    queue_handed_off=False
     try:
         win = tk.Toplevel(parent)
         win.title("Intelligent Hunt — FireRed")
@@ -457,6 +461,72 @@ def open_dialog(parent, preset=None, automatic=False):
         ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Auto load, catch and save (wild; balls only)",variable=auto_catch).grid(row=16,column=0,columnspan=2,sticky="w",padx=8)
         ttk.Label(form,style="Intelligent.TLabel",text="Maximum captures this session (1-10)").grid(row=17,column=0,sticky="w",padx=8)
         ttk.Entry(form,textvariable=repeat,width=8).grid(row=17,column=1,sticky="w",padx=8)
+        queue_panel=ttk.Labelframe(form,text="Hunt queue (same profile and location)")
+        queue_panel.grid(row=18,column=0,columnspan=2,sticky="ew",padx=8,pady=8)
+        queue_panel.columnconfigure(0,weight=1)
+        queue_list=tk.Listbox(queue_panel,height=5,exportselection=False)
+        queue_list.grid(row=0,column=0,sticky="ew",padx=4,pady=4)
+        queue_bar=ttk.Scrollbar(queue_panel,orient="vertical",command=queue_list.yview)
+        queue_bar.grid(row=0,column=1,sticky="ns")
+        queue_list.configure(yscrollcommand=queue_bar.set)
+        queue_rows=[]
+        def refresh_queue():
+            queue_rows[:]=queue.read()
+            queue_list.delete(0,"end")
+            for j in queue_rows:
+                p=j["preset"]
+                queue_list.insert("end",f"{j['state'].upper()} | {p.get('species','Any')} | {p.get('nature','Any')} | "+("Shiny" if p.get("shiny_only")=="1" else "Competitive"))
+        def queue_idle():
+            if queue_job is not None or (process is not None and process.poll() is None):
+                raise ValueError("Finish or close this hunt before editing the queue.")
+        def queue_action(fn):
+            try:
+                queue_idle();fn()
+                if win.winfo_exists():refresh_queue()
+            except (OSError,ValueError,KeyError) as e:messagebox.showerror("Hunt queue",str(e),parent=win)
+        def add_queue():
+            p=settings_snapshot()
+            if "wild" not in supported:raise ValueError("Wild intelligent hunting is not supported for this ROM.")
+            sp=resolve_species(p["species"],by_name,by_index)
+            p["species"]=sp.name if sp is not None else "Any"
+            # Reuse normal command validation before storing the profile.
+            choices=species_abilities(sp)
+            if p["ability"] not in choices:raise ValueError("Invalid ability.")
+            slots=[i for i,a in enumerate(sp.abilities) if a.name==p["ability"]] if sp and p["ability"]!="Any" else []
+            slot=str(slots[0]) if len(slots)==1 and len(sp.abilities)>1 else "2"
+            command("engine","rom","source","out",p["mode"],nature=str(NATURES.index(p["nature"])),
+                minimum=p["minimum"],maximum=p["maximum"],horizon=p["horizon"],attempts=p["attempts"],
+                species=str(sp.index if sp else 0),axis=p["axis"],workers=p["workers"],balanced=p["balanced"],
+                replay=p["replay"],min_total=p["min_total"],gender=str(("Any","Male","Female","Genderless").index(p["gender"])),
+                gender_ratio=str(sp.gender_ratio if sp else 255),ability_slot=slot,shiny_only=p["shiny_only"])
+            queue.add(p)
+        def selected_queue():
+            selected=queue_list.curselection()
+            if not selected:raise ValueError("Select a queue entry.")
+            return queue_rows[selected[0]]
+        def retry_queue():
+            j=selected_queue()
+            if messagebox.askyesno("Retry from current game","Check your current collection first: an interrupted capture might already be saved. Retry this entry from the current game state? No older save is restored.",parent=win):
+                queue.retry(j["id"])
+        def run_queue():
+            queue.recover()
+            j=queue.next()
+            if not j or j["state"]!="pending":raise ValueError("No pending first entry. Review interrupted entries before continuing.")
+            if not messagebox.askyesno("Start hunt queue","Run pending jobs in order using this profile and current grass location? Each capture must be verified and saved before the next starts. A failed or exhausted search stops the queue.",parent=win):return
+            from modules.main import work_queue
+            def launch():
+                if context.profile is profile and context.emulator is emulator and context.bot_mode=="Manual":
+                    open_dialog(parent,j["preset"],automatic=True,queue_job=j["id"])
+            work_queue.put_nowait(launch)
+            win.destroy()
+        queue_buttons=ttk.Frame(queue_panel);queue_buttons.grid(row=1,column=0,columnspan=2,sticky="w",padx=4)
+        for label,fn in (("Add current",add_queue),("Run queue",run_queue),("Recover",queue.recover),("Retry",retry_queue),("Remove",lambda:queue.remove(selected_queue()["id"])),("Clear done",queue.clear_done)):
+            ttk.Button(queue_buttons,text=label,command=lambda f=fn:queue_action(f)).pack(side="left",padx=1,pady=3)
+        try:
+            if queue_job is None:queue.recover()
+            refresh_queue()
+        except (OSError,ValueError,KeyError) as e:
+            queue_list.insert("end","Queue unavailable: "+str(e))
         attach_scroll(scroll,form)
         footer=ttk.Frame(win)
         footer.grid(row=1,column=0,sticky="ew")
@@ -554,8 +624,9 @@ def open_dialog(parent, preset=None, automatic=False):
             dashboard.set(f"Finished in {time.monotonic()-result['started']:.1f}s")
             if result["auto_apply"]:apply()
         def start():
-            nonlocal process,log,repeat_authorized
+            nonlocal process,log,repeat_authorized,queue_started
             try:
+                if queue_job is not None and queue_started:raise ValueError("Close this queue job and review its journal before retrying.")
                 mode=values["mode"].get()
                 if mode not in supported:raise ValueError("Encounter mode is not supported by this ROM.")
                 if mode=="wild" and get_game_state()!=GameState.OVERWORLD:
@@ -641,6 +712,10 @@ def open_dialog(parent, preset=None, automatic=False):
                     if not approved:
                         status.set("Automatic hunt cancelled. Original game unchanged.")
                         return
+                if queue_job is not None:
+                    if cfg!=preset or not approved or count!=1:raise ValueError("Queued settings changed; close and edit the queue.")
+                    queue.begin(queue_job,folder)
+                    queue_started=True
                 result.update(source=source,rom_crc=rom_crc,mode=mode,args=args,out=out,log=folder/"hunt.log",frame=emulator.get_frame_count(),started=time.monotonic(),settings=cfg,count=count,auto_apply=approved)
                 log=open(result["log"],"wb")
                 process=subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT,cwd=exe.parent,
@@ -657,6 +732,7 @@ def open_dialog(parent, preset=None, automatic=False):
                 if log and not log.closed:log.close()
                 messagebox.showerror("Intelligent hunt",str(e),parent=win)
         def apply():
+            nonlocal queue_handed_off
             if "data" not in result:return
             try:
                 if context.emulator is not emulator or context.profile is not profile or context.bot_mode!="Manual" or emulator.get_frame_count()!=result["frame"] or bytes(emulator.get_save_state())!=result["source"]:
@@ -673,7 +749,15 @@ def open_dialog(parent, preset=None, automatic=False):
                     collection_ids(before)
                     if before!=emulator.read_save_data():raise ValueError("Battery save changed during search.")
                     session={"identity":identity,"shiny":report["shiny"]=="1","species":int(report["species"]),"before":before,"folder":result["out"].parent,"deadline_wall":time.monotonic()+600,"remaining":result["count"]}
-                    if result["count"]>1:
+                    if queue_job is not None:
+                        session["queue_finish"]=lambda:queue.transition(queue_job,"done","Verified caught and saved")
+                        session["queue_interrupt"]=lambda reason:queue.transition(queue_job,"interrupted",reason)
+                        def next_queued():
+                            j=queue.next()
+                            if j and j["state"]=="pending":
+                                open_dialog(parent,j["preset"],automatic=True,queue_job=j["id"])
+                        session["again"]=next_queued
+                    elif result["count"]>1:
                         next_cfg={**cfg,"repeat":str(result["count"]-1)}
                         session["again"]=lambda:open_dialog(parent,next_cfg,automatic=True)
                 if not emulator.load_save_state(result["data"]):
@@ -690,6 +774,7 @@ def open_dialog(parent, preset=None, automatic=False):
                     context._intelligent_capture=session
                     record(session,'TARGET_LOADED')
                     context.bot_mode=MODE
+                    queue_handed_off=queue_job is not None
                     context.message="Verified target loaded — automatic ball-only capture active."
                 else:context.message="Verified target loaded — continue manually and save normally when ready."
                 win.destroy()
@@ -723,5 +808,8 @@ def open_dialog(parent, preset=None, automatic=False):
             try:process.wait(timeout=3)
             except subprocess.TimeoutExpired:process.kill();process.wait()
         if log and not log.closed:log.close()
+        if queue_started and not queue_handed_off:
+            try:queue.transition(queue_job,"interrupted","Search ended without a verified saved capture")
+            except (OSError,ValueError) as e:context.message="Queue journal needs review: "+str(e)
         gui.inputs_enabled=old_inputs
         gui._intelligent_hunt_active=False

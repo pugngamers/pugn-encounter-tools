@@ -130,3 +130,107 @@ def report_identity(report,require_shiny=True):
         raise ValueError("Shiny status does not match PID/OT.")
     if require_shiny and not shiny:raise ValueError("Target is not shiny.")
     return (pid.to_bytes(4,"little")+ot.to_bytes(4,"little")).hex()
+
+
+class HuntQueue:
+    """Per-profile durable ordered jobs. Caller owns the existing profile lock."""
+    def __init__(self,profile):
+        self.profile=Path(profile)
+        self.path=self.profile/"intelligent-queue.json"
+
+    def read(self):
+        import json,re
+        if not self.path.exists():return []
+        data=json.loads(self.path.read_text(encoding="utf-8"))
+        if not isinstance(data,dict) or data.get("schema")!=1 or not isinstance(data.get("jobs"),list):
+            raise ValueError("Invalid queue journal; preserve it for recovery.")
+        jobs=data["jobs"]
+        if len(jobs)>60:raise ValueError("Queue exceeds 60 jobs.")
+        seen=set()
+        for j in jobs:
+            if (not isinstance(j,dict) or not isinstance(j.get("id"),str)
+                or not re.fullmatch(r"[0-9a-f]{32}",j["id"]) or j["id"] in seen
+                or j.get("state") not in ("pending","running","interrupted","done")
+                or not isinstance(j.get("preset"),dict)):
+                raise ValueError("Invalid queue job; preserve journal.")
+            seen.add(j["id"])
+        if sum(j["state"]=="running" for j in jobs)>1:raise ValueError("Multiple running queue jobs.")
+        return jobs
+
+    def write(self,jobs):
+        from turbo_common import atomic_json
+        atomic_json(self.path,{"schema":1,"jobs":jobs})
+
+    def add(self,preset):
+        import uuid
+        if preset.get("mode")!="wild" or not preset.get("auto_catch") or str(preset.get("replay","")).strip():
+            raise ValueError("Queue requires automatic wild catching and no fixed replay delay.")
+        count=integer(preset.get("repeat","1"),1,10,"Captures")
+        jobs=self.read()
+        if len(jobs)+count>60:raise ValueError("Queue limit: 60 jobs. Remove completed entries first.")
+        for _ in range(count):
+            jobs.append({"id":uuid.uuid4().hex,"state":"pending","preset":{**preset,"repeat":"1"},"detail":""})
+        self.write(jobs)
+
+    def next(self):
+        return next((j for j in self.read() if j["state"]!="done"),None)
+
+    def begin(self,job_id,folder):
+        jobs=self.read()
+        head=next((j for j in jobs if j["state"]!="done"),None)
+        if not head or head["id"]!=job_id or head["state"]!="pending":
+            raise ValueError("Queue changed or is interrupted; review it first.")
+        folder=Path(folder).resolve()
+        if folder.parent!=(self.profile/"intelligent_hunts").resolve() or not folder.name.startswith("hunt-"):
+            raise ValueError("Invalid queue evidence directory.")
+        head.update(state="running",folder=folder.name,detail="Search started")
+        self.write(jobs)
+
+    def transition(self,job_id,state,detail=""):
+        jobs=self.read()
+        j=next((j for j in jobs if j["id"]==job_id),None)
+        if not j or j["state"]!="running":raise ValueError("No matching running queue job.")
+        if state not in ("done","interrupted"):raise ValueError("Invalid queue transition.")
+        j.update(state=state,detail=str(detail)[:400])
+        self.write(jobs)
+
+    def recover(self):
+        """Reconcile exact saved evidence only; never write or restore game data."""
+        import json
+        from turbo_common import verify_collection
+        j=self.next()
+        if not j or j["state"]!="running":return j
+        try:
+            name=j.get("folder","")
+            if not isinstance(name,str) or Path(name).name!=name or not name.startswith("hunt-"):
+                raise ValueError("Invalid evidence folder.")
+            folder=self.profile/"intelligent_hunts"/name
+            if folder.is_symlink():raise ValueError("Redirected evidence directory.")
+            record=json.loads((folder/"capture.json").read_text(encoding="utf-8"))
+            if record["status"]!="VERIFIED_CAUGHT_AND_SAVED":raise ValueError("No durable verified capture.")
+            latest=(self.profile/"current_save.sav").read_bytes()
+            if latest!=(folder/"caught.sav").read_bytes():raise ValueError("Current save differs from recorded capture.")
+            verify_collection((folder/"source.sav").read_bytes(),latest,record["identity"])
+        except (OSError,ValueError,KeyError,TypeError) as e:
+            self.transition(j["id"],"interrupted",f"Review current save before retry: {e}")
+        else:
+            self.transition(j["id"],"done","Recovered verified save evidence")
+        return self.next()
+
+    def retry(self,job_id):
+        jobs=self.read()
+        head=next((j for j in jobs if j["state"]!="done"),None)
+        if not head or head["id"]!=job_id or head["state"]!="interrupted":
+            raise ValueError("Only the interrupted first job can be retried.")
+        head.update(state="pending",detail="Explicit retry from current game state")
+        head.pop("folder",None)
+        self.write(jobs)
+
+    def remove(self,job_id):
+        jobs=self.read()
+        j=next((j for j in jobs if j["id"]==job_id),None)
+        if not j or j["state"]=="running":raise ValueError("Cannot remove running job.")
+        self.write([x for x in jobs if x["id"]!=job_id])
+
+    def clear_done(self):
+        self.write([j for j in self.read() if j["state"]!="done"])
