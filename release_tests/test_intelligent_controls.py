@@ -108,6 +108,29 @@ class Controls(unittest.TestCase):
         self.assertEqual(gui.species_abilities(pidgey),("Any","Keen Eye"))
         self.assertEqual(gui.species_abilities(None),("Any",))
         with self.assertRaises(ValueError):gui.resolve_species("Pik",by_name,by_index)
+    def test_route_filter_and_launch_gate(self):
+        a=SimpleNamespace(index=16,name="Pidgey")
+        b=SimpleNamespace(index=19,name="Rattata")
+        c=SimpleNamespace(index=25,name="Pikachu")
+        d=SimpleNamespace(index=129,name="Magikarp")
+        by_index={s.index:s for s in (a,b,c,d)}
+        slot=lambda s,rate:SimpleNamespace(species=s,encounter_rate=rate)
+        table=SimpleNamespace(land_encounter_rate=20,
+            land_encounters=[slot(a,20),slot(a,10),slot(b,70),slot(c,0)],
+            surf_encounters=[slot(d,100)],old_rod_encounters=[slot(d,100)])
+        ids=gui.land_species_ids(table)
+        self.assertEqual(ids,frozenset((16,19)))
+        self.assertEqual(gui.route_species_names(by_index,ids),("Any","Pidgey","Rattata"))
+        self.assertEqual(gui.route_species_names(by_index,ids,local_only=False),("Any","Magikarp","Pidgey","Pikachu","Rattata"))
+        self.assertEqual(gui.route_species_names(by_index,None),gui.route_species_names(by_index,ids,local_only=False))
+        self.assertEqual(gui.route_species_names(by_index,ids,mode="starter"),("Any",))
+        self.assertEqual(gui.land_species_ids(None),frozenset())
+        self.assertEqual(gui.route_species_names(by_index,frozenset()),("Any",))
+        gui.validate_route_target(a,"Route 1",ids)
+        gui.validate_route_target(None,"Route 1",ids)
+        gui.validate_route_target(c,"Unknown",None)
+        with self.assertRaisesRegex(ValueError,"Pikachu.*Route 1"):gui.validate_route_target(c,"Route 1",ids)
+        with self.assertRaisesRegex(ValueError,"no ordinary land"):gui.validate_route_target(None,"Town",frozenset())
     def test_species_widget(self):
         root=tk.Tk()
         try:
@@ -126,6 +149,13 @@ class Controls(unittest.TestCase):
             picker.tab()
             self.assertEqual(value.get(),"Pikachu")
             self.assertFalse(picker.visible())
+            picker.show(True)
+            picker.set_names(("Any","Pidgey"))
+            self.assertFalse(picker.visible())
+            self.assertEqual(picker.matches,())
+            self.assertEqual(value.get(),"Pikachu") # retain an explicitly saved target
+            picker.show(True)
+            self.assertEqual(picker.matches,("Any","Pidgey"))
         finally:root.destroy()
     def test_nature(self):
         self.assertEqual(gui.cycle_nature("Any",1),"Hardy")

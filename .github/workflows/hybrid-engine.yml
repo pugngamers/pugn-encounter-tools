@@ -1,4 +1,4 @@
-name: PugN 3.0 B79 FireRed development UI integration
+name: PugN 3.0 B79.1 FireRed development UI integration
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -12,16 +12,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python -m py_compile app/modules/gui/intelligent_hunt.py app/modules/gui/emulator_controls.py engine3/Apply-B79.py
+      - run: python -m py_compile app/modules/gui/intelligent_hunt.py app/modules/gui/emulator_controls.py engine3/Apply-B79.1.py
       - run: python -m unittest discover -s release_tests -p test_intelligent_hunt.py -v
       - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk
       - run: xvfb-run -a /usr/bin/python3 -m unittest discover -s release_tests -p test_intelligent_controls.py -v
-      - run: python -m py_compile engine3/Apply-B79.py
+      - run: python -m py_compile engine3/Apply-B79.1.py
       - name: Check upgrade payload matches checked-in Python sources
         run: |
           python - <<'PY'
           import importlib.util,pathlib
-          p=pathlib.Path('engine3/Apply-B79.py')
+          p=pathlib.Path('engine3/Apply-B79.1.py')
           spec=importlib.util.spec_from_file_location('upgrade',p)
           m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
           for e in m.FILES:
@@ -106,27 +106,27 @@ jobs:
         run: |
           python -m py_compile engine3/build_preview.py engine3/preview_start.py app/cloud_save.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python engine3/build_preview.py --out dist-preview/PugN-B79.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
+          python engine3/build_preview.py --out dist-preview/PugN-B79.1.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B79-isolated-preview
-          path: dist-preview/PugN-B79.zip
+          name: PugN-3.0-B79.1-isolated-preview
+          path: dist-preview/PugN-B79.1.zip
           retention-days: 14
       - name: Package extended hunt upgrade for existing isolated previews
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-upgrade | Out-Null
-          Copy-Item engine3/Apply-B79.py dist-upgrade/
+          Copy-Item engine3/Apply-B79.1.py dist-upgrade/
           Copy-Item build-engine3/Release/pugn_frame_bench.exe dist-upgrade/
           Copy-Item build-legacy/Release/pugn_frame_bench.exe dist-upgrade/pugn_frame_bench_0102.exe
-          python engine3/Apply-B79.py --make-manifest dist-upgrade
+          python engine3/Apply-B79.1.py --make-manifest dist-upgrade
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python engine3/Apply-B79.py --test-package dist-upgrade
+          python engine3/Apply-B79.1.py --test-package dist-upgrade
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B79-team-and-instances-upgrade
+          name: PugN-3.0-B79.1-route-filter-upgrade
           path: dist-upgrade/*
           retention-days: 14
       - name: Package development UI overlay
@@ -141,12 +141,12 @@ jobs:
           Copy-Item mgba-reference/LICENSE dist-ui/app/intelligent_engine/mGBA-LICENSE.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B79-development-ui-overlay
+          name: PugN-3.0-B79.1-development-ui-overlay
           path: dist-ui/*
           retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B79-Windows-ROM-replay
+          name: PugN-3.0-B79.1-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:

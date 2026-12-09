@@ -162,6 +162,47 @@ def resolve_species(query,by_name,by_index):
 def species_abilities(species):
     return ("Any",)+tuple(dict.fromkeys(a.name for a in species.abilities)) if species is not None else ("Any",)
 
+def land_species_ids(table):
+    """Known map with no land encounters -> empty set, not unknown metadata."""
+    if table is None or not table.land_encounter_rate:return frozenset()
+    return frozenset(e.species.index for e in table.land_encounters if e.encounter_rate>0)
+
+def current_land_route():
+    """Read actual map and version-specific encounter slots from the loaded ROM."""
+    from modules.memory import GameState,get_game_state
+    if get_game_state()!=GameState.OVERWORLD:
+        return "Not in overworld",None
+    try:
+        from modules.map import get_map_data_for_current_position,get_wild_encounters_for_map
+        from modules.player import get_player_avatar
+        avatar=get_player_avatar()
+        group,number=avatar.map_group_and_number
+        label=f"Map {group}:{number}"
+        # Name lookup is cosmetic; it must not prevent reading encounter slots.
+        try:
+            location=get_map_data_for_current_position()
+            if location is not None and location.map_name not in ("","???"):
+                label=location.map_name
+        except Exception:pass
+        table=get_wild_encounters_for_map(group,number)
+        return label,land_species_ids(table)
+    except Exception as e:
+        print("Current route encounter lookup unavailable:",type(e).__name__,str(e),flush=True)
+        return "Current route unavailable",None
+
+def route_species_names(by_index,available,mode="wild",local_only=True):
+    if mode!="wild":return ("Any",)
+    names=(s.name for i,s in by_index.items() if available is None or not local_only or i in available)
+    return ("Any",)+tuple(sorted(set(names),key=str.casefold))
+
+def validate_route_target(species,label,available):
+    """All species is a planning filter, not permission to search an impossible target."""
+    if available is None:return # preserve existing verified native gate if metadata unavailable
+    if not available:
+        raise ValueError(f"{label} has no ordinary land encounters. Move to grass or a cave with wild encounters.")
+    if species is not None and species.index not in available:
+        raise ValueError(f"{species.name} is not in the land encounter table for {label}. Move to a suitable location and reopen the hunt. Queue entry is retained.")
+
 class SpeciesAutocomplete(ttk.Frame):
     """Searchable entry with a bounded suggestion list and explicit selection."""
     def __init__(self,parent,var,names,bg,fg):
@@ -192,6 +233,12 @@ class SpeciesAutocomplete(ttk.Frame):
         self.list.bind("<Return>",self.accept)
         self.list.bind("<Escape>",self.hide)
         self.list.bind("<Tab>",self.tab)
+    def set_names(self,names):
+        self.names=tuple(names)
+        # An open list must never accept a stale selection after changing scope.
+        self.matches=()
+        self.hide()
+
     def show(self,all_names=False):
         self.matches=tuple(self.names) if all_names else species_suggestions(self.names,self.var.get())
         self.list.delete(0,"end")
@@ -347,7 +394,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
                     by_name[s.name.casefold()]=s
                     by_index[s.index]=s
             except (IndexError,KeyError):pass
-        species_names=("Any",)+tuple(sorted((s.name for s in by_name.values()),key=str.casefold))
+        route_label,route_ids=current_land_route() if "wild" in supported else ("Starter mode",None)
+        route_only=tk.BooleanVar(win,value=True)
+        route_info=tk.StringVar(win,value="")
+        species_names=route_species_names(by_index,route_ids,preset.get("mode",supported[0]))
         species_widget=None
         ability_widget=None
         defaults = [
@@ -414,8 +464,15 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
                 ttk.Label(nature_box,textvariable=effect,anchor="center",style="Intelligent.TLabel").grid(row=1,column=0,columnspan=3,sticky="ew")
                 continue
             if key=="species":
-                species_widget=SpeciesAutocomplete(form,var,species_names,bg,fg)
-                species_widget.grid(row=row,column=1,padx=8,sticky="ew")
+                species_box=ttk.Frame(form)
+                species_box.grid(row=row,column=1,padx=8,sticky="ew")
+                species_box.columnconfigure(0,weight=1)
+                ttk.Checkbutton(species_box,text="Current route only",variable=route_only,
+                                style="Intelligent.TCheckbutton").grid(row=0,column=0,sticky="w")
+                species_widget=SpeciesAutocomplete(species_box,var,species_names,bg,fg)
+                species_widget.grid(row=1,column=0,sticky="ew")
+                ttk.Label(species_box,textvariable=route_info,wraplength=350,justify="left",
+                          style="Intelligent.TLabel").grid(row=2,column=0,sticky="w",pady=(2,0))
             elif key=="ability":
                 ability_widget=ttk.Combobox(form,textvariable=var,values=("Any",),state="readonly",width=22)
                 ability_widget.grid(row=row,column=1,padx=8,sticky="ew")
@@ -447,6 +504,27 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
         values["species"].trace_add("write",refresh_abilities)
         values["mode"].trace_add("write",refresh_abilities)
         refresh_abilities()
+        def update_route_note(*_):
+            if values["mode"].get()!="wild":
+                route_info.set("Starter mode: selection is determined by the in-game starter.");return
+            if route_ids is None:
+                route_info.set(f"{route_label}: encounter data could not be read. Showing all species; verify availability manually.");return
+            count=sum(i in by_index for i in route_ids)
+            scope="Local species" if route_only.get() else "All species (planning)"
+            note=f"{route_label} | {count} land species | {scope}"
+            try:chosen=resolve_species(values["species"].get(),by_name,by_index)
+            except ValueError:chosen=None
+            if not route_ids:note+=". No land encounters here."
+            elif chosen is not None and chosen.index not in route_ids:
+                note+=f". {chosen.name} unavailable here; move before hunting."
+            route_info.set(note)
+        def refresh_route_choices(*_):
+            species_widget.set_names(route_species_names(by_index,route_ids,values["mode"].get(),route_only.get()))
+            update_route_note()
+        values["mode"].trace_add("write",refresh_route_choices)
+        route_only.trace_add("write",refresh_route_choices)
+        values["species"].trace_add("write",update_route_note)
+        refresh_route_choices()
         from intelligent_hunt import competitive_preset,save_species_preset,load_species_preset,_ROLE_PRIORITIES
         custom_path=profile.path/"competitive-species-presets.json"
         competitive_panel=ttk.Labelframe(form,text="Competitive species presets (Gen III)")
@@ -719,8 +797,14 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
                 if queue_job is not None and queue_started:raise ValueError("Close this queue job and review its journal before retrying.")
                 mode=values["mode"].get()
                 if mode not in supported:raise ValueError("Encounter mode is not supported by this ROM.")
-                if mode=="wild" and get_game_state()!=GameState.OVERWORLD:
-                    raise ValueError("Wild hunting requires normal overworld grass.")
+                if mode=="wild":
+                    if get_game_state()!=GameState.OVERWORLD:
+                        raise ValueError("Wild hunting requires normal overworld grass or a cave with land encounters.")
+                    # Re-read at the point of launch. Never silently change a
+                    # saved, team or queued species to Any when changing maps.
+                    wanted=resolve_species(values["species"].get(),by_name,by_index)
+                    location,available=current_land_route()
+                    validate_route_target(wanted,location,available)
                 emulator.clear_autosave_inputs()
                 source=bytes(emulator.get_save_state())
                 rom=Path(profile.rom.file).resolve()
