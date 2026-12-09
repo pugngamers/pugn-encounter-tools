@@ -1,0 +1,13 @@
+# 3.1 Local wireless development
+Baseline: published v3.0.0 source (257c3e4206c6c365324e5c6c639ae37e3dd1ad83). No changes to stable release or updater.
+## First milestone
+USB enumeration and explicit idle-radio HELLO/INFO probe only. No automatic serial opening, no firmware writes, no console keys, no trading or emulator changes. The handshake may reset a board or interrupt a live radio session; close other radio apps first. A response proves serial communication only, not console connectivity.
+The PokeLDN public hardware specification documents USB serial, COBS/CRC framing and INFO. Reference: https://decryptu.github.io/pokeldn/hardware_esp32.html . PokeLDN code is AGPLv3; no upstream implementation or firmware is bundled here. Evaluate obligations before integrating any upstream code. GB-Link Switch LDN is another reference, with distinct protocol and license. Do not assume interoperability.
+## Physical test
+Install pyserial in an isolated Python environment; run app/local_radio.py without args to list COM devices. Plug in one spare board and compare the list. Identify exact chip and USB interface before choosing any firmware. If compatible PokeLDN radio firmware is already installed, close other radio apps and run app/local_radio.py --port COMx. Otherwise do not probe a board controlling another project. Firmware choice and backup/restore will be a separate explicit step.
+## Next gates
+1. Confirm exact board and real USB handshake. Prefer ESP32-S3 native USB if available, classic WROOM-32E also a documented target.
+2. Measure radio reliability, then implement isolated LDN discovery and session lifecycle with authorized local provisioning. Do not copy or collect console keys.
+3. Use a separate game-specific backend for FRLG; confirm ordinary two-way trades and actual save persistence, no automatic save edits. Preserve Celio fallback. Reuse existing cloud save guard and snapshot/import journal concepts; do not import foreign save formats without explicit validation.
+4. Add trade UI, cancellation, reconnection, and verification. No distribution until physical testing and upstream license review.
+5. Share transport interfaces with separate Ally controller/emulator projects; actual HID and LDN remain different. Generic emulator multiplayer has separate latency and protocol requirements.
