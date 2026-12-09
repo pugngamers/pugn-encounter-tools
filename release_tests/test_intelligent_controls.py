@@ -105,6 +105,28 @@ class Controls(unittest.TestCase):
         self.assertEqual(m["next_gap"],800)
         self.assertEqual(m["attempts"],4)
         self.assertIsNone(gui.search_metrics("partial",12000,8192))
+    def test_installed_cloud_hunt_gate(self):
+        import tempfile
+        from cloud_save import save_settings,load_settings,IMPORT_PENDING
+        with tempfile.TemporaryDirectory() as d, patch.dict("os.environ",{"PUGN_ISOLATED_PREVIEW":""}):
+            path=pathlib.Path(d)
+            for upload,download in ((False,False),(True,False),(False,True),(True,True)):
+                save_settings(path,{"auto_upload":upload,"auto_download":download,"restore_once":False})
+                before=load_settings(path)
+                self.assertIsNone(gui.cloud_hunt_block_reason(path))
+                self.assertEqual(load_settings(path),before)
+            save_settings(path,{"auto_upload":True,"auto_download":True,"restore_once":True})
+            self.assertIn("restore",gui.cloud_hunt_block_reason(path))
+            save_settings(path,{"auto_upload":True,"auto_download":True,"restore_once":False})
+            (path/IMPORT_PENDING).touch()
+            self.assertIn("restore",gui.cloud_hunt_block_reason(path))
+            (path/IMPORT_PENDING).unlink()
+            (path/".celio-pending.json").touch()
+            self.assertIn("trade",gui.cloud_hunt_block_reason(path))
+            (path/".celio-pending.json").unlink()
+            with patch.dict("os.environ",{"PUGN_ISOLATED_PREVIEW":"1"}):
+                self.assertIn("Isolated previews",gui.cloud_hunt_block_reason(path))
+            self.assertIsNone(gui.cloud_hunt_block_reason(path))
     def test_rom_routing(self):
         with patch.object(gui.Path,"read_bytes",return_value=bytes(16*1024*1024)):
             for checksum,wanted in ((gui.FIRERED,("wild","starter")),(gui.FIRERED_V10,("starter",)),(gui.LEAFGREEN,("wild","starter")),(123,())):

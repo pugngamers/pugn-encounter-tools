@@ -138,6 +138,8 @@ def settings(parent):
     from modules.context import context
     from modules.memory import get_game_state,GameState
     profile=context.profile
+    if getattr(context.gui,'_intelligent_hunt_active',False) or getattr(context,'_intelligent_capture',None) is not None:
+        messagebox.showinfo('Cloud saves','Finish or close the intelligent hunt before changing cloud settings.',parent=parent); return
     if not enabled_profile(profile):
         messagebox.showinfo('Cloud saves','Available for regular FireRed / LeafGreen profiles only.',parent=parent); return
     if context.bot_mode!='Manual' or get_game_state() not in (GameState.OVERWORLD,GameState.TITLE_SCREEN,GameState.MAIN_MENU):

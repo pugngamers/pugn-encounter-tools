@@ -150,6 +150,10 @@ class PokebotGui:
             from tkinter import messagebox
             messagebox.showinfo('Intelligent hunt', 'Close the hunt dialog before closing the emulator.', parent=self.window)
             return
+        if getattr(context, '_intelligent_capture', None) is not None:
+            from tkinter import messagebox
+            messagebox.showinfo('Intelligent hunt', 'Finish the automatic capture and verified save, or switch to Manual mode and let the capture stop, before closing the emulator.', parent=self.window)
+            return
         if getattr(self, '_closing', False):
             return
         if getattr(self, '_celio_session_active', False):

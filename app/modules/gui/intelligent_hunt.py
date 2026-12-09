@@ -426,6 +426,21 @@ def supported_hunt_modes(rom_path):
     except (OSError,TypeError,ValueError):pass
     return ()
 
+def cloud_hunt_block_reason(profile_path):
+    """Normal cloud sync runs at open/close, never during a local hunt.
+    A pending restore/import/trade is different: resolve it before hunting.
+    """
+    from cloud_save import load_settings, IMPORT_PENDING
+    path=Path(profile_path)
+    settings=load_settings(path)
+    if settings["restore_once"] or (path/IMPORT_PENDING).exists():
+        return "A cloud restore is pending. Resolve or cancel it in Profile > Cloud saves before hunting."
+    if (path/".celio-pending.json").exists():
+        return "A Celio trade is pending. Finish or resolve it before hunting."
+    if os.environ.get("PUGN_ISOLATED_PREVIEW") and (settings["auto_upload"] or settings["auto_download"]):
+        return "Isolated previews require local test profiles with cloud synchronization disabled."
+    return None
+
 def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=None):
     from modules.context import context
     from modules.memory import GameState, get_game_state
@@ -439,10 +454,12 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
     if not supported:
         messagebox.showinfo("Intelligent hunt","This ROM is not supported by the intelligent engine yet. Use Hunting > Legacy hunting and tools.",parent=parent)
         return
-    from cloud_save import load_settings
-    settings=load_settings(context.profile.path)
-    if any(settings.get(k) for k in ("auto_upload","auto_download","restore_once")):
-        messagebox.showinfo("Intelligent hunt","Use a separate local test profile with cloud synchronization disabled.",parent=parent)
+    try:
+        block=cloud_hunt_block_reason(context.profile.path)
+    except (OSError,ValueError,RuntimeError) as e:
+        block="Cloud settings could not be checked: "+str(e)
+    if block:
+        messagebox.showinfo("Intelligent hunt",block,parent=parent)
         return
     gui = context.gui
     if getattr(gui,"_intelligent_hunt_active",False):
@@ -986,6 +1003,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             nonlocal process,log,repeat_authorized,queue_started
             try:
                 if queue_job is not None and queue_started:raise ValueError("Close this queue job and review its journal before retrying.")
+                block=cloud_hunt_block_reason(profile.path)
+                if block:raise ValueError(block)
                 mode=values["mode"].get()
                 if mode not in supported:raise ValueError("Encounter mode is not supported by this ROM.")
                 if mode=="wild":
@@ -1110,6 +1129,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             try:
                 if context.emulator is not emulator or context.profile is not profile or context.bot_mode!="Manual" or emulator.get_frame_count()!=result["frame"] or bytes(emulator.get_save_state())!=result["source"]:
                     raise ValueError("The active checkpoint changed. Load the exported result manually instead.")
+                block=cloud_hunt_block_reason(profile.path)
+                if block:raise ValueError(block)
                 cfg=result["settings"]
                 capture=cfg["auto_catch"]
                 if not result.get("auto_apply",False) and not messagebox.askyesno("Load verified target","Load the verified target? "+("Auto capture will throw balls, save in-game, and repeat up to the selected count only after save verification." if capture else "Manual play only; original checkpoint backed up."),parent=win):
@@ -1372,10 +1393,8 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         from modules.context import context
         from modules.main import work_queue
         from intelligent_hunt import route_run_order
-        from cloud_save import load_settings
-        cfg=load_settings(context.profile.path)
-        if any(cfg.get(k) for k in ("auto_upload","auto_download","restore_once")):
-            raise ValueError("Disable automatic cloud synchronization before a route queue.")
+        block=cloud_hunt_block_reason(context.profile.path)
+        if block:raise ValueError(block)
         self.queue.recover()
         label,names,key,_=route_context()
         jobs=self.queue.read();order=route_run_order(jobs,names)
