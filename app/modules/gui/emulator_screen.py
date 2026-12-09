@@ -77,6 +77,7 @@ class EmulatorScreen:
         self._iv_supported=False
         self._next_iv_poll=0.0
         self._iv_error_logged=False
+        self._iv_rating_cache={}
 
     def _initialise_controls(self, debug: bool = False) -> None:
         if debug:
@@ -226,7 +227,8 @@ class EmulatorScreen:
     def _update_iv_inspector(self,now):
         panel=self._iv_inspector
         if panel is None:return
-        if self._fullscreen or self.scale<=1 or not context.video or self.window.state()=="iconic":
+        toggle=getattr(self.window,"_pugn_iv_enabled",None)
+        if (toggle is not None and not toggle.get()) or self._fullscreen or self.scale<=1 or not context.video or self.window.state()=="iconic":
             panel.hide();return
         if now<self._next_iv_poll:return
         self._next_iv_poll=now+0.15
@@ -234,9 +236,38 @@ class EmulatorScreen:
         try:
             if context.bot_mode!="Manual" or self.window.tk.call("grab","current",self.window._w):
                 panel.hide();return
-            try:info=describe(selected_pokemon(context))
-            except (AttributeError,KeyError,IndexError,ValueError,RuntimeError,OSError,TypeError):info=None
-            panel.update(info)
+            try:
+                mon=selected_pokemon(context)
+                info=describe(mon)
+            except (AttributeError,KeyError,IndexError,ValueError,RuntimeError,OSError,TypeError):
+                info=None;mon=None
+            rating=""
+            if info is not None:
+                key=(mon.species.index,info[1],info[4])
+                if key not in self._iv_rating_cache:
+                    try:
+                        from intelligent_hunt import competitive_preset,ivs
+                        from modules.pokemon import get_species_by_index
+                        from modules.gui.intelligent_hunt import nature_effect
+                        # Traverse only the relevant evolution path.
+                        index={mon.species.index:mon.species};target=mon.species
+                        while len(target.evolutions)==1:
+                            nxt=target.evolutions[0].target_species_index
+                            if nxt in index:break
+                            target=get_species_by_index(nxt);index[nxt]=target
+                        tier="Custom IVs"
+                        for quality in ("Strict","Balanced","Relaxed"):
+                            build=competitive_preset(mon.species,index,quality=quality)
+                            if all(v>=floor for v,floor in zip(info[4],ivs(build["minimum"]))):
+                                tier=quality+" IVs";break
+                        build=competitive_preset(mon.species,index)
+                        rating=tier+" · "+build["role"]+"\n"+nature_effect(info[1])
+                        if info[1]!=build["nature"]:rating+="\nSuggested: "+build["nature"]
+                    except (AttributeError,ValueError,KeyError,ImportError,TypeError):rating=""
+                    if len(self._iv_rating_cache)>=128:self._iv_rating_cache.clear()
+                    self._iv_rating_cache[key]=rating
+                rating=self._iv_rating_cache[key]
+            panel.update(info,rating)
         except Exception as exc:
             # A convenience display must never terminate emulation.
             panel.hide()

@@ -115,3 +115,24 @@ jobs:
           name: PugN-RNG-Integration-isolated-preview
           path: dist-preview/PugN-RNG-Integration.zip
           retention-days: 7
+
+      - name: Prepare private installer candidate with checked companion
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force rc-native | Out-Null
+          Copy-Item build-modern/Release/pugn_frame_bench.exe rc-native/
+          Copy-Item build-legacy/Release/pugn_frame_bench.exe rc-native/pugn_frame_bench_0102.exe
+          Copy-Item mgba-reference/LICENSE rc-native/mGBA-0.10.5-LICENSE.txt
+          Copy-Item mgba-legacy/LICENSE rc-native/mGBA-0.10.2-LICENSE.txt
+          Copy-Item dist-checker/PugN.PKHeXCheck.exe rc-native/
+          Copy-Item upstream-pkhex/LICENSE rc-native/PKHeX-LICENSE.txt
+          Copy-Item engine3/vendor/pokefinder/LICENSE rc-native/PokeFinder-LICENSE.txt
+          python build_release.py --repo pugngamers/pugn-encounter-tools --version 3.0.0 --external-metadata --native-folder rc-native --out dist-rc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python release_tests/verify_external_payload.py dist-rc/PokeBot_Turbo_3.0.0_Setup.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: STAGING-3.0.0-RNG-batch-not-for-distribution
+          path: dist-rc/*
+          retention-days: 7

@@ -62,6 +62,17 @@ def checked_native(folder):
         if not p.is_file() or p.is_symlink() or not p.read_text(encoding='utf-8').strip():
             raise ValueError('Missing native notice: '+name)
         result[name]=p
+    companion=("PugN.PKHeXCheck.exe","PKHeX-LICENSE.txt","PokeFinder-LICENSE.txt")
+    if any((folder/name).exists() for name in companion):
+        for name in companion:
+            p=folder/name
+            if not p.is_file() or p.is_symlink():raise ValueError("Incomplete integration payload: "+name)
+            if name.endswith(".exe"):
+                if p.read_bytes()[:2]!=b"MZ":raise ValueError("Invalid PKHeX companion")
+                r=subprocess.run([str(p),"--self-test"],capture_output=True,timeout=90)
+                if r.returncode or b"PKHEX_CHECK status=PASS" not in r.stdout:raise ValueError("PKHeX companion self-test failed")
+            elif not p.read_text(encoding="utf-8").strip():raise ValueError("Missing integration license: "+name)
+            result[name]=p
     return result
 
 def build(repo,version,out,external_metadata=False,native_folder=None):
@@ -96,6 +107,8 @@ def build(repo,version,out,external_metadata=False,native_folder=None):
             for p in sorted(brand.iterdir()):z.write(p,'PokeBot/'+p.name)
             if native:
                 for name,p in native.items():z.write(p,'PokeBot/intelligent_engine/'+name)
+                if "PugN.PKHeXCheck.exe" in native:
+                    z.writestr("PokeBot/intelligent_engine/pkhex-manifest.json",json.dumps({"sha256":hashlib.sha256(native["PugN.PKHeXCheck.exe"].read_bytes()).hexdigest()},indent=2)+"\n")
                 z.writestr('PokeBot/intelligent_engine/engine-manifest.json',json.dumps(
                     {name:hashlib.sha256(native[name].read_bytes()).hexdigest() for name in NATIVE_ENGINES},sort_keys=True,indent=2)+'\n')
             z.writestr('PokeBot/release.json',json.dumps({'name':'PokeBot Turbo','version':version,'github_repository':repo,'update_public_key':key},indent=2));z.write(launcher,'PokeBot/PokeBot Turbo.exe');z.write(engine,'PokeBot/Uninstall.exe')

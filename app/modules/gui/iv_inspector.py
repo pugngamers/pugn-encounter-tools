@@ -18,6 +18,9 @@ def box_slot(position):
     x,y=position
     return y*6+x if 0<=x<6 and 0<=y<5 else None
 
+def iv_color(value,palette):
+    return palette["success"] if value==31 else palette["accent"] if value>=25 else palette["warning"] if value>=15 else palette["muted"]
+
 def describe(mon):
     if mon is None or mon.is_empty or not mon.is_valid or mon.is_egg or mon.data[19]&1:
         return None
@@ -76,6 +79,8 @@ class IVInspector:
             self.stats.append(value)
         self.total=ttk.Label(self.frame)
         self.total.grid(row=9,column=0,columnspan=2,sticky="w")
+        self.rating=ttk.Label(self.frame,wraplength=145,style="Muted.TLabel")
+        self.rating.grid(row=10,column=0,columnspan=2,sticky="w")
     def _live_controls(self):
         # EmulatorControls creates its frame lazily and recreates it on scale changes.
         widget=self.controls.frame
@@ -92,18 +97,22 @@ class IVInspector:
             pass
         finally:
             self.shown=False;self.last=None;self._shown_controls=None
-    def update(self,info):
+    def update(self,info,rating=""):
         controls=self._live_controls()
         if info is None or controls is None:self.hide();return
         if self.shown and controls is not self._shown_controls:self.hide()
         if info!=self.last:
             name,nature,shiny,ability,values=info
             self.name.configure(text=("★ " if shiny else "")+name)
+            from responsive_ui import design_palette
+            palette=design_palette(self.frame)
             self.detail.configure(text=nature+" · "+ability)
             for label,value in zip(self.stats,values):
-                label.configure(text=f"{value:2d}/31",foreground="#35a66f" if value==31 else "")
+                label.configure(text=f"{value:2d}/31",foreground=iv_color(value,palette))
             self.total.configure(text=f"Total: {sum(values)}/186")
             self.last=info
+            self.rating.configure(text="")
+        if self.rating.cget("text")!=rating:self.rating.configure(text=rating)
         if not self.shown:
             self.old_span=int(controls.grid_info().get("columnspan",1))
             self._shown_controls=controls

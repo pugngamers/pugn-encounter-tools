@@ -185,6 +185,10 @@ class EmulatorControls:
             ttk.Button(bar,text='Controller input',style='Touch.TButton',command=self._controller_sheet).grid(row=0,column=1,sticky='ew',padx=2)
             from responsive_ui import UIModeControl
             UIModeControl(bar).grid(row=1,column=0,columnspan=2,sticky="w",pady=(4,0))
+            if not hasattr(self.window,"_pugn_iv_enabled"):
+                import tkinter as tk
+                self.window._pugn_iv_enabled=tk.BooleanVar(self.window,value=True)
+            ttk.Checkbutton(bar,text="Show Pokémon IVs",variable=self.window._pugn_iv_enabled).grid(row=2,column=0,columnspan=2,sticky="w")
             if show_queue:
                 from modules.gui.intelligent_hunt import CompetitiveQueuePanel
                 self._competitive_panel=CompetitiveQueuePanel(self.frame,self.window)

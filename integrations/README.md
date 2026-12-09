@@ -25,3 +25,6 @@ User log confirmed live party reader returned Charmander Timid shiny Blaze (27,3
 
 ## Batched wild verification candidate
 Natural wild exports now include the actual battle PK3 and the preview checks it with PKHeX before loading/capture/queue handoff. The experimental direct wild path selects a real native encounter species/level/nature at the generation entry; indexes possible shiny seeds, changes only the disposable main RNG, and requires a seed-preserving control, exact native outcome, repeat and reload. Bounded to 256 candidate executions and 512 natural schedules; not an exhaustive encounter-slot search and no automatic direct capture or queue use yet. Physical FRLG wild tests and legality checks outstanding. Natural wild remains the fallback. No public publishing.
+
+## Batch presentation and installer staging
+Color-coded IV values, role-based IV tier, nature effect, show/hide switch. Private installer package includes self-tested PKHeX companion and license files with SHA-256 manifest; does not emit an update feed. Starter Direct RNG available with bundled checker; experimental direct wild remains preview-only. Installer physical migration, distribution review, and signing still gate release. No release uploaded.

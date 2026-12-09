@@ -805,8 +805,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         performance=ttk.Frame(form)
         performance.grid(row=17,column=0,columnspan=2,sticky="ew",padx=8)
         direct_rng=tk.BooleanVar(win,value=False)
-        if os.environ.get("PUGN_ISOLATED_PREVIEW")=="1" and not automatic:
-            ttk.Checkbutton(performance,text="Experimental Direct RNG (shiny starters / wild)",
+        preview=os.environ.get("PUGN_ISOLATED_PREVIEW")=="1"
+        bundled_checker=(Path(get_base_path())/"intelligent_engine"/"PugN.PKHeXCheck.exe").is_file()
+        if (preview or bundled_checker) and not automatic:
+            ttk.Checkbutton(performance,text="Direct RNG (shiny starters; wild preview only)" if not preview else "Experimental Direct RNG (shiny starters / wild)",
                             variable=direct_rng).pack(anchor="w")
         ttk.Checkbutton(performance,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).pack(anchor="w")
         presets=ttk.Frame(performance);presets.pack(anchor="w",pady=2)
@@ -1150,10 +1152,11 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 species_widget.hide()
                 opts["species"]=str(sp.index if sp else 0)
                 cfg=settings_snapshot()
-                direct=bool(direct_rng.get() and ui_mode.get()=="Advanced" and not automatic and os.environ.get("PUGN_ISOLATED_PREVIEW")=="1")
+                direct=bool(direct_rng.get() and ui_mode.get()=="Advanced" and not automatic and (preview or bundled_checker))
                 pkhex=exe.parent/"PugN.PKHeXCheck.exe"
                 if os.environ.get("PUGN_ISOLATED_PREVIEW")=="1" and not pkhex.is_file():raise ValueError("Independent PKHeX companion missing from preview.")
                 if direct:
+                    if mode=="wild" and not preview:raise ValueError("Direct wild is limited to the isolated preview until validated. Disable Direct RNG for normal wild hunting.")
                     if mode=="wild" and (cfg["auto_catch"] or automatic or opts["replay"].strip()):raise ValueError("Experimental direct wild requires manual capture and no fixed replay delay.")
                     if cfg["shiny_only"]!="1":raise ValueError("Experimental Direct RNG requires Shiny ON.")
                     if not pkhex.is_file():raise ValueError("Experimental PKHeX companion is missing.")

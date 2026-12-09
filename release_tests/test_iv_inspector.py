@@ -5,6 +5,9 @@ import unittest
 spec=importlib.util.spec_from_file_location("iv_inspector",Path(__file__).resolve().parents[1]/"app/modules/gui/iv_inspector.py")
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 class InspectorTests(unittest.TestCase):
+    def test_color_thresholds(self):
+        p={"success":"green","accent":"blue","warning":"yellow","muted":"gray"}
+        self.assertEqual([m.iv_color(v,p) for v in (31,30,25,24,15,14,0)],["green","blue","blue","yellow","yellow","gray","gray"])
     def test_slots(self):
         self.assertEqual(m.party_slot(0,1),0)
         self.assertIsNone(m.party_slot(-1,6))

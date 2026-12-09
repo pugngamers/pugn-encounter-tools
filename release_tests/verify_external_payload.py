@@ -31,6 +31,10 @@ def check(setup):
             for name,sha in manifest.items():
                 raw=z.read(prefix+name)
                 assert raw[:2]==b"MZ" and hashlib.sha256(raw).hexdigest()==sha
+            if prefix+"PugN.PKHeXCheck.exe" in names:
+                raw=z.read(prefix+"PugN.PKHeXCheck.exe")
+                assert raw[:2]==b"MZ" and hashlib.sha256(raw).hexdigest()==json.loads(z.read(prefix+"pkhex-manifest.json"))["sha256"]
+                for name in ("PKHeX-LICENSE.txt","PokeFinder-LICENSE.txt"):assert z.read(prefix+name).strip()
             for name in build_release.NATIVE_LICENSES:
                 assert z.read(prefix+name).strip()
             assert "PokeBot/modules/modes/intelligent_capture.py" in names
