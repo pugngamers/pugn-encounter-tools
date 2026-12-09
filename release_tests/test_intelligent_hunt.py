@@ -100,3 +100,45 @@ class HuntQueueTests(unittest.TestCase):
             q=HuntQueue(temp);q.path.write_text("broken")
             with self.assertRaises(ValueError):q.add({"mode":"wild","auto_catch":True})
             self.assertEqual(q.path.read_text(),"broken")
+
+
+class CompetitivePresetTests(unittest.TestCase):
+    def species(self,dex,name,attack=50,spatk=100,speed=100,evolutions=(),abilities=("Synchronize","Inner Focus")):
+        from types import SimpleNamespace as NS
+        return NS(index=dex,national_dex_number=dex,name=name,abilities=[NS(name=a) for a in abilities],
+                  evolutions=[NS(target_species_index=i) for i in evolutions],
+                  base_stats=NS(hp=50,attack=attack,defence=45,special_attack=spatk,special_defence=60,speed=speed))
+    def test_species_and_evolution(self):
+        from intelligent_hunt import competitive_preset,ivs
+        abra=self.species(63,"Abra",evolutions=(64,))
+        kadabra=self.species(64,"Kadabra",evolutions=(65,))
+        alakazam=self.species(65,"Alakazam")
+        p=competitive_preset(abra,{64:kadabra,65:alakazam})
+        self.assertEqual(p["target"],"Alakazam")
+        self.assertEqual(p["nature"],"Timid")
+        self.assertEqual(p["ability"],"Synchronize")
+        self.assertEqual(ivs(p["minimum"]),(20,0,20,27,20,27))
+        self.assertNotIn("shiny_only",p)
+        self.assertNotIn("horizon",p)
+        strict=competitive_preset(abra,{64:kadabra,65:alakazam},quality="Strict")
+        self.assertEqual(ivs(strict["minimum"]),(25,0,25,31,25,31))
+        physical=competitive_preset(abra,role="Physical speed")
+        self.assertEqual(physical["nature"],"Jolly")
+    def test_branch_and_ability(self):
+        from intelligent_hunt import competitive_preset
+        eevee=self.species(133,"Eevee",attack=55,spatk=45,speed=55,evolutions=(134,135))
+        self.assertEqual(competitive_preset(eevee)["target"],"Eevee")
+        abra=self.species(63,"Abra",evolutions=(65,),abilities=("Inner Focus",))
+        self.assertEqual(competitive_preset(abra,{65:self.species(65,"Alakazam")})["ability"],"Any")
+    def test_custom_save(self):
+        from intelligent_hunt import competitive_preset,save_species_preset,load_species_preset
+        sp=self.species(63,"Abra")
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"presets.json"
+            self.assertIsNone(load_species_preset(p,sp))
+            fields=competitive_preset(sp)
+            save_species_preset(p,sp,{**fields,"nature":"Modest","shiny_only":"1"})
+            saved=load_species_preset(p,sp)
+            self.assertEqual(saved["nature"],"Modest")
+            self.assertNotIn("shiny_only",saved)
+            with self.assertRaises(ValueError):save_species_preset(p,sp,{**fields,"ability":"Invalid"})

@@ -234,3 +234,190 @@ class HuntQueue:
 
     def clear_done(self):
         self.write([j for j in self.read() if j["state"]!="done"])
+
+
+# Gen III search presets, not modern-generation movesets or tier rankings.
+# Curated roles are defaults; unlisted species use their local base stats and
+# evolution metadata. No new game data or external downloads are required.
+_COMPETITIVE_ROLES={
+    3:("Special offense","Modest","Chlorophyll"),
+    6:("Special speed","Timid","Blaze"),
+    9:("Physical bulk","Bold","Torrent"),
+    12:("Special speed","Timid","Compound Eyes"),
+    15:("Physical speed","Jolly","Swarm"),
+    18:("Physical speed","Jolly","Keen Eye"),
+    26:("Special speed","Timid","Static"),
+    28:("Physical offense","Adamant","Sand Veil"),
+    31:("Mixed offense","Naughty","Poison Point"),
+    34:("Mixed offense","Naughty","Poison Point"),
+    36:("Special bulk","Calm",""),
+    38:("Special speed","Timid","Flash Fire"),
+    45:("Special offense","Modest","Chlorophyll"),
+    51:("Physical speed","Jolly","Arena Trap"),
+    53:("Physical speed","Jolly","Limber"),
+    59:("Physical offense","Adamant","Intimidate"),
+    62:("Physical offense","Adamant","Water Absorb"),
+    65:("Special speed","Timid","Synchronize"),
+    68:("Physical offense","Adamant","Guts"),
+    71:("Mixed offense","Rash","Chlorophyll"),
+    73:("Special bulk","Calm","Clear Body"),
+    76:("Physical offense","Adamant","Rock Head"),
+    78:("Physical speed","Jolly","Flash Fire"),
+    80:("Physical bulk","Bold","Own Tempo"),
+    82:("Special offense","Modest","Magnet Pull"),
+    85:("Physical speed","Jolly","Early Bird"),
+    91:("Physical bulk","Relaxed","Shell Armor"),
+    94:("Special speed","Timid","Levitate"),
+    95:("Physical bulk","Impish","Rock Head"),
+    103:("Mixed offense","Quiet","Chlorophyll"),
+    105:("Physical offense","Adamant","Rock Head"),
+    106:("Physical offense","Adamant","Limber"),
+    107:("Physical offense","Adamant","Keen Eye"),
+    110:("Physical bulk","Bold","Levitate"),
+    112:("Physical offense","Adamant","Rock Head"),
+    113:("Special bulk","Bold","Natural Cure"),
+    115:("Physical offense","Adamant","Early Bird"),
+    121:("Special speed","Timid","Natural Cure"),
+    123:("Physical speed","Jolly","Swarm"),
+    127:("Physical offense","Adamant","Hyper Cutter"),
+    128:("Physical speed","Jolly","Intimidate"),
+    130:("Physical offense","Adamant","Intimidate"),
+    131:("Special bulk","Calm","Water Absorb"),
+    132:("Physical bulk","Bold","Limber"),
+    134:("Special bulk","Bold","Water Absorb"),
+    135:("Special speed","Timid","Volt Absorb"),
+    136:("Mixed offense","Lonely","Flash Fire"),
+    142:("Physical speed","Jolly","Rock Head"),
+    143:("Physical offense","Careful","Thick Fat"),
+    149:("Mixed offense","Rash","Inner Focus"),
+    150:("Special speed","Timid","Pressure"),
+    151:("Mixed offense","Naive","Synchronize"),
+    169:("Physical speed","Jolly","Inner Focus"),
+    171:("Special bulk","Calm","Volt Absorb"),
+    181:("Special offense","Modest","Static"),
+    184:("Physical offense","Adamant","Huge Power"),
+    196:("Special speed","Timid","Synchronize"),
+    197:("Special bulk","Careful","Synchronize"),
+    202:("Physical bulk","Bold","Shadow Tag"),
+    205:("Physical bulk","Relaxed","Sturdy"),
+    208:("Physical bulk","Impish","Rock Head"),
+    212:("Physical offense","Adamant","Swarm"),
+    214:("Physical offense","Adamant","Guts"),
+    230:("Special offense","Modest","Swift Swim"),
+    242:("Special bulk","Bold","Natural Cure"),
+    248:("Physical offense","Adamant","Sand Stream"),
+    254:("Special speed","Timid","Overgrow"),
+    257:("Mixed offense","Rash","Blaze"),
+    260:("Mixed offense","Relaxed","Torrent"),
+    277:("Physical speed","Jolly","Guts"),
+    282:("Special offense","Modest","Trace"),
+    286:("Physical offense","Adamant","Effect Spore"),
+    289:("Physical offense","Adamant","Truant"),
+    292:("Physical offense","Adamant","Wonder Guard"),
+    297:("Physical offense","Adamant","Guts"),
+    306:("Physical offense","Adamant","Rock Head"),
+    308:("Physical speed","Jolly","Pure Power"),
+    310:("Special speed","Timid","Static"),
+    319:("Mixed offense","Rash","Rough Skin"),
+    321:("Special bulk","Calm","Water Veil"),
+    324:("Physical bulk","Bold","White Smoke"),
+    330:("Physical speed","Jolly","Levitate"),
+    334:("Physical bulk","Careful","Natural Cure"),
+    344:("Physical bulk","Relaxed","Levitate"),
+    350:("Special bulk","Bold","Marvel Scale"),
+    354:("Physical offense","Adamant","Insomnia"),
+    356:("Physical bulk","Careful","Pressure"),
+    359:("Physical offense","Adamant","Pressure"),
+    365:("Special bulk","Calm","Thick Fat"),
+    373:("Mixed offense","Naive","Intimidate"),
+    376:("Physical offense","Adamant","Clear Body"),
+    384:("Mixed offense","Naive","Air Lock"),
+}
+# HP, Attack, Defense, Sp. Attack, Sp. Defense, Speed.
+# Floor is deliberately permissive in unused stats; all maxima stay 31.
+_ROLE_PRIORITIES={
+    "Physical speed":(1,2,1,0,1,2),
+    "Physical offense":(1,2,1,0,1,1),
+    "Special speed":(1,0,1,2,1,2),
+    "Special offense":(1,0,1,2,1,1),
+    "Physical bulk":(2,1,2,1,1,0),
+    "Special bulk":(2,0,1,1,2,0),
+    "Mixed offense":(1,2,1,2,1,1),
+}
+def competitive_preset(species,by_index=None,role="Recommended",quality="Balanced"):
+    """Editable Gen III suggestions using local species metadata."""
+    if species is None:raise ValueError("Select a specific Pokémon first.")
+    if quality not in ("Relaxed","Balanced","Strict"):raise ValueError("Unknown preset quality.")
+    by_index=by_index or {}
+    # Most unevolved captures are intended for their final evolved form.
+    # Branches stay on the selected form unless explicitly chosen by the user.
+    target=species;seen=set()
+    while target.index not in seen:
+        seen.add(target.index)
+        ev=getattr(target,"evolutions",())
+        if len(ev)!=1:break
+        nxt=by_index.get(ev[0].target_species_index)
+        if nxt is None or nxt.index in seen:break
+        target=nxt
+    curated=_COMPETITIVE_ROLES.get(target.national_dex_number)
+    st=target.base_stats
+    if curated:
+        recommended,nature,preferred=curated
+    else:
+        attack,spatk,speed=st.attack,st.special_attack,st.speed
+        if st.hp+max(st.defence,st.special_defence)>=190 and max(attack,spatk)<100:
+            recommended="Physical bulk" if st.defence>=st.special_defence else "Special bulk"
+            nature="Bold" if recommended=="Physical bulk" else "Calm"
+        elif abs(attack-spatk)<=10 and min(attack,spatk)>=75:
+            recommended,nature="Mixed offense","Naive" if speed>=90 else "Rash"
+        elif attack>=spatk:
+            recommended="Physical speed" if speed>=90 else "Physical offense"
+            nature="Jolly" if speed>=90 else "Adamant"
+        else:
+            recommended="Special speed" if speed>=90 else "Special offense"
+            nature="Timid" if speed>=90 else "Modest"
+        preferred=""
+    if role!="Recommended":
+        if role not in _ROLE_PRIORITIES:raise ValueError("Unknown competitive role.")
+        recommended=role
+        nature={"Physical speed":"Jolly","Physical offense":"Adamant","Special speed":"Timid",
+                "Special offense":"Modest","Physical bulk":"Impish","Special bulk":"Calm","Mixed offense":"Naive"}[role]
+        preferred=""
+    floors={"Relaxed":(0,15,22),"Balanced":(0,20,27),"Strict":(0,25,31)}[quality]
+    lo=tuple(floors[p] for p in _ROLE_PRIORITIES[recommended])
+    abilities=tuple(a.name for a in species.abilities)
+    ability=next((a for a in abilities if a.casefold()==preferred.casefold()),"Any")
+    return {"nature":nature,"minimum":",".join(map(str,lo)),"maximum":"31,31,31,31,31,31",
+            "min_total":"0","ability":ability,"gender":"Any",
+            "role":recommended,"target":target.name,"source":"curated" if curated and role=="Recommended" else "heuristic"}
+
+def save_species_preset(path,species,fields):
+    import json
+    from turbo_common import atomic_json
+    path=Path(path)
+    data=json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not isinstance(data,dict):raise ValueError("Invalid custom preset file.")
+    fields=validate_species_preset(species,fields)
+    data[str(species.national_dex_number)]=fields
+    atomic_json(path,data)
+
+def load_species_preset(path,species):
+    import json
+    path=Path(path)
+    if not path.exists():return None
+    data=json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data,dict):raise ValueError("Invalid custom preset file.")
+    fields=data.get(str(species.national_dex_number))
+    return validate_species_preset(species,fields) if fields is not None else None
+
+def validate_species_preset(species,fields):
+    keys=("nature","minimum","maximum","min_total","ability","gender")
+    result={k:str(fields[k]) for k in keys}
+    lo,hi=ivs(result["minimum"]),ivs(result["maximum"])
+    if any(a>b for a,b in zip(lo,hi)) or integer(result["min_total"],0,186,"Minimum total")>sum(hi):
+        raise ValueError("Invalid IV profile.")
+    if result["nature"] not in NATURES or result["gender"] not in ("Any","Male","Female","Genderless"):
+        raise ValueError("Invalid nature or gender.")
+    if result["ability"] not in ("Any",*(a.name for a in species.abilities)):
+        raise ValueError("Saved ability is unavailable on this species.")
+    return result

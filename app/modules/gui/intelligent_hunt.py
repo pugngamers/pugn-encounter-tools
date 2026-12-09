@@ -447,6 +447,50 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
         values["species"].trace_add("write",refresh_abilities)
         values["mode"].trace_add("write",refresh_abilities)
         refresh_abilities()
+        from intelligent_hunt import competitive_preset,save_species_preset,load_species_preset,_ROLE_PRIORITIES
+        custom_path=profile.path/"competitive-species-presets.json"
+        competitive_panel=ttk.Labelframe(form,text="Competitive species presets (Gen III)")
+        competitive_panel.grid(row=14,column=0,columnspan=2,sticky="ew",padx=8,pady=6)
+        competitive_panel.columnconfigure(1,weight=1)
+        role_var=tk.StringVar(win,value="Recommended")
+        quality_var=tk.StringVar(win,value="Balanced")
+        preset_info=tk.StringVar(win,value="Choose a species, then apply a suggested or saved build. Shiny and search limits stay unchanged.")
+        ttk.Label(competitive_panel,text="Role").grid(row=0,column=0,sticky="w",padx=4)
+        ttk.Combobox(competitive_panel,textvariable=role_var,values=("Recommended",*tuple(_ROLE_PRIORITIES)),state="readonly").grid(row=0,column=1,sticky="ew",padx=4)
+        ttk.Label(competitive_panel,text="IV strictness").grid(row=1,column=0,sticky="w",padx=4)
+        ttk.Combobox(competitive_panel,textvariable=quality_var,values=("Relaxed","Balanced","Strict"),state="readonly").grid(row=1,column=1,sticky="ew",padx=4)
+        def preset_species():
+            if values["mode"].get()!="wild":raise ValueError("Species presets apply to wild hunts.")
+            if process is not None and process.poll() is None or queue_job is not None:raise ValueError("Close the active hunt before editing presets.")
+            sp=resolve_species(values["species"].get(),by_name,by_index)
+            if sp is None:raise ValueError("Choose a specific Pokémon first.")
+            return sp
+        def fill_preset(p):
+            lo,hi=ivs(p["minimum"]),ivs(p["maximum"])
+            values["nature"].set(p["nature"]);effect.set(nature_effect(p["nature"]))
+            for r,a,b in zip(ranges,lo,hi):r.set_range(a,b,notify=False)
+            sync_ivs()
+            for k in ("min_total","ability","gender"):values[k].set(p[k])
+        def apply_competitive():
+            sp=preset_species()
+            p=competitive_preset(sp,by_index,role_var.get(),quality_var.get())
+            fill_preset(p)
+            preset_info.set(f"{sp.name}: {p['role']} — {p['nature']}. Based on {p['target']} ({p['source']} suggestion). Edit any slider or field.")
+        def save_custom():
+            sp=preset_species()
+            save_species_preset(custom_path,sp,{k:v.get() for k,v in values.items()})
+            preset_info.set(f"Saved your competitive settings for {sp.name}.")
+        def apply_custom():
+            sp=preset_species();p=load_species_preset(custom_path,sp)
+            if p is None:raise ValueError("No custom preset saved for this Pokémon yet.")
+            fill_preset(p);preset_info.set(f"Loaded your saved settings for {sp.name}.")
+        def preset_action(fn):
+            try:fn()
+            except (OSError,ValueError,KeyError,TypeError) as e:messagebox.showerror("Competitive preset",str(e),parent=win)
+        preset_buttons=ttk.Frame(competitive_panel);preset_buttons.grid(row=2,column=0,columnspan=2,sticky="w",padx=4)
+        for label,fn in (("Apply recommended",apply_competitive),("Save my build",save_custom),("Load my build",apply_custom)):
+            ttk.Button(preset_buttons,text=label,command=lambda f=fn:preset_action(f)).pack(side="left",padx=2,pady=4)
+        ttk.Label(competitive_panel,textvariable=preset_info,wraplength=490,justify="left").grid(row=3,column=0,columnspan=2,sticky="w",padx=4,pady=3)
         balanced=tk.BooleanVar(win,value=bool(preset.get("balanced",True)))
         auto_catch=tk.BooleanVar(win,value=bool(preset.get("auto_catch",False)))
         repeat=tk.StringVar(win,value=str(preset.get("repeat","1")))
