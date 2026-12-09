@@ -164,6 +164,41 @@ static void consider_window(Pick candidate,const HuntProfile& profile,U low,U hi
     if(better(candidate,best,profile))best=candidate;
     if(fits(candidate.value,profile)){++exact;if(!earliest.valid||candidate.delay<earliest.delay)earliest=candidate;}
 }
+// Independent reverse search for tight IV profiles. The bounded cost guard
+// keeps broad profiles on the existing shiny-prefix index.
+struct ReverseProfileResult{
+    bool checked=false;uint64_t exact=0;Pick earliest{},windowEarliest{};
+};
+static ReverseProfileResult reverse_profile(U origin,U ot,const HuntProfile& profile,U low,U high){
+    uint64_t combinations=1;
+    for(U i=0;i<6u;++i){
+        combinations*=uint64_t(profile.maximum[i]-profile.minimum[i]+1u);
+        if(combinations>250000u)return {};
+    }
+    ReverseProfileResult result;result.checked=true;
+    constexpr U shifts[]={0,5,10,20,25,15};
+    auto visit=[&](auto&& self,U index,U packed)->void{
+        if(index<6u){
+            for(U v=profile.minimum[index];v<=profile.maximum[index];++v)
+                self(self,index+1u,packed|(v<<shifts[index]));
+            return;
+        }
+        for(U seed:pfbridge::origins(packed)){
+            Pair value=predict(seed);
+            require(value.ivs==packed,"PokéFinder reverse spread mismatch");
+            if(!is_shiny(value.pid,ot)||!fits(value,profile))continue;
+            U delay=pfbridge::distance(origin,seed);
+            require(jump(origin,delay)==seed,"PokéFinder reverse candidate distance mismatch");
+            ++result.exact;
+            Pick p{true,delay,value};
+            if(!result.earliest.valid||delay<result.earliest.delay)result.earliest=p;
+            if(delay>=low&&delay<=high&&(!result.windowEarliest.valid||delay<result.windowEarliest.delay))
+                result.windowEarliest=p;
+        }
+    };
+    visit(visit,0u,0u);
+    return result;
+}
 static void log_pick(const char* label,Pick p,const HuntProfile& profile){
     std::cout<<label<<" present="<<p.valid;
     if(p.valid){std::cout<<" delay="<<p.delay<<" nature="<<p.value.pid%25u
@@ -240,6 +275,17 @@ static int self_test(){
     auto found=locate(0u,21u,m);
     require(found.count==1u&&found.offset==17u&&locate(0u,20u,m).count==0u,"candidate range boundary");
     cycle_self_test();
+    // An independently brute-forced exact spread has the same set of shiny
+    // origins as the imported reverse solver, including zero-match cases.
+    for(U origin:{0u,0x12345678u,0xffffffffu}){
+        Pair sample=predict(origin);
+        HuntProfile precise;precise.nature=25u;
+        for(U i=0;i<6u;++i)precise.minimum[i]=precise.maximum[i]=display_iv(sample.ivs,i);
+        for(U ot:{0u,(sample.pid&65535u)^(sample.pid>>16u)}){
+            auto result=reverse_profile(origin,ot,precise,257u,maxStarterHorizon);
+            require(result.checked&&result.exact==exact_spread(sample.ivs,ot).shiny,"PokéFinder exact profile parity");
+        }
+    }
     HuntProfile longProfile;longProfile.nature=25u;longProfile.minimum={0,0,0,0,0,0};
     Pick best{},earliest{};U exact=0;
     for(U delay:{maxStarterHorizon,deepStarterHorizon+1u,deepStarterHorizon,starterReferenceHorizon+1u,256u,maxStarterHorizon+1u}){
@@ -438,6 +484,14 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     require(fromCycle==bounded,"full-period enumeration and bounded sequential reference mismatch");
     require(fullExact>=indexedExact&&fullShiny>=indexedShiny&&indexedExact>=boundedExact,"full-period counts inconsistent");
     if(referenceHigh==high)require(indexedExact==boundedExact&&indexedShiny==bounded.size()&&indexedEarliest.valid==boundedEarliest.valid&&(!indexedEarliest.valid||indexedEarliest.delay==boundedEarliest.delay),"bounded exact selection mismatch");
+    auto reverse=reverse_profile(origin,root.mon.ot,profile,low,high);
+    if(reverse.checked){
+        auto equal=[](Pick a,Pick b){return a.valid==b.valid&&(!a.valid||
+            (a.delay==b.delay&&a.value.pid==b.value.pid&&a.value.ivs==b.value.ivs));};
+        require(reverse.exact==fullExact&&equal(reverse.earliest,fullEarliest)&&
+            equal(reverse.windowEarliest,indexedEarliest),"PokéFinder full-profile parity mismatch");
+        std::cout<<"POKEFINDER_PROFILE_CHECK exact="<<reverse.exact<<" status=PASS"<<std::endl;
+    }else std::cout<<"POKEFINDER_PROFILE_CHECK status=SKIPPED reason=broad_iv_range"<<std::endl;
     boundedBest=indexedBest;boundedEarliest=indexedEarliest;boundedExact=indexedExact;
     std::cout<<"CYCLE_SUMMARY mathematical_states=4294967296 shiny_candidates="<<fullShiny
         <<" exact_profile_matches="<<fullExact<<" bounded_shinies="<<indexedShiny
