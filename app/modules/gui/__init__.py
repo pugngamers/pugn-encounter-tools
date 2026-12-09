@@ -49,9 +49,11 @@ class PokebotGui:
                 "with --headless."
             )
         self.window = Tk(className="PokeBot")
+        self.window._pugn_no_theme=bool(no_theme)
         if not no_theme:
-            from responsive_ui import apply_design
-            apply_design(self.window,dark=bool(darkdetect.isDark()))
+            from responsive_ui import apply_design,load_theme,system_dark
+            self.window._pugn_theme=load_theme()
+            apply_design(self.window,dark=system_dark(),theme=self.window._pugn_theme)
         else:
             ttk.Style(self.window).theme_use("default")
         self._current_screen = None

@@ -50,6 +50,13 @@ class Controls(unittest.TestCase):
             self.assertEqual(combo.get(),"A")
             self.assertAlmostEqual(canvas.canvasy(0)-before,64,delta=2)
             canvas.yview_moveto(0);root.update()
+            # Wheel delivered to the underlying root with the pointer over
+            # a dialog button must still scroll the grabbed modal.
+            root._pugn_root_wheel(SimpleNamespace(widget=root,x_root=child.winfo_rootx()+5,
+                y_root=child.winfo_rooty()+5,delta=-120,num=None))
+            root.update()
+            self.assertAlmostEqual(canvas.canvasy(0)-before,64,delta=2)
+            canvas.yview_moveto(0);root.update()
             # Focus-delivered Windows wheel and precision-trackpad fragments.
             for i in range(4):wheel(win,footer,-30)
             self.assertAlmostEqual(canvas.canvasy(0)-before,64,delta=2)
@@ -73,6 +80,7 @@ class Controls(unittest.TestCase):
             root.update()
             # No global wheel binding or routing to a destroyed window.
             self.assertEqual(root.bind_all("<MouseWheel>"),global_wheel)
+            self.assertEqual(root._pugn_modal_wheel,{})
         finally:root.destroy()
     def test_incremental_hunt_log(self):
         import tempfile
@@ -269,6 +277,25 @@ class Controls(unittest.TestCase):
                 self.assertEqual(lst.cget("background"),p["field"])
                 self.assertEqual(lst.cget("selectforeground"),p["accent_text"])
                 lst.destroy()
+        finally:root.destroy()
+    def test_pokemon_theme_preferences(self):
+        from responsive_ui import PALETTES,THEME_CHOICES,apply_design,load_theme,save_theme,design_palette
+        import tempfile
+        root=tk.Tk()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                p=pathlib.Path(tmp)/"theme.json"
+                self.assertEqual(load_theme(p),"system")
+                for key,_ in THEME_CHOICES:
+                    save_theme(key,p)
+                    self.assertEqual(load_theme(p),key)
+                    if key!="system":
+                        apply_design(root,theme=key)
+                        self.assertEqual(design_palette(root),PALETTES[key])
+                        self.assertEqual(ttk.Style(root).lookup("Primary.TButton","background"),PALETTES[key]["accent"])
+                with self.assertRaises(ValueError):save_theme("invalid",p)
+                p.write_text("invalid json",encoding="utf-8")
+                self.assertEqual(load_theme(p),"system")
         finally:root.destroy()
     def test_hunt_sections_keep_values(self):
         root=tk.Tk()

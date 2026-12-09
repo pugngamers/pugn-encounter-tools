@@ -152,6 +152,9 @@ class EmulatorControls:
         trade_menu = Menu(self.window, tearoff=0)
         trade_menu.add_command(label="Celio trading…", command=lambda: __import__("celio_trade").trading_ui(self.window))
         self.menu_bar.add_cascade(label="Trading", menu=trade_menu)
+        if not getattr(self.window,"_pugn_no_theme",False):
+            from responsive_ui import appearance_menu
+            self.menu_bar.add_cascade(label="Appearance",menu=appearance_menu(self.menu_bar))
         self.menu_bar.add_cascade(label="Help", menu=self.help_menu)
 
         if context.debug:
@@ -185,6 +188,14 @@ class EmulatorControls:
                 self._competitive_panel=CompetitiveQueuePanel(self.frame,self.window)
                 self._competitive_panel.grid(row=1,column=0,columnspan=3,sticky="ew",pady=(4,0))
                 self.window.bind("<<CompetitiveQueueChanged>>",lambda e:self._competitive_panel.refresh(force=True) if self._competitive_panel is not None and self._competitive_panel.winfo_exists() else None)
+                def recolor_queue(_=None):
+                    panel=self._competitive_panel
+                    if panel is not None and panel.winfo_exists():
+                        from responsive_ui import design_palette
+                        panel.palette=design_palette(panel)
+                        panel.last_render=None
+                        panel.refresh()
+                self.window.bind("<<PugNThemeChanged>>",recolor_queue)
             self._control_groups=[self.bot_mode_button.master,self.speed_menu_button.master,self.toggle_video_button.master]
             self._other_groups=sorted([w for w in self.frame.grid_slaves() if w not in self._control_groups],key=lambda w:int(w.grid_info()["row"]))
             self._responsive_rows=None

@@ -48,6 +48,11 @@ class SelectProfileScreen:
         header.grid(row=row, sticky="NEW")
         header.columnconfigure(0, weight=1)
         ttk.Label(header,text="POKEBOT TURBO",style="Eyebrow.TLabel").grid(row=0,column=0,sticky="w")
+        if not getattr(self.window,"_pugn_no_theme",False):
+            from responsive_ui import appearance_menu
+            appearance=ttk.Menubutton(header,text="Appearance")
+            appearance.configure(menu=appearance_menu(appearance))
+            appearance.grid(row=0,column=1,sticky="e")
         ttk.Label(header,text="Your game profiles",style="Title.TLabel").grid(row=1,column=0,sticky="w",pady=(2,3))
         ttk.Label(header,text="Select a game to continue. Right-click for profile options.",style="Muted.TLabel",wraplength=340).grid(row=2,column=0,columnspan=2,sticky="w")
         ttk.Button(header,text="+ New profile",command=self.enable_profile_creation_screen,

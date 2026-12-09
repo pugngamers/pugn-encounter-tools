@@ -56,6 +56,62 @@ PALETTES={
         warning="#FFD08B",danger="#FFA2AB",disabled="#8998AC",track="#65768A"),
 }
 
+# Pokémon-inspired color palettes only: no sprites, artwork or new dependencies.
+PALETTES.update({
+    "pikachu":{**PALETTES["light"],"bg":"#FFF7D9","surface":"#FFFCED","field":"#FFFFFF",
+        "text":"#362B19","muted":"#6E542A","border":"#D9BC74","hover":"#F6E7AE",
+        "accent":"#8A5600","accent_hover":"#694000","track":"#C6AB69","danger":"#A62F36"},
+    "charizard":{**PALETTES["dark"],"bg":"#251C1B","surface":"#372823","field":"#1C1716",
+        "text":"#FFF1E2","muted":"#D6B6A2","border":"#694B3C","hover":"#51382C",
+        "accent":"#B54716","accent_hover":"#96370F","track":"#98775F"},
+    "blastoise":{**PALETTES["dark"],"bg":"#142537","surface":"#203C52","field":"#101F30",
+        "text":"#ECF7FF","muted":"#A9C7DA","border":"#44677E","hover":"#30536B",
+        "accent":"#216A9A","accent_hover":"#19577F","track":"#64869A"},
+    "gengar":{**PALETTES["dark"],"bg":"#231C36","surface":"#34284B","field":"#191426",
+        "text":"#F5EDFF","muted":"#C4B2DD","border":"#615078","hover":"#483761",
+        "accent":"#7950BE","accent_hover":"#6540A4","track":"#927DAA"},
+    "bulbasaur":{**PALETTES["light"],"bg":"#EAF5E8","surface":"#F6FCF3","field":"#FFFFFF",
+        "text":"#203C32","muted":"#47685D","border":"#A8C5B3","hover":"#D8ECDC",
+        "accent":"#226D55","accent_hover":"#195440","track":"#91B6A0"},
+})
+THEME_CHOICES=(("system","System appearance"),("light","Classic light"),("dark","Classic dark"),
+               ("pikachu","Pikachu — electric gold"),("charizard","Charizard — ember"),
+               ("blastoise","Blastoise — ocean"),("gengar","Gengar — midnight violet"),
+               ("bulbasaur","Bulbasaur — forest"))
+
+def theme_path():
+    import os
+    from pathlib import Path
+    base=Path(os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CONFIG_HOME") or Path.home()/".config")
+    return base/"PokeBot Turbo"/"ui-theme.json"
+
+def load_theme(path=None):
+    import json
+    from pathlib import Path
+    try:
+        value=json.loads(Path(path or theme_path()).read_text(encoding="utf-8")).get("theme")
+        return value if value=="system" or value in PALETTES else "system"
+    except (OSError,ValueError,TypeError,AttributeError):return "system"
+
+def save_theme(value,path=None):
+    import json,os,tempfile
+    from pathlib import Path
+    if value!="system" and value not in PALETTES:raise ValueError("Unknown appearance.")
+    p=Path(path or theme_path());p.parent.mkdir(parents=True,exist_ok=True)
+    fd,name=tempfile.mkstemp(prefix=".theme-",suffix=".tmp",dir=p.parent)
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8") as f:json.dump({"theme":value},f)
+        os.replace(name,p)
+    finally:
+        try:os.unlink(name)
+        except FileNotFoundError:pass
+
+def system_dark():
+    try:
+        import darkdetect
+        return bool(darkdetect.isDark())
+    except Exception:return False
+
 def design_palette(window):
     root=window._root()
     if hasattr(root,"_pugn_palette"):return root._pugn_palette
@@ -64,9 +120,10 @@ def design_palette(window):
     except tk.TclError:dark=False
     return PALETTES["dark" if dark else "light"]
 
-def apply_design(window,dark=False):
-    """Configure widgets once before screens are created; no animation or polling."""
-    p=PALETTES["dark" if dark else "light"]
+def apply_design(window,dark=False,theme=None):
+    """Apply on startup or explicit theme selection; no animation or polling."""
+    key=theme if theme in PALETTES else ("dark" if dark else "light")
+    p=PALETTES[key]
     window._root()._pugn_palette=p
     style=ttk.Style(window)
     style.theme_use("clam")
@@ -122,11 +179,51 @@ def apply_design(window,dark=False):
 
 def listbox_design(widget):
     p=design_palette(widget)
+    widget._pugn_themed_listbox=True
     widget.configure(background=p["field"],foreground=p["text"],selectbackground=p["accent"],
                      selectforeground=p["accent_text"],highlightbackground=p["border"],
                      highlightcolor=p["accent"],highlightthickness=1,relief="flat",borderwidth=0,
                      font=("Segoe UI",10),activestyle="none")
     return p
+
+def refresh_theme_widgets(window):
+    """Only update theme-owned classic widgets, not the emulator viewport."""
+    p=design_palette(window)
+    def visit(w):
+        if isinstance(w,tk.Menu):
+            w.configure(background=p["surface"],foreground=p["text"],activebackground=p["accent"],
+                        activeforeground=p["accent_text"],disabledforeground=p["disabled"])
+        elif isinstance(w,tk.Listbox) and getattr(w,"_pugn_themed_listbox",False):
+            listbox_design(w)
+        for child in w.winfo_children():visit(child)
+    visit(window)
+
+def choose_theme(window,value):
+    root=window._root()
+    if getattr(root,"_pugn_no_theme",False):return
+    save_theme(value)
+    root._pugn_theme=value
+    apply_design(root,dark=system_dark(),theme=value)
+    touch_styles(root)
+    refresh_theme_widgets(root)
+    root.event_generate("<<PugNThemeChanged>>")
+
+def appearance_menu(parent):
+    from tkinter import messagebox
+    root=parent._root()
+    menu=tk.Menu(parent,tearoff=False)
+    selected=tk.StringVar(menu,value=getattr(root,"_pugn_theme","system"))
+    menu._pugn_selection=selected
+    def update():
+        selected.set(getattr(root,"_pugn_theme","system"))
+    menu.configure(postcommand=update)
+    def select(value):
+        try:choose_theme(root,value)
+        except (OSError,ValueError,tk.TclError) as e:
+            update();messagebox.showerror("Appearance",str(e),parent=root)
+    for value,label in THEME_CHOICES:
+        menu.add_radiobutton(label=label,value=value,variable=selected,command=lambda v=value:select(v))
+    return menu
 
 def touch_styles(window):
     style=ttk.Style(window)
@@ -146,17 +243,43 @@ def _wheel_router(top):
     canvases=[]
     native_widgets=[]
     aqua=top.tk.call("tk","windowingsystem")=="aqua"
+    root=top._root()
+    # Root-only fallback: Windows can send wheel events to the main focus
+    # window while a modal is grabbed. No bind_all or OS-wide input hooks.
+    if not hasattr(root,"_pugn_modal_wheel"):
+        root._pugn_modal_wheel={}
+        def root_wheel(event):
+            try:
+                grab=root.grab_current()
+                if grab is None:return None
+                modal=grab.winfo_toplevel()
+                dispatch=root._pugn_modal_wheel.get(str(modal))
+                if dispatch is not None and modal is not root:return dispatch(event)
+            except tk.TclError:pass
+            return None
+        root._pugn_root_wheel=root_wheel
+        for seq in ("<MouseWheel>","<Button-4>","<Button-5>"):
+            root.bind(seq,root_wheel,add="+")
     def visible(w):
-        try:return bool(w.winfo_exists() and w.winfo_ismapped())
+        try:return bool(w.winfo_exists() and w.winfo_viewable())
         except tk.TclError:return False
     def route(event):
         try:
             # Windows may address wheel messages to the focused control or the
             # toplevel, not the widget beneath the touchpad pointer.
-            x,y=event.x_root,event.y_root
+            if not visible(top):return None
+            grab=top.grab_current()
+            if grab is not None and grab.winfo_toplevel()!=top:return None
+            x,y=getattr(event,"x_root",None),getattr(event,"y_root",None)
+            if not isinstance(x,int) or not isinstance(y,int):x,y=top.winfo_pointerxy()
             def contains(w):
                 return visible(w) and w.winfo_rootx()<=x<w.winfo_rootx()+w.winfo_width() and w.winfo_rooty()<=y<w.winfo_rooty()+w.winfo_height()
-            target=top.winfo_containing(x,y)
+            # Some focus-delivered events report coordinates relative to an
+            # unrelated window. Prefer actual cursor position when outside.
+            if not contains(top):
+                x,y=top.winfo_pointerxy()
+            inside=contains(top)
+            target=top.winfo_containing(x,y) if inside else None
             # Modal grabs sometimes report the embedded canvas instead of
             # the actual list. Inspect only registered native scroll widgets,
             # not the hundreds of unrelated controls in the entire dialog.
@@ -166,7 +289,9 @@ def _wheel_router(top):
                         target=widget;break
             if target is None or target.winfo_toplevel()!=top:
                 target=event.widget if isinstance(event.widget,tk.Misc) and event.widget.winfo_toplevel()==top else None
-            if target is None:return None
+            if target is None:
+                if inside:target=top
+                else:return None
             current=target
             native=None
             while current is not None and current!=top:
@@ -221,7 +346,9 @@ def _wheel_router(top):
             top.unbind_class(tag,sequence)
         canvases.clear()
         native_widgets.clear()
+        root._pugn_modal_wheel.pop(str(top),None)
     top.bind("<Destroy>",cleanup,add="+")
+    root._pugn_modal_wheel[str(top)]=route
     top._wheel_dispatch=route
     top._wheel_route=register
     return register
@@ -233,6 +360,7 @@ def attach_scroll(canvas, body):
     if not getattr(canvas, "_scroll_ready", False):
         canvas._scroll_ready=True
         canvas._wheel_remainder=0.0
+        wheel_scale=12 if canvas.tk.call("tk","windowingsystem")=="aqua" else 64/120
         pending=[False]
         last_region=[None]
         def region():
@@ -256,8 +384,7 @@ def attach_scroll(canvas, body):
             else:
                 delta=getattr(event,"delta",0)
                 if not delta:return "break"
-                scale=12 if canvas.tk.call("tk","windowingsystem")=="aqua" else 64/120
-                amount=canvas._wheel_remainder-delta*scale
+                amount=canvas._wheel_remainder-delta*wheel_scale
                 pixels=int(amount)
                 canvas._wheel_remainder=amount-pixels
             if pixels:canvas.yview_scroll(pixels,"units")
