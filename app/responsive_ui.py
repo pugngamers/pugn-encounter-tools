@@ -55,8 +55,76 @@ def touch_styles(window):
     style.configure('Section.TLabel',font=('Segoe UI',11,'bold'))
 
 
+def _wheel_router(top):
+    """One local pre-class wheel route per toplevel, including focus-delivered events."""
+    if hasattr(top,"_wheel_route"):return top._wheel_route
+    tag="PugNWheel:"+str(top)
+    canvases=[]
+    def visible(w):
+        try:return bool(w.winfo_exists() and w.winfo_ismapped())
+        except tk.TclError:return False
+    def route(event):
+        try:
+            # Windows may address wheel messages to the focused control or the
+            # toplevel, not the widget beneath the touchpad pointer.
+            target=top.winfo_containing(event.x_root,event.y_root)
+            if target is None or target.winfo_toplevel()!=top:
+                target=event.widget if isinstance(event.widget,tk.Misc) and event.widget.winfo_toplevel()==top else None
+            if target is None:return None
+            current=target
+            native=None
+            while current is not None and current!=top:
+                if isinstance(current,(tk.Listbox,tk.Text,ttk.Treeview)):
+                    native=current;break
+                owner=getattr(current,"_scroll_owner",None)
+                if owner is not None and visible(owner):break
+                current=getattr(current,"master",None)
+            if native is not None:
+                # Do not scroll the outer form while browsing species or text.
+                # Use the pointer target even when Windows focused another widget.
+                if getattr(event,"num",None) in (4,5):
+                    units=-3 if event.num==4 else 3
+                else:
+                    delta=getattr(event,"delta",0)
+                    if not delta:return "break"
+                    scale=1 if top.tk.call("tk","windowingsystem")=="aqua" else 3/120
+                    amount=getattr(native,"_wheel_remainder",0.0)-delta*scale
+                    units=int(amount);native._wheel_remainder=amount-units
+                if units:native.yview_scroll(units,"units")
+                return "break"
+            owner=getattr(current,"_scroll_owner",None) if current is not None else None
+            if owner is None or not visible(owner):
+                # Header/footer or the modal itself: route only when there is
+                # exactly one visible scroll area. Hidden notebook pages never scroll.
+                choices=[c for c in canvases if visible(c)]
+                if len(choices)!=1:return None
+                owner=choices[0]
+            return owner._scroll_handlers[0](event)
+        except tk.TclError:
+            return None
+    for sequence in ("<MouseWheel>","<Button-4>","<Button-5>"):
+        top.bind_class(tag,sequence,route)
+        top.bind(sequence,route,add="+")
+    def register(canvas):
+        if canvas not in canvases:canvases.append(canvas)
+        def visit(w):
+            if w.winfo_toplevel()!=top:return
+            tags=w.bindtags()
+            if tag not in tags:w.bindtags((tag,)+tags)
+            for child in w.winfo_children():visit(child)
+        visit(top)
+    def cleanup(event):
+        if event.widget!=top:return
+        for sequence in ("<MouseWheel>","<Button-4>","<Button-5>"):
+            top.unbind_class(tag,sequence)
+        canvases.clear()
+    top.bind("<Destroy>",cleanup,add="+")
+    top._wheel_route=register
+    return register
+
+
 def attach_scroll(canvas, body):
-    """Route wheel events locally; never replace global or popup bindings."""
+    """Route wheel events over the entire dialog without application-wide hooks."""
     canvas.configure(yscrollincrement=1)
     if not getattr(canvas, "_scroll_ready", False):
         canvas._scroll_ready=True
@@ -68,15 +136,13 @@ def attach_scroll(canvas, body):
         canvas.bind("<Configure>",region,add="+")
         canvas.after_idle(region)
         def wheel(event):
-            # Windows sends 120 per notch; precision devices can send fractions.
-            # Aqua sends smaller native deltas; X11 emits button 4/5.
             button=getattr(event,"num",None)
             if button in (4,5):
-                pixels=-48 if button==4 else 48
+                pixels=-64 if button==4 else 64
             else:
                 delta=getattr(event,"delta",0)
                 if not delta:return "break"
-                scale=12 if canvas.tk.call("tk","windowingsystem")=="aqua" else 48/120
+                scale=12 if canvas.tk.call("tk","windowingsystem")=="aqua" else 64/120
                 amount=canvas._wheel_remainder-delta*scale
                 pixels=int(amount)
                 canvas._wheel_remainder=amount-pixels
@@ -97,21 +163,18 @@ def attach_scroll(canvas, body):
         canvas._scroll_handlers=(wheel,page,reveal)
     wheel,page,reveal=canvas._scroll_handlers
     def visit(w):
-        # Nested scrolling controls retain their own native navigation.
         if isinstance(w,(tk.Listbox,tk.Text,ttk.Treeview,tk.Scrollbar,ttk.Scrollbar)):
             return
-        if w is not canvas and getattr(w,"_scroll_ready",False):
-            return
+        if w is not canvas and getattr(w,"_scroll_ready",False):return
         if getattr(w,"_scroll_owner",None) is not canvas:
             w._scroll_owner=canvas
-            for sequence in ("<MouseWheel>","<Button-4>","<Button-5>"):
-                w.bind(sequence,wheel,add="+")
             for sequence in ("<Prior>","<Next>"):
                 if not w.bind(sequence) and not isinstance(w,(tk.Entry,ttk.Entry,ttk.Combobox,tk.Spinbox,ttk.Spinbox,tk.Scale,ttk.Scale)):
                     w.bind(sequence,page,add="+")
             if w is not canvas:w.bind("<FocusIn>",reveal,add="+")
         for child in w.winfo_children():visit(child)
     visit(canvas)
+    _wheel_router(canvas.winfo_toplevel())(canvas)
 
 
 class Sheet:

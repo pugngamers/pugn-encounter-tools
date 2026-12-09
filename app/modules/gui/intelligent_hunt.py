@@ -646,6 +646,10 @@ def open_dialog(parent, preset=None, automatic=False):
         width,height=place_window(win,(680,850),parent)
         win.minsize(min(520,width),min(340,height))
         win.grab_set()
+        # Take focus away from the emulator so Windows can deliver wheel
+        # messages to this modal even before a field is clicked.
+        win.focus_set()
+        attach_scroll(scroll,form)  # include footer controls in the local wheel route
         if automatic:win.after(100,start)
         parent.wait_window(win)
     finally:
