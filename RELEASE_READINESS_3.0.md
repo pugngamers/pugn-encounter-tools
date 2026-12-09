@@ -21,3 +21,5 @@ Feature freeze: B79.11 (7cbd0b9a9ad7c11ddbe9d041374f1a3c13886d4c). The maintaine
 ## Release status
 
 B80 RC1 staging only. No release, tag, signed feed or production update is authorized by this commit. Stable channel remains unchanged.
+
+- The first merged workflow (963c185, run 48287034795) failed before execution because the installer test regex suffix was corrupted by a string replacement. Restored the B79.11 workflow and inserted the installer steps literally, verifying the complete block and unchanged reference job. No gameplay changes.
