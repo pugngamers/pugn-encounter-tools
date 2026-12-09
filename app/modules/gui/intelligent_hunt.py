@@ -11,6 +11,31 @@ from responsive_ui import attach_scroll, touch_styles, place_window
 
 from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
 
+def search_metrics(line,horizon,attempt_limit):
+    """Parse actual native counters; ETA is for the frame ceiling, not a catch."""
+    fields=dict(part.split("=",1) for part in line.split()[1:] if "=" in part)
+    try:
+        delay=max(0,int(fields["idle_delay"]))
+        elapsed=max(0.0,float(fields["seconds"]))
+        attempts=max(0,int(fields["native_attempts"]))
+        eligible=max(0,int(fields["eligible_delays"]))
+        filtered=max(0,int(fields["filtered_delays"]))
+        queued=max(0,int(fields.get("queued",0)))
+        rate=delay/elapsed if elapsed>0 else 0.0
+        return {"delay":delay,"attempts":attempts,"eligible":eligible,"filtered":filtered,
+                "queued":queued,"rate":rate,"percent":min(100,100*delay/max(1,horizon)),
+                "attempt_percent":min(100,100*attempts/max(1,attempt_limit)),
+                "eta":max(0,horizon-delay)/rate if rate>0 else None,
+                "mode":fields.get("idle_mode","unknown"),
+                "next_gap":int(fields["next_window_rng_gap"]) if fields.get("next_window_rng_gap","").isdigit() else None}
+    except (KeyError,ValueError,OverflowError):return None
+
+def duration_text(seconds):
+    if seconds is None:return "—"
+    seconds=max(0,int(seconds))
+    hours,remaining=divmod(seconds,3600);minutes,secs=divmod(remaining,60)
+    return f"{hours}h {minutes:02d}m" if hours else f"{minutes}m {secs:02d}s"
+
 # Display order deliberately matches the command and existing preset format.
 IV_LABELS=("HP","Attack","Defense","Sp. Attack","Sp. Defense","Speed")
 NATURE_CHOICES=("Any",)+NATURES[:-1]
@@ -421,7 +446,14 @@ def open_dialog(parent, preset=None, automatic=False):
         balanced=tk.BooleanVar(win,value=bool(preset.get("balanced",True)))
         auto_catch=tk.BooleanVar(win,value=bool(preset.get("auto_catch",False)))
         repeat=tk.StringVar(win,value=str(preset.get("repeat","1")))
-        ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).grid(row=15,column=0,columnspan=2,sticky="w",padx=8)
+        performance=ttk.Frame(form)
+        performance.grid(row=15,column=0,columnspan=2,sticky="ew",padx=8)
+        ttk.Checkbutton(performance,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).pack(anchor="w")
+        presets=ttk.Frame(performance);presets.pack(anchor="w",pady=2)
+        def performance_preset(cap,is_balanced):
+            values["workers"].set(str(cap));balanced.set(is_balanced)
+        for label,cap,is_balanced in (("Maximum",0,False),("Balanced",0,True),("Low power",2,True)):
+            ttk.Button(presets,text=label,command=lambda c=cap,b=is_balanced:performance_preset(c,b)).pack(side="left",padx=(0,5))
         ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Auto load, catch and save (wild; balls only)",variable=auto_catch).grid(row=16,column=0,columnspan=2,sticky="w",padx=8)
         ttk.Label(form,style="Intelligent.TLabel",text="Maximum captures this session (1-10)").grid(row=17,column=0,sticky="w",padx=8)
         ttk.Entry(form,textvariable=repeat,width=8).grid(row=17,column=1,sticky="w",padx=8)
@@ -432,7 +464,20 @@ def open_dialog(parent, preset=None, automatic=False):
         status=tk.StringVar(win,value="Choose Start. Original game and battery save are not modified by searching.")
         ttk.Label(footer,style="Intelligent.TLabel",textvariable=status,wraplength=550).grid(row=1,column=0,padx=8,pady=8,sticky="w")
         dashboard=tk.StringVar(win,value="Ready")
-        ttk.Label(footer,style="Intelligent.TLabel",textvariable=dashboard,wraplength=550).grid(row=0,column=0,sticky="w",padx=8)
+        metrics_panel=ttk.Frame(footer);metrics_panel.grid(row=0,column=0,sticky="ew",padx=8)
+        metrics_panel.columnconfigure(0,weight=1)
+        ttk.Label(metrics_panel,style="Intelligent.TLabel",textvariable=dashboard,wraplength=600).grid(row=0,column=0,sticky="w")
+        progress_value=tk.DoubleVar(win,value=0)
+        ttk.Progressbar(metrics_panel,maximum=100,variable=progress_value).grid(row=1,column=0,sticky="ew",pady=(4,2))
+        metrics_text=tk.StringVar(win,value="Idle frames: — | Native attempts: —")
+        ttk.Label(metrics_panel,style="Intelligent.TLabel",textvariable=metrics_text,wraplength=600).grid(row=2,column=0,sticky="w")
+        detail_text=tk.StringVar(win,value="")
+        detail_visible=tk.BooleanVar(win,value=False)
+        detail=ttk.Label(metrics_panel,style="Intelligent.TLabel",textvariable=detail_text,wraplength=600)
+        def toggle_details():
+            if detail_visible.get():detail.grid(row=4,column=0,sticky="w")
+            else:detail.grid_remove()
+        ttk.Checkbutton(metrics_panel,text="Advanced diagnostics",variable=detail_visible,command=toggle_details).grid(row=3,column=0,sticky="w")
         result={}
         def settings_snapshot():
             return {**{k:v.get() for k,v in values.items()},"balanced":balanced.get(),"auto_catch":auto_catch.get(),"repeat":repeat.get()}
@@ -450,10 +495,19 @@ def open_dialog(parent, preset=None, automatic=False):
                     with open(result["log"],"rb") as f:
                         f.seek(max(0,os.fstat(f.fileno()).st_size-4096))
                         lines=f.read().decode("utf-8",errors="replace").splitlines()
-                    if lines: status.set(lines[-1][:350])
+                    if lines:detail_text.set(lines[-1][:350])
                     for line in lines:
-                        if line.startswith(("WILD_POOL_SELECTED","WILD_SEARCH_PROGRESS","WILD_LONG_REPLAY_PROGRESS")):
+                        if line.startswith("WILD_POOL_SELECTED"):result["pool_line"]=line
+                        if line.startswith("WILD_SEARCH_PROGRESS"):
                             result["progress"]=line
+                            m=search_metrics(line,int(result["settings"]["horizon"]),int(result["settings"]["attempts"]))
+                            if m is not None:result["metrics"]=m
+                        if line.startswith("WILD_LONG_REPLAY_PROGRESS"):result["replay_line"]=line
+                    last_line=lines[-1] if lines else ""
+                    if last_line.startswith(("WILD_TARGET_CANDIDATE","WILD_TARGET_TRACE","WILD_LONG_REPLAY_PROGRESS","WILD_VERIFY_TIMING","TARGET_RELOAD")):
+                        status.set("Verifying candidate with native replay; no capture until verification succeeds.")
+                    elif "metrics" in result:status.set("Searching for a qualifying encounter. Stops at first verified match.")
+                    else:status.set("Preparing search: calibration, indexing and worker selection.")
                     usage=""
                     try:
                         meter=result.get("meter")
@@ -461,7 +515,14 @@ def open_dialog(parent, preset=None, automatic=False):
                             cpu=meter.cpu_percent(None)/max(1,os.cpu_count() or 1)
                             usage=f" | CPU {cpu:.0f}% of host | {meter.memory_info().rss/1048576:.0f} MiB"
                     except Exception:pass
-                    dashboard.set(f"Elapsed {time.monotonic()-result['started']:.1f}s"+usage+" | "+result.get("progress","Calibrating / indexing")[:220])
+                    dashboard.set(f"Elapsed {duration_text(time.monotonic()-result['started'])}"+usage)
+                    m=result.get("metrics")
+                    if m:
+                        progress_value.set(m["percent"])
+                        metrics_text.set(f"{m['rate']:,.0f} idle FPS | {m['delay']:,} frames ({m['percent']:.2f}%) | {m['attempts']:,} attempts ({m['attempt_percent']:.2f}%)\n"
+                            f"Eligible {m['eligible']:,} | Rejected {m['filtered']:,} | Queued {m['queued']:,} | {m['mode']}\n"
+                            f"Frame ceiling ETA: {duration_text(m['eta'])} (not catch ETA)"+
+                            (f" | Next indexed window: {m['next_gap']:,} RNG draws away" if m["next_gap"] is not None else ""))
                 except OSError: pass
                 win.after(250,poll)
                 return
@@ -512,6 +573,10 @@ def open_dialog(parent, preset=None, automatic=False):
                 if exe.name.lower()!=name.lower() or not exe.is_file():
                     raise ValueError(f"Select the matching native engine: {name}")
                 result.clear()
+                progress_value.set(0)
+                metrics_text.set("Idle frames: — | Native attempts: —")
+                detail_text.set("")
+                dashboard.set("Preparing search")
                 load.configure(state="disabled")
                 root=profile.path/"intelligent_hunts"
                 root.mkdir(exist_ok=True)

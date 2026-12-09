@@ -67,7 +67,26 @@ def _wheel_router(top):
         try:
             # Windows may address wheel messages to the focused control or the
             # toplevel, not the widget beneath the touchpad pointer.
-            target=top.winfo_containing(event.x_root,event.y_root)
+            x,y=event.x_root,event.y_root
+            def contains(w):
+                return visible(w) and w.winfo_rootx()<=x<w.winfo_rootx()+w.winfo_width() and w.winfo_rooty()<=y<w.winfo_rooty()+w.winfo_height()
+            target=top.winfo_containing(x,y)
+            # Embedded canvas windows can be reported as the canvas itself by
+            # Tk, particularly with a modal grab. Walk the visible child
+            # geometry for native scrolling controls before routing the page.
+            if contains(top):
+                def nested(w):
+                    if not contains(w):return None
+                    if isinstance(w,(tk.Listbox,tk.Text,ttk.Treeview)):return w
+                    for child in reversed(w.winfo_children()):
+                        if child.winfo_toplevel()==top:
+                            hit=nested(child)
+                            if hit is not None:return hit
+                    return None
+                for canvas in canvases:
+                    if contains(canvas):
+                        hit=nested(canvas)
+                        if hit is not None:target=hit;break
             if target is None or target.winfo_toplevel()!=top:
                 target=event.widget if isinstance(event.widget,tk.Misc) and event.widget.winfo_toplevel()==top else None
             if target is None:return None
@@ -119,6 +138,7 @@ def _wheel_router(top):
             top.unbind_class(tag,sequence)
         canvases.clear()
     top.bind("<Destroy>",cleanup,add="+")
+    top._wheel_dispatch=route
     top._wheel_route=register
     return register
 

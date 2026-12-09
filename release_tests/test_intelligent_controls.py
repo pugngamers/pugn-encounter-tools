@@ -18,8 +18,10 @@ class Controls(unittest.TestCase):
         from responsive_ui import attach_scroll
         root=tk.Tk()
         try:
+            root.withdraw()
+            global_wheel=root.bind_all("<MouseWheel>")
             win=tk.Toplevel(root)
-            canvas=tk.Canvas(win,width=280,height=120)
+            canvas=tk.Canvas(win,width=280,height=180)
             canvas.pack()
             body=ttk.Frame(canvas)
             canvas.create_window(0,0,window=body,anchor="nw")
@@ -56,7 +58,11 @@ class Controls(unittest.TestCase):
             self.assertAlmostEqual(canvas.canvasy(0)-before,64,delta=2)
             canvas.yview_moveto(0);root.update()
             old=lst.yview()
-            wheel(win,lst)
+            # Verify the pointer router directly as well as actual Tk wheel
+            # delivery; synthetic X11 focus events can rewrite root coordinates.
+            win._wheel_dispatch(SimpleNamespace(widget=win,x_root=lst.winfo_rootx()+8,
+                y_root=lst.winfo_rooty()+8,delta=-120,num=None))
+            root.update()
             self.assertGreater(lst.yview()[0],old[0])
             self.assertAlmostEqual(canvas.canvasy(0),before,delta=2)
             self.assertIsNone(getattr(lst,"_scroll_owner",None))
@@ -66,8 +72,17 @@ class Controls(unittest.TestCase):
             win.destroy()
             root.update()
             # No global wheel binding or routing to a destroyed window.
-            self.assertFalse(root.bind_all("<MouseWheel>"))
+            self.assertEqual(root.bind_all("<MouseWheel>"),global_wheel)
         finally:root.destroy()
+    def test_dashboard_metrics(self):
+        line="WILD_SEARCH_PROGRESS idle_delay=3000 eligible_delays=2 filtered_delays=2999 native_attempts=4 queued=1 idle_mode=headless seconds=1.5 next_window_rng_gap=800"
+        m=gui.search_metrics(line,12000,8192)
+        self.assertEqual(m["rate"],2000)
+        self.assertEqual(m["percent"],25)
+        self.assertEqual(m["eta"],4.5)
+        self.assertEqual(m["next_gap"],800)
+        self.assertEqual(m["attempts"],4)
+        self.assertIsNone(gui.search_metrics("partial",12000,8192))
     def test_rom_routing(self):
         with patch.object(gui.Path,"read_bytes",return_value=bytes(16*1024*1024)):
             for checksum,wanted in ((gui.FIRERED,("wild","starter")),(gui.FIRERED_V10,("starter",)),(123,())):

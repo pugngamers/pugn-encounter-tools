@@ -593,33 +593,45 @@ static bool strict_trace(const InstructionForecast& f){
 // B70: opt into headless idle only after exact serialized checkpoints and
 // per-frame game/RNG parity against the original rendered path. Existing
 // independent full replay and target verification remain mandatory.
+static const char* idle_mode_name(int mode){return mode==-1?"headless":mode==7?"frameskip7":"rendered";}
 static int select_idle_mode(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
         const std::vector<uint8_t>& bios,U horizon,bool direct){
     if(direct||horizon<65536u)return 0;
-    Instance full(rom,0,state,bios,true),headless(rom,-1,state,bios,true);
-    auto* a=full.core;auto* b=headless.core;
-    std::vector<uint8_t> x(a->stateSize(a)),y(b->stateSize(b));
-    double fullSeconds=0,headlessSeconds=0;
-    bool parity=x.size()==y.size();
-    for(U delay=0;parity&&delay<=1024u;++delay){
-        if(delay){
-            auto t=Clock::now();full.frame();
-            fullSeconds+=std::chrono::duration<double>(Clock::now()-t).count();
-            t=Clock::now();headless.frame();
-            headlessSeconds+=std::chrono::duration<double>(Clock::now()-t).count();
+    // Compare each candidate with an independent rendered core. No native
+    // frame skipping: frameskip7 suppresses video output, not CPU execution.
+    int selected=0;double bestRatio=1.0;
+    for(int mode:{-1,7}){
+        Instance full(rom,0,state,bios,true),candidateCore(rom,mode,state,bios,true);
+        auto* a=full.core;auto* b=candidateCore.core;
+        std::vector<uint8_t> x(a->stateSize(a)),y(b->stateSize(b));
+        double fullSeconds=0,candidateSeconds=0;
+        bool parity=x.size()==y.size();
+        for(U delay=0;parity&&delay<=1024u;++delay){
+            if(delay){
+                auto t=Clock::now();
+                if(delay&1u){
+                    full.frame();fullSeconds+=std::chrono::duration<double>(Clock::now()-t).count();
+                    t=Clock::now();candidateCore.frame();candidateSeconds+=std::chrono::duration<double>(Clock::now()-t).count();
+                }else{
+                    candidateCore.frame();candidateSeconds+=std::chrono::duration<double>(Clock::now()-t).count();
+                    t=Clock::now();full.frame();fullSeconds+=std::chrono::duration<double>(Clock::now()-t).count();
+                }
+            }
+            parity=a->rawRead32(a,starter42::rngAddr,0)==b->rawRead32(b,starter42::rngAddr,0)
+                &&a->rawRead32(a,encAddr,0)==b->rawRead32(b,encAddr,0)
+                &&battle(a)==battle(b)&&field(a)==field(b);
+            if(parity&&(delay==0u||delay==3u||delay==47u||delay==256u||delay==1024u)){
+                require(a->saveState(a,x.data())&&b->saveState(b,y.data()),"idle mode calibration snapshot failed");
+                parity=x==y;
+            }
         }
-        parity=a->rawRead32(a,starter42::rngAddr,0)==b->rawRead32(b,starter42::rngAddr,0)
-            &&a->rawRead32(a,encAddr,0)==b->rawRead32(b,encAddr,0)
-            &&battle(a)==battle(b)&&field(a)==field(b);
-        if(parity&&(delay==0u||delay==3u||delay==47u||delay==256u||delay==1024u)){
-            require(a->saveState(a,x.data())&&b->saveState(b,y.data()),"idle mode calibration snapshot failed");
-            parity=x==y;
-        }
+        double ratio=fullSeconds>0?candidateSeconds/fullSeconds:1.0;
+        if(parity&&candidateSeconds>0&&ratio<bestRatio*0.97){selected=mode;bestRatio=ratio;}
+        std::cout<<"WILD_IDLE_BENCH mode="<<idle_mode_name(mode)<<" parity="<<parity
+            <<" rendered_seconds="<<fullSeconds<<" candidate_seconds="<<candidateSeconds<<" ratio="<<ratio<<std::endl;
     }
-    bool fast=parity&&headlessSeconds>0&&headlessSeconds<fullSeconds*0.97;
-    std::cout<<"WILD_IDLE_MODE parity="<<parity<<" rendered_seconds="<<fullSeconds
-        <<" headless_seconds="<<headlessSeconds<<" selected="<<(fast?"headless":"rendered")<<std::endl;
-    return fast?-1:0;
+    std::cout<<"WILD_IDLE_MODE selected="<<idle_mode_name(selected)<<" ratio="<<bestRatio<<std::endl;
+    return selected;
 }
 static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
         const std::vector<uint8_t>& bios,U axis,U ot,const SearchOptions& opt){
@@ -916,9 +928,15 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         if(!pendingJobs.empty()&&(!attemptHere||delay-pendingJobs.front().delay>=64u))flush();
         if(tested+pendingJobs.size()>=opt.attemptLimit||delay==opt.horizon||(direct&&delay==opt.replayDelay))flush();
         if((delay%2048u)==0u||verified||invalid||tested>=opt.attemptLimit){
+            std::string nextGap="unknown";
+            if(opt.shinyOnly&&shinyFirst<offsets.size()){
+                U nextOffset=offsets[shinyFirst];
+                nextGap=std::to_string(nextOffset>idle.draws+window?nextOffset-idle.draws-window:0u);
+            }
             std::cout<<"WILD_SEARCH_PROGRESS idle_delay="<<delay<<" eligible_delays="<<eligible<<" filtered_delays="<<filtered
                 <<" native_attempts="<<tested<<" queued="<<pendingJobs.size()<<" observed="<<observed<<" outside_window_or_ambiguous="<<outside
-                <<" rng_draws="<<idle.draws<<" idle_mode="<<(idleMode==-1?"headless":"rendered")
+                <<" rng_draws="<<idle.draws<<" idle_mode="<<idle_mode_name(idleMode)
+                <<" next_window_rng_gap="<<nextGap
                 <<" seconds="<<std::chrono::duration<double>(Clock::now()-begin).count()<<std::endl;
         }
         if(verified||invalid||tested>=opt.attemptLimit||(direct&&delay==opt.replayDelay))break;
