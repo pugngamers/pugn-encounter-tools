@@ -1,5 +1,5 @@
-// B49 FireRed English v1.1 native wild encounter observation.
-// Addresses checked against revision-1 symbols; no RNG or game memory writes.
+// Native wild encounter observation: English FireRed and LeafGreen v1.1.
+// Shared addresses checked against both revision-1 symbol maps; no RNG or game memory writes.
 namespace wild49 {
 using starter42::U;using starter42::Mon;using starter42::Pair;
 constexpr U maxWildAttempts=4194304u,maxWildHorizon=67108864u;
@@ -277,7 +277,7 @@ static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const 
         if(aligned&&cpu->cycles>=cpu->nextEvent){++out.eventCalls;cpu->irqh.processEvents(cpu);continue;}
         if(!cpu->halted&&cpu->cycles<cpu->nextEvent&&cpu->executionMode==MODE_THUMB){
             U pc=U(cpu->gprs[15])-2u;
-            // FireRed v1.1 function entry, thumb AAPCS stack argument #5.
+            // FRLG v1.1 function entry, thumb AAPCS stack argument #5.
             if(pc==0x0803ddacu){++out.entryPcSeen;if(U(cpu->gprs[0])!=enemyAddr)++out.wrongPointer;}
             if(!out.entry&&pc==0x0803ddacu&&U(cpu->gprs[0])==enemyAddr){
                 out.entry=true;out.entryFrame=frame;
@@ -967,14 +967,15 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
 }
 static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::vector<uint8_t>& bios,U axis,const SearchOptions& options){
     self_test();
-    require(rom.size()==16u*1024u*1024u&&starter42::crc(rom)==0x84ee4776u,"B49 wild probe requires clean English FireRed v1.1");
+    const U hash=starter42::crc(rom);
+    require(rom.size()==16u*1024u*1024u&&starter42::supports_wild(hash),"Wild probe requires clean English FireRed or LeafGreen v1.1");
     require(!state.empty(),"wild probe requires raw overworld checkpoint");
     check_limits(options);
     require(options.profile.nature<=25u&&options.minimumTotal<=186u&&options.gender<=3u&&options.genderRatio<=255u&&options.abilitySlot<=2u,"invalid wild profile");
     require((!options.gender&&options.abilitySlot==2u)||options.species,"gender/ability filters require a specific species");
     for(U i=0;i<6u;++i)require(options.profile.minimum[i]<=options.profile.maximum[i]&&options.profile.maximum[i]<=31u,"invalid wild IV range");
     std::cout<<"WILD_CHECKPOINT bytes="<<state.size()<<" crc32="<<std::hex<<std::setw(8)<<std::setfill('0')<<starter42::crc(state)<<std::dec<<std::setfill(' ')<<std::endl;
-    std::cout<<"WILD_PROBE B68 FireRed v1.1 verified local encounter checkpoint export, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
+    std::cout<<"WILD_PROBE B68 "<<starter42::rom_name(hash)<<" verified local encounter checkpoint export, axis="<<(axis?"vertical":"horizontal")<<" (replay-assisted prospective generation test, not input timing prediction)"<<std::endl;
     constexpr const char* names[]={"H1_lowhigh","H1_highlow","H2_lowhigh","H2_highlow","H4_lowhigh","H4_highlow"};
     U observed=0,repeated=0,correlated=0,encContinuous=0;std::vector<Mon> unique;
     std::array<U,6> totals{};

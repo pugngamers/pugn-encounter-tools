@@ -107,8 +107,8 @@ class Controls(unittest.TestCase):
         self.assertIsNone(gui.search_metrics("partial",12000,8192))
     def test_rom_routing(self):
         with patch.object(gui.Path,"read_bytes",return_value=bytes(16*1024*1024)):
-            for checksum,wanted in ((gui.FIRERED,("wild","starter")),(gui.FIRERED_V10,("starter",)),(123,())):
-                with patch.object(gui,"crc32",return_value=checksum):
+            for checksum,wanted in ((gui.FIRERED,("wild","starter")),(gui.FIRERED_V10,("starter",)),(gui.LEAFGREEN,("wild","starter")),(123,())):
+                with patch("intelligent_hunt.crc32",return_value=checksum):
                     self.assertEqual(gui.supported_hunt_modes("test.gba"),wanted)
         with patch.object(gui.Path,"read_bytes",return_value=b"small"):
             self.assertEqual(gui.supported_hunt_modes("test.gba"),())

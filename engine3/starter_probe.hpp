@@ -1,9 +1,18 @@
-// B42 read-only FireRed USA v1.0 starter observation and prospective timing probe.
+// Read-only English FireRed v1.0/v1.1 and LeafGreen v1.1 starter observation and timing probe.
 // Included by frame_bench.cpp after Instance; no independent game writes.
 namespace starter42 {
 using U=uint32_t;
 constexpr U rngAddr=0x03005000u,partyAddr=0x02024284u,countAddr=0x02024029u;
 constexpr U ivMask=0x3fffffffu;
+// Exact ROM identities; matching FR/LG v1.1 symbols do not waive runtime calibration.
+constexpr U fireRed10=0xdd88761cu,fireRed11=0x84ee4776u,leafGreen11=0xdaffececu;
+static constexpr bool supports_starter(U hash){return hash==fireRed10||hash==fireRed11||hash==leafGreen11;}
+static constexpr bool supports_wild(U hash){return hash==fireRed11||hash==leafGreen11;}
+static constexpr const char* rom_name(U hash){return hash==fireRed10?"FireRed v1.0":hash==fireRed11?"FireRed v1.1":hash==leafGreen11?"LeafGreen v1.1":"Unsupported";}
+static_assert(supports_starter(fireRed10)&&!supports_wild(fireRed10),"FireRed v1.0 remains starter-only");
+static_assert(supports_starter(fireRed11)&&supports_wild(fireRed11),"FireRed v1.1 regression");
+static_assert(supports_starter(leafGreen11)&&supports_wild(leafGreen11),"LeafGreen v1.1 routing");
+static_assert(!supports_starter(0u)&&!supports_wild(0u),"Unknown ROM must be rejected");
 static U next(U x){return x*0x41c64e6du+0x6073u;}
 static U crc(const std::vector<uint8_t>& bytes){
     U c=0xffffffffu;
@@ -261,12 +270,12 @@ static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
 }
 static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::vector<uint8_t>& bios,const HuntProfile& profile,const std::filesystem::path& outputDir={}){
     self_test();
-    require(rom.size()==16u*1024u*1024u,"FireRed ROM must be 16 MiB");
+    require(rom.size()==16u*1024u*1024u,"Supported FRLG ROM must be 16 MiB");
     const U hash=crc(rom);
-    require(hash==0xdd88761cu||hash==0x84ee4776u,"Requires unmodified English FireRed v1.0 or v1.1 (CRC32 DD88761C or 84EE4776)");
+    require(supports_starter(hash),"Requires clean English FireRed v1.0/v1.1 or LeafGreen v1.1 (CRC32 DD88761C, 84EE4776, DAFFECEC)");
     require(!state.empty(),"B42 requires raw native checkpoint at starter confirmation");
     std::cout<<"STARTER_PROBE B48 native execution mode parity and cost-aware target selection\n";
-    std::cout<<"STARTER_ROM revision="<<(hash==0xdd88761cu?"1.0":"1.1")<<std::endl;
+    std::cout<<"STARTER_ROM revision="<<(hash==fireRed10?"1.0":"1.1")<<" game="<<rom_name(hash)<<std::endl;
     U observed=0,matched=0,repeated=0,forecasts=0,forecastMatches=0,baseOffset=0;
     Trial root{};bool calibrated=false;std::vector<Mon> unique;
     auto replay=[&](const Trial& t,const Trial& r){

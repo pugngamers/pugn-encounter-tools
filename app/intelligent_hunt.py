@@ -7,6 +7,16 @@ MAX_WILD_ATTEMPTS = 4194304
 MAX_WILD_HORIZON = 67108864
 FIRERED = 0x84EE4776
 FIRERED_V10 = 0xDD88761C
+LEAFGREEN = 0xDAFFECEC
+ROM_HUNT_MODES = {
+    FIRERED: ("wild", "starter"),
+    FIRERED_V10: ("starter",),
+    LEAFGREEN: ("wild", "starter"),
+}
+
+def rom_hunt_modes(rom):
+    """Exact English retail revision identities; unknown hacks fail closed."""
+    return ROM_HUNT_MODES.get(crc32(rom), ()) if len(rom)==16*1024*1024 else ()
 ENGINE_NAMES = {0x59FE2303: 'pugn_frame_bench.exe', 0x5A262303: 'pugn_frame_bench_0102.exe'}
 
 def engine_name(source):
@@ -22,13 +32,13 @@ def crc32(data):
     return zlib.crc32(data) & 0xffffffff
 
 def check_source(rom, source, mode):
-    allowed = (FIRERED, FIRERED_V10) if mode == "starter" else (FIRERED,)
-    if mode not in ("starter", "wild") or len(rom) != 16*1024*1024 or crc32(rom) not in allowed:
-        raise ValueError("This intelligent mode requires a supported clean English FireRed ROM.")
-    if len(source) != STATE_SIZE or int.from_bytes(source[8:12], "little") != crc32(rom):
+    if mode not in rom_hunt_modes(rom):
+        raise ValueError("This intelligent mode requires a supported clean English FireRed or LeafGreen ROM.")
+    checksum=crc32(rom)
+    if len(source) != STATE_SIZE or int.from_bytes(source[8:12], "little") != checksum:
         raise ValueError("The current emulator does not provide a compatible raw state.")
     engine_name(source)
-    return crc32(rom)
+    return checksum
 
 def integer(value, low, high, name):
     try:

@@ -6,6 +6,21 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
 from intelligent_hunt import command, crc32, verify_result, STATE_SIZE, engine_name, report_identity, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON
 
 class IntelligentHuntTests(unittest.TestCase):
+    def test_frlg_rom_state_routing(self):
+        from unittest.mock import patch
+        from intelligent_hunt import check_source,rom_hunt_modes,FIRERED,FIRERED_V10,LEAFGREEN
+        rom=bytes(16*1024*1024)
+        for checksum,modes in ((FIRERED,("wild","starter")),(FIRERED_V10,("starter",)),(LEAFGREEN,("wild","starter")),(0x12345678,())):
+            with patch("intelligent_hunt.crc32",return_value=checksum):
+                self.assertEqual(rom_hunt_modes(rom),modes)
+                for bios in (0x59fe2303,0x5a262303):
+                    source=(0x01000007).to_bytes(4,"little")+bios.to_bytes(4,"little")+checksum.to_bytes(4,"little")+bytes(STATE_SIZE-12)
+                    for mode in ("wild","starter","fish"):
+                        if mode in modes:self.assertEqual(check_source(rom,source,mode),checksum)
+                        else:
+                            with self.assertRaises(ValueError):check_source(rom,source,mode)
+                    with self.assertRaises(ValueError):check_source(rom,source[:8]+(checksum^1).to_bytes(4,"little")+source[12:],"starter")
+        self.assertEqual(rom_hunt_modes(b"short"),())
     def test_engine_selection(self):
         for bios,name in ((0x5a262303,"pugn_frame_bench_0102.exe"),(0x59fe2303,"pugn_frame_bench.exe")):
             source=(0x01000007).to_bytes(4,"little")+bios.to_bytes(4,"little")+bytes(STATE_SIZE-8)

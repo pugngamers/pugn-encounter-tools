@@ -1,4 +1,4 @@
-"""Opt-in FireRed intelligent hunt dialog. Runs on the GUI thread between frames."""
+"""Opt-in FRLG intelligent hunt dialog. Runs on the GUI thread between frames."""
 from pathlib import Path
 import os
 import json
@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from responsive_ui import attach_scroll, touch_styles, place_window, design_palette, listbox_design, UIModeControl, ui_mode_variable
 
-from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
+from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, LEAFGREEN, rom_hunt_modes, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
 
 def search_metrics(line,horizon,attempt_limit):
     """Parse actual native counters; ETA is for the frame ceiling, not a catch."""
@@ -421,11 +421,7 @@ class HuntSections:
 def supported_hunt_modes(rom_path):
     """Exact ROM bytes, not filename or game title, decide routing."""
     try:
-        data=Path(rom_path).read_bytes()
-        if len(data)!=16*1024*1024:return ()
-        crc=crc32(data)
-        if crc==FIRERED:return ("wild","starter")
-        if crc==FIRERED_V10:return ("starter",)
+        return rom_hunt_modes(Path(rom_path).read_bytes())
     except (OSError,TypeError,ValueError):pass
     return ()
 
@@ -466,7 +462,9 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
     try:
         win = tk.Toplevel(parent)
         win.withdraw()
-        win.title("Intelligent Hunt — FireRed")
+        rom_checksum=crc32(Path(profile.rom.file).read_bytes())
+        game_name="LeafGreen" if rom_checksum==LEAFGREEN else "FireRed"
+        win.title(f"Intelligent Hunt — {game_name}")
         win.transient(parent)
         touch_styles(win)
         style=ttk.Style(win)
@@ -479,6 +477,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         win.rowconfigure(1,weight=1)
         header=ttk.Frame(win,padding=(12,8,12,3));header.grid(row=0,column=0,sticky="ew")
         ttk.Label(header,text="Intelligent Hunt",style="Title.TLabel").pack(anchor="w")
+        if rom_checksum==LEAFGREEN:
+            ttk.Label(header,text="LeafGreen v1.1 · Development compatibility preview",style="Muted.TLabel",wraplength=480).pack(anchor="w")
         mode_hint=tk.StringVar(win)
         ttk.Label(header,textvariable=mode_hint,style="Muted.TLabel",wraplength=480).pack(anchor="w",pady=(2,6))
         ui_mode=ui_mode_variable(win)
