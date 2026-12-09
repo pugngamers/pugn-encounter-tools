@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python -m py_compile app/modules/gui/intelligent_hunt.py app/modules/gui/emulator_controls.py engine3/Apply-B79.py
+      - run: python -m py_compile app/modules/gui/intelligent_hunt.py app/modules/gui/emulator_controls.py app/modules/gui/emulator_screen.py app/pokebot.py app/turbo_common.py app/cloud_save.py engine3/Apply-B79.py build_release.py
       - run: python -m unittest discover -s release_tests -p test_intelligent_hunt.py -v
       - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk
       - run: xvfb-run -a /usr/bin/python3 -m unittest discover -s release_tests -p test_intelligent_controls.py -v
@@ -126,15 +126,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B79-hunt-queue-upgrade
+          name: PugN-3.0-B79-team-and-instances-upgrade
           path: dist-upgrade/*
           retention-days: 14
       - name: Package development UI overlay
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-ui/app/modules/gui,dist-ui/app/intelligent_engine | Out-Null
-          Copy-Item app/intelligent_hunt.py,app/responsive_ui.py dist-ui/app/
-          Copy-Item app/modules/gui/intelligent_hunt.py,app/modules/gui/emulator_controls.py,app/modules/gui/__init__.py,app/modules/gui/load_state_window.py,app/modules/gui/multi_select_window.py,app/modules/gui/debug_edit_item_bag.py,app/modules/gui/debug_edit_pokedex.py dist-ui/app/modules/gui/
+          Copy-Item app/intelligent_hunt.py,app/responsive_ui.py,app/turbo_common.py,app/pokebot.py,app/cloud_save.py dist-ui/app/
+          Copy-Item app/modules/gui/intelligent_hunt.py,app/modules/gui/emulator_controls.py,app/modules/gui/emulator_screen.py,app/modules/gui/__init__.py,app/modules/gui/load_state_window.py,app/modules/gui/multi_select_window.py,app/modules/gui/debug_edit_item_bag.py,app/modules/gui/debug_edit_pokedex.py dist-ui/app/modules/gui/
           Copy-Item build-engine3/Release/pugn_frame_bench.exe dist-ui/app/intelligent_engine/
           Copy-Item build-legacy/Release/pugn_frame_bench.exe dist-ui/app/intelligent_engine/pugn_frame_bench_0102.exe
           Copy-Item mgba-legacy/LICENSE dist-ui/app/intelligent_engine/mGBA-0.10.2-LICENSE.txt
@@ -179,87 +179,7 @@ jobs:
           go test -count=1 ./installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PBT_WINDOWS_PROVISION = '1'
-          go test -timeout 30m -count=1 -run '^TestWindows(Provision|UninstallRegistry)OnDisposableRunner
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist-engine3 | Out-Null
-          Copy-Item build-engine3/Release/pugn_rng_probe.exe,engine3/Run-RNG-Benchmark.cmd,engine3/Run-Method1-Benchmark.cmd,engine3/Run-Starter-Probe.cmd,engine3/Run-Wild-Probe.cmd,engine3/Run-Static-Probe.cmd,engine3/Run-Fishing-Probe.cmd,engine3/fishing_probe.hpp,engine3/static_probe.hpp,engine3/wild_probe.hpp,engine3/starter_probe.hpp,engine3/rng_probe.cpp,build-engine3/Release/mixed_main.cso,build-engine3/Release/pugn_compute_bench.exe,build-engine3/Release/thumb_compute.hlsl,build-engine3/Release/thumb_kernel.inc,engine3/README.md,engine3/Run-Benchmark.cmd,engine3/baseline_mgba.py,build-engine3/Release/pugn_frame_bench.exe,engine3/Run-Frame-Baseline.cmd,engine3/Run-ROM-Trace.cmd,engine3/Run-GPU-Replay.cmd,engine3/replay_packet.hpp,engine3/thumb_cpu.hpp,engine3/hybrid_backend.hpp dist-engine3
-          Copy-Item mgba-reference/LICENSE dist-engine3/mGBA-LICENSE.txt
-          Copy-Item engine3/frame_bench.cpp dist-engine3
-      - name: Package and verify isolated development preview
-        shell: pwsh
-        run: |
-          python -m py_compile engine3/build_preview.py engine3/preview_start.py app/cloud_save.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python engine3/build_preview.py --out dist-preview/PugN-B79.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PugN-3.0-B79-isolated-preview
-          path: dist-preview/PugN-B79.zip
-          retention-days: 14
-      - name: Package extended hunt upgrade for existing isolated previews
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist-upgrade | Out-Null
-          Copy-Item engine3/Apply-B79.py dist-upgrade/
-          Copy-Item build-engine3/Release/pugn_frame_bench.exe dist-upgrade/
-          Copy-Item build-legacy/Release/pugn_frame_bench.exe dist-upgrade/pugn_frame_bench_0102.exe
-          python engine3/Apply-B79.py --make-manifest dist-upgrade
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python engine3/Apply-B79.py --test-package dist-upgrade
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PugN-3.0-B79-team-and-instances-upgrade
-          path: dist-upgrade/*
-          retention-days: 14
-      - name: Package development UI overlay
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist-ui/app/modules/gui,dist-ui/app/intelligent_engine | Out-Null
-          Copy-Item app/intelligent_hunt.py,app/responsive_ui.py dist-ui/app/
-          Copy-Item app/modules/gui/intelligent_hunt.py,app/modules/gui/emulator_controls.py,app/modules/gui/__init__.py,app/modules/gui/load_state_window.py,app/modules/gui/multi_select_window.py,app/modules/gui/debug_edit_item_bag.py,app/modules/gui/debug_edit_pokedex.py dist-ui/app/modules/gui/
-          Copy-Item build-engine3/Release/pugn_frame_bench.exe dist-ui/app/intelligent_engine/
-          Copy-Item build-legacy/Release/pugn_frame_bench.exe dist-ui/app/intelligent_engine/pugn_frame_bench_0102.exe
-          Copy-Item mgba-legacy/LICENSE dist-ui/app/intelligent_engine/mGBA-0.10.2-LICENSE.txt
-          Copy-Item mgba-reference/LICENSE dist-ui/app/intelligent_engine/mGBA-LICENSE.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PugN-3.0-B79-development-ui-overlay
-          path: dist-ui/*
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PugN-3.0-B79-Windows-ROM-replay
-          path: dist-engine3/*
-          retention-days: 14
-  reference:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: mgba-emu/mgba
-          ref: 26b7884bc25a5933960f3cdcd98bac1ae14d42e2
-          path: mgba-reference
-          persist-credentials: false
-      - run: cmake -S engine3 -B build-engine3 -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DMGBA_SOURCE="$PWD/mgba-reference"
-      - run: cmake --build build-engine3 --parallel 2
-      - run: ctest --test-dir build-engine3 --output-on-failure
-      - run: build-engine3/pugn_frame_bench --wild-self-test
-      - run: build-engine3/pugn_frame_bench --fish-self-test
-      - name: Native fixture to CPU consecutive replay
-        run: |
-          tmp="$(mktemp)"
-          out="$(mktemp)"
-          trap 'rm -f "$tmp" "$out"' EXIT
-          build-engine3/pugn_frame_bench --self-test --capture-replay "$tmp"
-          build-engine3/pugn_compute_bench --cpu-only --replay "$tmp" --handoff-output "$out"
-          build-engine3/pugn_frame_bench --self-test --verify-handoff "$tmp" --handoff-result "$out" --hybrid-chain --chain-cpu
- -v ./installer
+          go test -timeout 30m -count=1 -run '^TestWindows(Provision|UninstallRegistry)OnDisposableRunner$' -v ./installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
