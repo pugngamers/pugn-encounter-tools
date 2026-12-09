@@ -10,7 +10,7 @@ Feature freeze: B79.11 (7cbd0b9a9ad7c11ddbe9d041374f1a3c13886d4c). The maintaine
 
 ## Staging and validation
 
-- Previous installer-staging runs (including 48282254534) reported failure with no jobs returned by GitHub. Exact server-side cause not established. RC1 adds an explicit narrowly scoped push trigger to start staging on the development branch; existing dispatch is retained. No stable branch changes.
+- Previous installer-staging runs (including 48282254534) reported failure with no jobs returned by GitHub. Exact server-side cause not established. An explicit push trigger was attempted in d93b577 but the standalone workflow again failed before jobs started (48286805633). RC1 consolidates installer staging into the successful hybrid-engine Windows job after its development tests and artifacts, reusing the native binaries. The duplicate standalone workflow is retired from the development branch. No stable branch changes.
 - Installer CI must complete native builds for both mGBA identities, native self-tests, WARP replay, complete Python regressions, external payload verification, and Windows disposable-runner installation/provisioning/uninstall tests.
 - Verify clean Windows first launch and metadata preparation on a physical machine. Test migration from v2.5.91 only on a backed-up disposable profile; verify save collection, settings and profile integrity before and after. Record results.
 - Test ordinary update check and signed update migration on a dedicated test channel before changing any live update feed. The private staging build intentionally emits no signed update manifest and is not a public installer.
