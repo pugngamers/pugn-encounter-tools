@@ -6,6 +6,29 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
 from intelligent_hunt import command, crc32, verify_result, STATE_SIZE, engine_name, report_identity, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON
 
 class IntelligentHuntTests(unittest.TestCase):
+    def test_direct_mode_and_pkhex_gate(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        import json
+        from intelligent_hunt import verify_pkhex
+        self.assertIn("--starter-direct",command("e","r","s","o","starter",direct=True))
+        for mode,shiny in (("wild","1"),("starter","0")):
+            with self.assertRaises(ValueError):command("e","r","s","o",mode,direct=True,shiny_only=shiny)
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp)
+            helper=p/"checker.exe";helper.touch()
+            (p/"verified-starter.pk3").touch()
+            report={"species":"4","pid":"12341234","ot":"0","nature":str(0x12341234%25),"shiny":"1",
+                    **{f"iv{i}":"31" for i in range(6)}}
+            response={"species":4,"pid":0x12341234,"tid":0,"sid":0,"nature":0x12341234%25,"shiny":True,
+                      "ivs":[31]*6,"checksumValid":True,"parsed":True,"legal":True}
+            with patch("subprocess.run",return_value=SimpleNamespace(returncode=0,stdout=json.dumps(response))):
+                self.assertTrue(verify_pkhex(helper,p,report)["legal"])
+            response["ivs"][0]=30
+            with patch("subprocess.run",return_value=SimpleNamespace(returncode=0,stdout=json.dumps(response))):
+                with self.assertRaises(ValueError):verify_pkhex(helper,p,report)
+            with patch("subprocess.run",return_value=SimpleNamespace(returncode=2,stdout="")):
+                with self.assertRaises(ValueError):verify_pkhex(helper,p,report)
     def test_frlg_rom_state_routing(self):
         from unittest.mock import patch
         from intelligent_hunt import check_source,rom_hunt_modes,FIRERED,FIRERED_V10,LEAFGREEN

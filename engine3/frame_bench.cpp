@@ -1499,6 +1499,7 @@ int main(int argc,char** argv) try{
         if(a=="--fish-probe"){fishProbe=true;continue;}
         if(a=="--starter-self-test")return starter42::self_test();
         if(a=="--starter-probe"){starterProbe=true;continue;}
+        if(a=="--starter-direct"){huntProfile.direct=true;customProfile=true;continue;}
         if(a=="--self-test"){self=true;continue;}
         if(a=="--trace"){traceOnly=true;continue;}
         if(a=="--hybrid-chain"){hybridChain=true;continue;}
@@ -1571,6 +1572,7 @@ int main(int argc,char** argv) try{
     if(!targetOutput.empty())require(!std::filesystem::exists(targetOutput),"target export directory already exists; choose a new directory");
     wildOptions.outputDir=targetOutput;
     require(!customProfile||starterProbe,"target options require --starter-probe");
+    require(!huntProfile.direct||(starterProbe&&huntProfile.shinyOnly&&!targetOutput.empty()),"direct mode requires shiny starter and output directory");
     for(unsigned i=0;i<6u;++i)require(huntProfile.minimum[i]<=huntProfile.maximum[i],"IV minimum exceeds maximum");
     require(!wildProbe||(!starterProbe&&!self&&!traceOnly&&replayOutput.empty()&&handoffInput.empty()),"choose standalone wild probe");
     require(!staticProbe||(!wildProbe&&!starterProbe&&!self&&!traceOnly&&replayOutput.empty()&&handoffInput.empty()),"choose standalone static probe");

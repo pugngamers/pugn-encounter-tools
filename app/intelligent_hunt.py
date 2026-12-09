@@ -60,7 +60,7 @@ def ivs(value):
 
 def command(engine, rom, source, output, mode, nature="25", minimum="0,0,0,0,0,0",
             maximum="31,31,31,31,31,31", horizon="65536", attempts="8192",
-            species="0", axis="0", workers="0", balanced=True, replay="", min_total="0", gender="0", gender_ratio="255", ability_slot="2", shiny_only="1"):
+            species="0", axis="0", workers="0", balanced=True, replay="", min_total="0", gender="0", gender_ratio="255", ability_slot="2", shiny_only="1", direct=False):
     if mode not in ("wild","starter"):
         raise ValueError("Only validated starter and wild modes are available.")
     lo, hi = ivs(minimum), ivs(maximum)
@@ -79,6 +79,9 @@ def command(engine, rom, source, output, mode, nature="25", minimum="0,0,0,0,0,0
     if (g or slot!=2) and (mode!="wild" or not sp):raise ValueError("Gender and ability filters require a specific wild species.")
     args += ["--"+mode+"-probe",prefix+"shiny-only",str(integer(shiny_only,0,1,"Shiny requirement")),prefix+"min-total",str(total),prefix+"nature",str(n),prefix+"min-ivs",",".join(map(str,lo)),
              prefix+"max-ivs",",".join(map(str,hi)),prefix+"horizon",str(h)]
+    if direct:
+        if mode!="starter" or str(shiny_only)!="1":raise ValueError("Direct RNG is experimental and shiny starter only.")
+        args.append("--starter-direct")
     if mode=="starter" and sp:args += ["--target-species",str(sp)]
     if mode=="wild":
         args += ["--wild-attempts",str(integer(attempts,2,MAX_WILD_ATTEMPTS,"Attempts")),
@@ -129,6 +132,8 @@ def verify_result(source, rom_crc, output, mode, args):
     elif species not in STARTER_SPECIES:
         raise ValueError("Unexpected starter species.")
     if mode=="starter":
+        if report.get("acquisition","natural") != ("direct_rng" if "--starter-direct" in args else "natural"):
+            raise ValueError("Acquisition method does not match the requested mode.")
         if "--target-species" in args and int(opt("--target-species")) not in (0,species):
             raise ValueError("Verified starter does not match the chosen species.")
         values=tuple(integer(report[f"iv{i}"],0,31,"Reported IV") for i in range(6))
@@ -137,6 +142,29 @@ def verify_result(source, rom_crc, output, mode, args):
     if report.get("shiny") not in ("0","1"):raise ValueError("Missing or invalid shiny status.")
     report_identity(report,require_shiny=bool(int(opt(prefix+"shiny-only"))))
     return data,report
+
+
+def verify_pkhex(helper, output, report):
+    """Fail closed when the independent checker disagrees or is unavailable."""
+    import json, subprocess
+    helper=Path(helper).resolve()
+    record=Path(output).resolve()/"verified-starter.pk3"
+    if not helper.is_file() or not record.is_file():raise ValueError("PKHeX verifier or starter record missing.")
+    try:
+        r=subprocess.run([str(helper),str(record)],capture_output=True,text=True,encoding="utf-8",timeout=25,
+                         creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        if r.returncode:raise ValueError("PKHeX legality check did not pass.")
+        obj=json.loads(r.stdout)
+        ot=int(report["ot"],16)
+        if (obj.get("checksumValid") is not True or obj.get("parsed") is not True or obj.get("legal") is not True
+            or obj["species"]!=int(report["species"]) or obj["pid"]!=int(report["pid"],16)
+            or obj["tid"]!=(ot&65535) or obj["sid"]!=(ot>>16)
+            or obj["shiny"] is not (report["shiny"]=="1") or obj["nature"]!=int(report["nature"])
+            or obj["ivs"]!=[int(report[f"iv{i}"]) for i in range(6)]):
+            raise ValueError("PKHeX and native identity/IV reports disagree.")
+        return obj
+    except (subprocess.SubprocessError, KeyError, TypeError, UnicodeError, AttributeError) as exc:
+        raise ValueError("Independent PKHeX verification failed.") from exc
 
 
 def report_identity(report,require_shiny=True):

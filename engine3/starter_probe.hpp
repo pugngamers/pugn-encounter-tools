@@ -128,7 +128,7 @@ static_assert(uint64_t(maxStarterHorizon)+240u<0xffffffffull,"starter frame coun
 struct HuntProfile{
     U species=0u;
     U nature=25u,horizon=65536u,minimumTotal=0u;
-    bool shinyOnly=true;
+    bool shinyOnly=true,direct=false;
     // Display order HP,Atk,Def,SpA,SpD,Spe (not packed order).
     std::array<U,6> minimum={15,15,20,20,15,15},maximum={31,31,31,31,31,31};
 };
@@ -306,10 +306,18 @@ struct Trial {
     bool continuous=true,observed=false,forecastMade=false,forecastMatch=false;
     Match found{};Mon mon{};
 };
-static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,U delay,bool forecast,U baseOffset,const std::vector<uint8_t>& bios,int mode=0,bool progress=true,std::vector<uint8_t>* resultState=nullptr,const char* phase="execute"){
+static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,U delay,bool forecast,U baseOffset,const std::vector<uint8_t>& bios,int mode=0,bool progress=true,std::vector<uint8_t>* resultState=nullptr,const char* phase="execute",bool direct=false){
     Instance inst(rom,mode,state,bios,true);auto* c=inst.core;
     require(c->rawRead8(c,countAddr,0)==0u&&!party(c).valid,"starter checkpoint must have empty player party");
-    Trial t;t.delay=delay;U start=c->rawRead32(c,rngAddr,0),last=start;t.startSeed=start;
+    Trial t;t.delay=delay;U start=c->rawRead32(c,rngAddr,0);
+    // Explicit experimental seed manipulation in a disposable instance only.
+    if(direct){
+        start=pfbridge::advance(start,delay);
+        c->rawWrite32(c,rngAddr,0,start);
+        require(c->rawRead32(c,rngAddr,0)==start,"direct RNG seed readback failed");
+        delay=0u;
+    }
+    U last=start;t.startSeed=start;
     Pair expected{};
     // Freeze the forecast before any idle or action input, from the checkpoint seed.
     if(forecast){require(uint64_t(baseOffset)+delay<0xffffffffull,"starter predicted offset overflow");expected=predict(jump(start,baseOffset+delay));t.forecastMade=true;}
@@ -334,7 +342,7 @@ static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     }
     t.idle=t.draws;t.actionSeed=last;
     Mon previous{};
-    // A pulses only, no movement, no memory writes and no changes to original files.
+    // A pulses only after setup; no changes to the original files.
     for(U i=0;i<240u;++i){
         frame(i%16u<2u?1u:0u);
         Mon observed=party(c);
@@ -411,6 +419,19 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         <<" status="<<(ready?"PREDICTIVE":repeated!=observed?"REPLAY_MISMATCH":"INCONCLUSIVE")
         <<" (two calibration points; nine separate holdouts; no save writes)"<<std::endl;
     if(!ready){std::cout<<"TARGET_SUMMARY status=SKIPPED reason=holdout_gate\n";return repeated!=observed?2:0;}
+    if(profile.direct){
+        require(profile.shinyOnly&&!outputDir.empty(),"experimental direct mode requires shiny target and output directory");
+        for(U delay:{257u,4096u}){
+            auto natural=run(rom,state,delay,true,baseOffset,bios,0,false);
+            auto direct=run(rom,state,delay,true,baseOffset,bios,0,false,nullptr,"control",true);
+            auto again=run(rom,state,delay,true,baseOffset,bios,0,false,nullptr,"control",true);
+            bool ok=natural.forecastMatch&&direct.forecastMatch&&same(natural.mon,direct.mon)&&
+                natural.endSeed==direct.endSeed&&replay(direct,again)&&direct.frames<=240u;
+            std::cout<<"DIRECT_CONTROL delay="<<delay<<" natural_frames="<<natural.frames
+                <<" direct_frames="<<direct.frames<<" status="<<(ok?"PASS":"FAIL")<<std::endl;
+            if(!ok){std::cout<<"TARGET_SUMMARY status=SKIPPED reason=direct_control_failed\n";return 2;}
+        }
+    }
     // Full-period mathematical feasibility of exact IV spreads, independent
     // of timing. No assertion that these states are practically reachable.
     for(const auto& s:std::vector<std::pair<const char*,U>>{
@@ -529,6 +550,8 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     std::array<double,3> medians{};
     std::array<bool,3> modeOk{};
     std::array<std::array<double,3>,3> timings{};
+    int fastest=0;
+    if(!profile.direct){
     for(U pass=0;pass<3u;++pass)for(U pos=0;pos<3u;++pos){
         U i=(pass+pos)%3u;
         auto begin=Clock::now();auto t=run(rom,state,speedDelay,true,baseOffset,bios,modes[i],false);
@@ -539,7 +562,6 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         std::cout<<"EXECUTION_MODE_TRIAL mode="<<names[i]<<" trial="<<pass+1u<<" delay="<<speedDelay
             <<" seconds="<<timings[i][pass]<<" exact_prediction="<<correct<<std::endl;
     }
-    int fastest=0;
     for(U i=0;i<3u;++i){
         auto sorted=timings[i];std::sort(sorted.begin(),sorted.end());medians[i]=sorted[1];
         modeOk[i]=modeOk[i]&&replay(controls[0],controls[i]);
@@ -558,6 +580,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
             <<" measured_frames_per_second="<<fps<<" extrapolated_seconds="<<double(fullEarliest.delay)/fps
             <<" (rough extrapolation, not verified distant reachability)"<<std::endl;
     }
+    }
     // Exact profile first; otherwise nearest shiny, explicitly labeled.
     if(!boundedBest.valid){std::cout<<"TARGET_SUMMARY status=SKIPPED reason=no_shiny_in_execution_window\n";return 0;}
     Pick chosen=boundedEarliest.valid?boundedEarliest:boundedBest;
@@ -575,13 +598,14 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         <<" predicted_shiny="<<is_shiny(wanted.pid,root.mon.ot)<<" predicted_nature="<<wanted.pid%25u<<" predicted_iv_total="<<iv_total(wanted.ivs)
         <<" meets_profile="<<fits(wanted,profile)<<" iv_deficit="<<profile_deficit(wanted.ivs,profile);
     log_ivs(wanted.ivs);std::cout<<std::endl;
-    auto executeStart=Clock::now();auto t=run(rom,state,target,true,baseOffset,bios,modes[fastest]);
+    auto executeStart=Clock::now();auto t=run(rom,state,target,true,baseOffset,bios,modes[fastest],true,nullptr,"execute",profile.direct);
     double seconds=std::chrono::duration<double>(Clock::now()-executeStart).count();
-    bool exact=t.forecastMatch&&match(wanted,t.mon)&&t.startSeed==root.startSeed&&t.mon.ot==root.mon.ot&&t.mon.species==root.mon.species
+    bool exact=t.forecastMatch&&match(wanted,t.mon)&&t.startSeed==(profile.direct?pfbridge::advance(root.startSeed,target):root.startSeed)&&t.mon.ot==root.mon.ot&&t.mon.species==root.mon.species
         &&(!profile.shinyOnly||is_shiny(t.mon.pid,t.mon.ot))&&fits({t.mon.pid,t.mon.ivs},profile)==fits(wanted,profile);
     bool repeat=false;double replaySeconds=0;std::vector<uint8_t> resultState;
-    if(exact){auto begin=Clock::now();auto r=run(rom,state,target,true,baseOffset,bios,0,true,outputDir.empty()?nullptr:&resultState,"replay");repeat=replay(t,r);replaySeconds=std::chrono::duration<double>(Clock::now()-begin).count();}
+    if(exact){auto begin=Clock::now();auto r=run(rom,state,target,true,baseOffset,bios,0,true,outputDir.empty()?nullptr:&resultState,"replay",profile.direct);repeat=replay(t,r);replaySeconds=std::chrono::duration<double>(Clock::now()-begin).count();}
     std::cout<<"TARGET_SUMMARY kind="<<(boundedEarliest.valid?"exact_profile":"closest_shiny")<<" delay="<<target
+        <<" acquisition="<<(profile.direct?"direct_rng":"natural")<<" actual_frames="<<t.frames
         <<" observed="<<t.observed<<" continuous="<<t.continuous<<" candidate_matches="<<t.found.count
         <<" exact_prediction="<<exact<<" replay_match="<<repeat<<" execution_mode="<<names[fastest]<<" replay_mode=full execution_seconds="<<seconds<<" replay_seconds="<<replaySeconds;
     if(t.observed){std::cout<<" actual_shiny="<<is_shiny(t.mon.pid,t.mon.ot)<<" actual_nature="<<t.mon.pid%25u
@@ -600,6 +624,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
             std::ostringstream report;report<<"mode=starter\nrom_crc32="<<std::hex<<crc(rom)<<"\nsource_crc32="<<crc(state)
                 <<"\ntarget_crc32="<<crc(resultState)<<std::dec<<"\ndelay="<<target<<"\nspecies="<<t.mon.species
                 <<"\nnature="<<t.mon.pid%25u<<"\niv_total="<<iv_total(t.mon.ivs)<<"\nshiny="<<is_shiny(t.mon.pid,t.mon.ot)<<"\nexact_profile=1\nverified_reload=1\n";
+            report<<"acquisition="<<(profile.direct?"direct_rng":"natural")<<"\n";
             report<<"pid="<<std::hex<<t.mon.pid<<"\not="<<t.mon.ot<<std::dec<<"\nability_slot="<<t.mon.abilitySlot<<"\n";
             for(U k=0;k<6u;++k)report<<"iv"<<k<<"="<<display_iv(t.mon.ivs,k)<<"\n";
             export_verified_checkpoint(outputDir,resultState,report.str());
