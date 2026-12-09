@@ -160,7 +160,7 @@ class EmulatorControls:
 
         self.window.config(menu=self.menu_bar)
 
-        self.frame = ttk.Frame(self.window, padding=8)
+        self.frame = ttk.Frame(self.window, padding=(12,8))
         self.frame.grid(row=1, sticky="NSWE")
         self.frame.columnconfigure(1, weight=1)
         self.frame.rowconfigure(1, weight=1)
@@ -248,7 +248,7 @@ class EmulatorControls:
                 self._instance_children.append((p.path.name,child,log))
                 info.set("Started "+p.path.name+". Startup log: "+str(log))
             except (OSError,ValueError,RuntimeError) as e:messagebox.showerror("Instance manager",str(e),parent=win)
-        ttk.Button(row,text="Launch instance",command=start_child).grid(row=0,column=1,padx=(6,0))
+        ttk.Button(row,text="Launch instance",style="Primary.TButton",command=start_child).grid(row=0,column=1,padx=(6,0))
         def refresh():
             if not win.winfo_exists():return
             listing.delete(*listing.get_children())
@@ -504,7 +504,7 @@ class EmulatorControls:
             else:
                 open_legacy_modes()
 
-        ttk.Label(group, text="Play / Hunt", justify="left").grid(row=0, sticky="W")
+        ttk.Label(group, text="HUNTING", style="Eyebrow.TLabel", justify="left").grid(row=0, sticky="W")
         self.bot_mode_button = ttk.Button(
             group, text=f"{context.bot_mode} ▾", width=22, padding=(0, 6), cursor="hand2", command=open_primary
         )
@@ -560,7 +560,7 @@ class EmulatorControls:
         group.grid(row=row, column=column, sticky=sticky)
         group.columnconfigure(3, weight=1)
 
-        ttk.Label(group, text="Emulation Speed:", justify="left").grid(row=0, column=0, columnspan=4, sticky="W")
+        ttk.Label(group, text="GAME SPEED", style="Eyebrow.TLabel", justify="left").grid(row=0, column=0, columnspan=4, sticky="W")
 
         button_settings = {"width": 4, "padding": (0, 3), "cursor": "hand2"}
         menu_button_settings = {**button_settings, "width": 6}
@@ -575,14 +575,9 @@ class EmulatorControls:
     def _add_settings_controls(self, row: int, column: int):
         group = ttk.Frame(self.frame)
         style = ttk.Style()
-        style.map(
-            "Accent.TButton",
-            foreground=[("!active", "white"), ("active", "white"), ("pressed", "white")],
-            background=[("!active", "purple1"), ("active", "purple3"), ("pressed", "purple1")],
-        )
         group.grid(row=row, column=column, sticky="W")
 
-        ttk.Label(group, text="Other Settings:").grid(row=0, columnspan=2, sticky="W")
+        ttk.Label(group, text="PLAYBACK",style="Eyebrow.TLabel").grid(row=0, columnspan=2, sticky="W")
 
         button_settings = {"width": 6, "padding": (0, 3), "cursor": "hand2"}
         self.toggle_video_button = ttk.Button(group, text="Video", **button_settings, command=context.toggle_video)
@@ -592,8 +587,8 @@ class EmulatorControls:
         self.toggle_audio_button.grid(row=1, column=1, padx=2)
 
     def _add_message_area(self, row: int, column: int, columnspan: int = 1):
-        group = ttk.LabelFrame(self.frame, text="Message:", padding=(10, 5))
-        group.grid(row=row, column=column, columnspan=columnspan, sticky="NSWE", pady=10)
+        group = ttk.LabelFrame(self.frame, text="Activity", padding=(8, 4))
+        group.grid(row=row, column=column, columnspan=columnspan, sticky="NSWE", pady=(5,3))
 
         self.bot_message = ttk.Label(group, wraplength=440, justify="left")
         self.bot_message.grid(row=0, sticky="NW")
@@ -603,14 +598,13 @@ class EmulatorControls:
         group.columnconfigure(0, weight=1)
         group.grid(row=row, column=column, columnspan=columnspan, sticky="SWE")
 
-        self.stats_label = ttk.Label(group, text="", foreground="grey", font=tkinter.font.Font(size=9))
+        self.stats_label = ttk.Label(group, text="", style="Muted.TLabel")
         self.stats_label.grid(row=0, column=0, sticky="W")
 
         version_label = ttk.Label(
             group,
             text=f"{context.rom.short_game_name} - {pokebot_name} {pokebot_version}",
-            foreground="grey" if not context.rom.game_name.startswith("Unsupported") else "red",
-            font=tkinter.font.Font(size=9),
+            style="Muted.TLabel",
         )
 
         # In debug mode, we are displaying more performance stats in the footer (left side.)
@@ -625,12 +619,10 @@ class EmulatorControls:
             version_label.grid(row=1, column=0, sticky="W")
 
     def _set_button_colour(self, button: ttk.Button, active_condition: bool, disabled_condition: bool = False) -> None:
-        if disabled_condition:
-            button.config(style="TButton", state="disabled")
-        elif active_condition:
-            button.config(style="Accent.TButton", state="normal")
-        else:
-            button.config(style="TButton", state="normal")
+        style="Primary.TButton" if button is self.bot_mode_button and active_condition else "Accent.TButton" if active_condition else "TButton"
+        state="disabled" if disabled_condition else "normal"
+        if str(button.cget("style"))!=style or str(button.cget("state"))!=state:
+            button.configure(style=style,state=state)
 
     def _update_stats(self):
         stats = []

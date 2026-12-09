@@ -48,12 +48,12 @@ class PokebotGui:
                 f"({GUI_IMPORT_ERROR}). Install tkinter for this Python, or run the bot "
                 "with --headless."
             )
+        self.window = Tk(className="PokeBot")
         if not no_theme:
-            theme = "equilux" if darkdetect.isDark() else "clam"
-            self.window = ThemedTk(className="PokeBot", theme=theme)
+            from responsive_ui import apply_design
+            apply_design(self.window,dark=bool(darkdetect.isDark()))
         else:
-            self.window = Tk(className="PokeBot")
-            ttk.Style().theme_use("default")
+            ttk.Style(self.window).theme_use("default")
         self._current_screen = None
         self._on_exit = on_exit
         self.inputs_enabled = True

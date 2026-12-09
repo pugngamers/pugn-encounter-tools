@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from responsive_ui import attach_scroll, touch_styles, place_window
+from responsive_ui import attach_scroll, touch_styles, place_window, design_palette, listbox_design
 
 from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
 
@@ -101,15 +101,16 @@ class IVRange(ttk.Frame):
         self.dragging=False
         self.changed=changed
         self.bg,self.fg=bg,fg
+        self.palette=design_palette(self)
         self.columnconfigure(1,weight=1)
         self.low_text=tk.StringVar(self)
         self.high_text=tk.StringVar(self)
         ttk.Label(self,textvariable=self.low_text,width=2,anchor="e",style="Intelligent.TLabel").grid(row=0,column=0,padx=(0,5))
         self.canvas=tk.Canvas(self,height=28,width=230,bg=bg,highlightthickness=1,highlightbackground=bg,highlightcolor="#65a8fa",takefocus=1,cursor="hand2")
         self.canvas.grid(row=0,column=1,sticky="ew")
-        self._track=self.canvas.create_line(0,14,1,14,fill="#9299a2",width=4,capstyle="round")
-        self._range=self.canvas.create_line(0,14,1,14,fill="#328be2",width=5,capstyle="round")
-        self._handles=tuple(self.canvas.create_oval(0,0,1,1,fill="#f4f6f8",outline="#2369af",width=1) for _ in range(2))
+        self._track=self.canvas.create_line(0,14,1,14,fill=self.palette["track"],width=4,capstyle="round")
+        self._range=self.canvas.create_line(0,14,1,14,fill=self.palette["accent"],width=5,capstyle="round")
+        self._handles=tuple(self.canvas.create_oval(0,0,1,1,fill=self.palette["surface"],outline=self.palette["accent"],width=1) for _ in range(2))
         self._draw_key=None
         ttk.Label(self,textvariable=self.high_text,width=2,anchor="w",style="Intelligent.TLabel").grid(row=0,column=2,padx=(5,0))
         self.canvas.bind("<Configure>",lambda e:self.redraw())
@@ -146,7 +147,7 @@ class IVRange(ttk.Frame):
             y=(9,19)[i] if self.lo==self.hi else 14
             selected=i==self.handle and active
             c.coords(item,x-7,y-7,x+7,y+7)
-            c.itemconfigure(item,fill="#d7eaff" if selected else "#f4f6f8",width=2 if selected else 1)
+            c.itemconfigure(item,fill=self.palette["accent"] if selected else self.palette["surface"],width=2 if selected else 1)
         c.tag_raise(self._handles[self.handle])
     def set_range(self,lo,hi,notify=True):
         if not 0<=lo<=hi<=31:raise ValueError("Invalid IV range")
@@ -253,6 +254,7 @@ class SpeciesAutocomplete(ttk.Frame):
         self.arrow=ttk.Button(self,text="▾",width=3,command=self.toggle)
         self.arrow.grid(row=0,column=1,sticky="ns")
         self.list=tk.Listbox(self,height=6,bg=bg,fg=fg,selectbackground="#328be2",selectforeground="white",exportselection=False,activestyle="none",takefocus=True,listvariable=self._items)
+        listbox_design(self.list)
         self.list.grid(row=1,column=0,sticky="ew")
         self.list_bar=ttk.Scrollbar(self,orient="vertical",command=self.list.yview,style="Touch.Vertical.TScrollbar")
         self.list_bar.grid(row=1,column=1,sticky="ns")
@@ -423,8 +425,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         style.configure("Intelligent.TCheckbutton",background=bg,foreground=fg)
         win.columnconfigure(0,weight=1)
         win.rowconfigure(1,weight=1)
-        navigation=ttk.Frame(win)
-        navigation.grid(row=0,column=0,sticky="ew",padx=8,pady=(6,2))
+        header=ttk.Frame(win,padding=(12,8,12,3));header.grid(row=0,column=0,sticky="ew")
+        ttk.Label(header,text="Intelligent Hunt",style="Title.TLabel").pack(anchor="w")
+        ttk.Label(header,text="Choose a target, customize its build, then hunt or queue.",style="Muted.TLabel",wraplength=480).pack(anchor="w",pady=(2,6))
+        navigation=ttk.Frame(header);navigation.pack(fill="x")
         section=tk.StringVar(win,value="Hunt")
         for i,(key,label) in enumerate((("Hunt","Hunt settings"),("Advanced","Advanced limits"),("Team","Competitive team"))):
             navigation.columnconfigure(i,weight=1)
@@ -478,18 +482,18 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             ("mode","Encounter mode",supported[0]),
             ("shiny_only","Shiny requirement","1"),
             ("nature","Nature","Any"),
-            ("iv_panel","Individual IV ranges",""),
+            ("iv_panel","IV ranges (0–31)",""),
             ("species","Wild species (type to search)","Any"),
             ("min_total","Minimum total IVs","0"),
             ("gender","Wild gender","Any"),
             ("ability","Wild ability","Any"),
-            ("axis","Wild direction (0 horizontal, 1 vertical)","0"),
+            ("axis","Direction (0 horizontal / 1 vertical)","0"),
             ("horizon","Maximum idle frames (wild: 67,108,864)","65536"),
             ("attempts","Maximum wild attempts (4,194,304)","8192"),
             ("workers","Worker cap (0 = auto)","0"),
             ("replay","Known wild delay (optional)",""),
         ]
-        ttk.Label(form,style="Intelligent.TLabel",text="Game pauses while this dialog is open. Stand in clear grass, or choose starter at its Yes confirmation.\nStatic and fishing intelligence remain disabled.",wraplength=550).grid(row=0,column=0,columnspan=2,padx=12,pady=8,sticky="w")
+        ttk.Label(form,style="Intelligent.TLabel",text="Game paused · Stand in clear grass for wild hunts, or at the starter confirmation.",wraplength=480).grid(row=0,column=0,columnspan=2,padx=12,pady=8,sticky="w")
         row_by_key={"mode":1,"species":2,"shiny_only":3,"nature":5,"iv_panel":6,
                     "min_total":7,"gender":8,"ability":9,"axis":12,"horizon":13,
                     "attempts":14,"workers":15,"replay":16}
@@ -647,8 +651,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             except (OSError,ValueError,KeyError,TypeError) as e:messagebox.showerror("Competitive preset",str(e),parent=win)
         preset_buttons=ttk.Frame(competitive_panel);preset_buttons.grid(row=2,column=0,columnspan=2,sticky="w",padx=4)
         for label,fn in (("Apply recommended",apply_competitive),("Save my build",save_custom),("Load my build",apply_custom)):
-            ttk.Button(preset_buttons,text=label,command=lambda f=fn:preset_action(f)).pack(side="left",padx=2,pady=4)
-        ttk.Label(competitive_panel,textvariable=preset_info,wraplength=490,justify="left").grid(row=3,column=0,columnspan=2,sticky="w",padx=4,pady=3)
+            ttk.Button(preset_buttons,text=label,style="Primary.TButton" if label=="Apply recommended" else "TButton",command=lambda f=fn:preset_action(f)).pack(side="left",padx=2,pady=4)
+        ttk.Label(competitive_panel,textvariable=preset_info,style="Muted.TLabel",wraplength=460,justify="left").grid(row=3,column=0,columnspan=2,sticky="w",padx=4,pady=3)
         balanced=tk.BooleanVar(win,value=bool(preset.get("balanced",True)))
         auto_catch=tk.BooleanVar(win,value=bool(preset.get("auto_catch",False)))
         repeat=tk.StringVar(win,value=str(preset.get("repeat","1")))
@@ -699,6 +703,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         team_panel.grid(row=19,column=0,columnspan=2,sticky="ew",padx=8,pady=6)
         team_panel.columnconfigure(0,weight=1)
         team_list=tk.Listbox(team_panel,height=6,exportselection=False)
+        listbox_design(team_list)
         team_list.grid(row=0,column=0,sticky="ew",padx=4,pady=4)
         team_status=tk.StringVar(win,value="Select a species, apply a competitive preset, edit it, then save to a team slot.")
         def team_refresh():
@@ -745,13 +750,15 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             sections.show()
         section.trace_add("write",switch_section)
         sections.show()
-        footer=ttk.Frame(win)
+        footer=ttk.Frame(win,padding=(8,3))
         footer.grid(row=2,column=0,sticky="ew")
+        ttk.Separator(footer).grid(row=0,column=0,sticky="ew")
         footer.columnconfigure(0,weight=1)
         status=tk.StringVar(win,value="Choose Start. Original game and battery save are not modified by searching.")
-        ttk.Label(footer,style="Intelligent.TLabel",textvariable=status,wraplength=550).grid(row=1,column=0,padx=8,pady=8,sticky="w")
+        ttk.Label(footer,style="Intelligent.TLabel",textvariable=status,wraplength=550).grid(row=2,column=0,padx=4,pady=4,sticky="w")
         dashboard=tk.StringVar(win,value="Ready")
-        metrics_panel=ttk.Frame(footer);metrics_panel.grid(row=0,column=0,sticky="ew",padx=8)
+        metrics_panel=ttk.Frame(footer);metrics_panel.grid(row=1,column=0,sticky="ew",padx=4)
+        metrics_panel.grid_remove()
         metrics_panel.columnconfigure(0,weight=1)
         ttk.Label(metrics_panel,style="Intelligent.TLabel",textvariable=dashboard,wraplength=600).grid(row=0,column=0,sticky="w")
         progress_value=tk.DoubleVar(win,value=0)
@@ -880,6 +887,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                     exe=Path(chosen)
                 if exe.name.lower()!=name.lower() or not exe.is_file():
                     raise ValueError(f"Select the matching native engine: {name}")
+                metrics_panel.grid()
                 result.clear()
                 progress_value.set(0)
                 metrics_text.set("Idle frames: — | Native attempts: —")
@@ -1031,10 +1039,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 except OSError:pass
                 status.set("Automatic/manual load stopped: "+str(e))
                 messagebox.showerror("Intelligent hunt",str(e),parent=win)
-        buttons=ttk.Frame(footer);buttons.grid(row=2,column=0,pady=(4,2))
-        run=ttk.Button(buttons,text="Start hunt",command=start);run.pack(side="left",padx=3)
-        ttk.Button(buttons,text="Add to competitive queue",command=add_queue).pack(side="left",padx=3)
-        secondary=ttk.Frame(footer);secondary.grid(row=3,column=0,pady=(0,6))
+        buttons=ttk.Frame(footer);buttons.grid(row=3,column=0,pady=(4,2),sticky="ew")
+        run=ttk.Button(buttons,text="Start hunt",style="Primary.TButton",command=start);run.pack(side="left",padx=3,fill="x",expand=True)
+        ttk.Button(buttons,text="Add to competitive queue",command=add_queue).pack(side="left",padx=3,fill="x",expand=True)
+        secondary=ttk.Frame(footer);secondary.grid(row=4,column=0,pady=(0,3))
         load=ttk.Button(secondary,text="Load verified target",command=apply,state="disabled");load.pack(side="left",padx=3)
         ttk.Button(secondary,text="Save preset",command=save_preset).pack(side="left",padx=3)
         ttk.Button(secondary,text="Cancel / Close",command=close).pack(side="left",padx=3)
@@ -1151,17 +1159,19 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         self.cache=QueueDisplayCache()
         self.columnconfigure(0,weight=1)
         self.info=tk.StringVar(self,value="Reading current route…")
-        ttk.Label(self,textvariable=self.info,wraplength=530).grid(row=0,column=0,columnspan=2,sticky="w",padx=4)
+        ttk.Label(self,textvariable=self.info,style="Section.TLabel",wraplength=530).grid(row=0,column=0,columnspan=2,sticky="w",padx=4)
         self.list=tk.Listbox(self,height=3,exportselection=False)
+        self.palette=listbox_design(self.list)
         self.list.grid(row=1,column=0,sticky="ew",padx=(4,0),pady=2)
         bar=ttk.Scrollbar(self,orient="vertical",command=self.list.yview);bar.grid(row=1,column=1,sticky="ns",padx=(0,4))
         self.list.configure(yscrollcommand=bar.set)
         self.detail=tk.StringVar(self,value="Select an entry to see its settings.")
-        ttk.Label(self,textvariable=self.detail,wraplength=480).grid(row=2,column=0,columnspan=2,sticky="w",padx=4)
+        ttk.Label(self,textvariable=self.detail,style="Muted.TLabel",wraplength=480).grid(row=2,column=0,columnspan=2,sticky="w",padx=4)
         self.list.bind("<<ListboxSelect>>",lambda e:self.show_detail())
         buttons=ttk.Frame(self);buttons.grid(row=3,column=0,columnspan=2,sticky="ew",padx=4)
         for i,(text,fn) in enumerate((("Run queue",self.run),("Remove",self.remove),("Retry",self.retry),("Clear caught",self.clear),("Search competitive Pokémon in this route",self.sweep))):
-            button=ttk.Button(buttons,text=text,command=lambda f=fn:self.action(f))
+            style="Primary.TButton" if i==0 else "Danger.TButton" if i==1 else "TButton"
+            button=ttk.Button(buttons,text=text,style=style,command=lambda f=fn:self.action(f))
             button.grid(row=0 if i<4 else 1,column=i if i<4 else 0,columnspan=1 if i<4 else 4,sticky="ew",padx=1,pady=1)
             if i<4:buttons.columnconfigure(i,weight=1)
         self.refresh()
@@ -1206,6 +1216,8 @@ class CompetitiveQueuePanel(ttk.Labelframe):
             for i,(j,status) in enumerate(rows):
                 p=j["preset"]
                 self.list.insert("end",f"{status} | {p.get('species','Any')} | {p.get('nature','Any')}"+(" | Shiny" if p.get("shiny_only")=="1" else ""))
+                color="success" if status=="Caught & saved" else "warning" if status.startswith("Needs") or "prior limit" in status else "muted" if status.startswith("Skip") else "text"
+                self.list.itemconfigure(i,foreground=self.palette[color])
                 if j["id"]==old_id:self.list.selection_set(i)
             self.list.yview_moveto(scroll_fraction)
             self.show_detail()
@@ -1273,7 +1285,7 @@ class CompetitiveQueuePanel(ttk.Labelframe):
             except (OSError,ValueError,KeyError,RuntimeError) as e:messagebox.showerror("Route sweep",str(e),parent=win if win.winfo_exists() else self.window)
         buttons=ttk.Frame(win);buttons.grid(row=6,column=0,columnspan=2,pady=8)
         ttk.Button(buttons,text="Add route to queue",command=lambda:add(False)).pack(side="left",padx=4)
-        ttk.Button(buttons,text="Add and run",command=lambda:add(True)).pack(side="left",padx=4)
+        ttk.Button(buttons,text="Add and run",style="Primary.TButton",command=lambda:add(True)).pack(side="left",padx=4)
         ttk.Button(buttons,text="Cancel",command=win.destroy).pack(side="left",padx=4)
         place_window(win,(510,320),self.window)
         win.grab_set();win.focus_set()

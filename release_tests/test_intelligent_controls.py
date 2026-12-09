@@ -254,6 +254,22 @@ class Controls(unittest.TestCase):
             self.assertGreater(len(changes),3)
             self.assertEqual(set(r.canvas.find_all()),item_ids)
         finally:root.destroy()
+    def test_design_tokens(self):
+        from responsive_ui import apply_design,design_palette,listbox_design
+        root=tk.Tk()
+        try:
+            for dark in (False,True):
+                p=apply_design(root,dark)
+                self.assertEqual(design_palette(root),p)
+                style=ttk.Style(root)
+                self.assertEqual(style.lookup("TFrame","background"),p["bg"])
+                self.assertEqual(style.lookup("Primary.TButton","background"),p["accent"])
+                self.assertEqual(style.lookup("Primary.TButton","foreground",("disabled",)),p["disabled"])
+                lst=tk.Listbox(root);listbox_design(lst)
+                self.assertEqual(lst.cget("background"),p["field"])
+                self.assertEqual(lst.cget("selectforeground"),p["accent_text"])
+                lst.destroy()
+        finally:root.destroy()
     def test_hunt_sections_keep_values(self):
         root=tk.Tk()
         try:

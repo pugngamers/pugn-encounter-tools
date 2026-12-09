@@ -44,12 +44,96 @@ def place_window(window, preferred, parent=None):
     return w,h
 
 
+# PugN design tokens: one lightweight ttk theme, OS-matched light/dark palette.
+PALETTES={
+    "light":dict(bg="#F2F5F9",surface="#FFFFFF",field="#FFFFFF",text="#172538",
+        muted="#53677F",border="#C4D0DE",hover="#E3EAF4",accent="#245AC7",
+        accent_hover="#1949AD",accent_text="#FFFFFF",success="#176A49",
+        warning="#8B510B",danger="#A3293D",disabled="#6C788B",track="#A6B5C7"),
+    "dark":dict(bg="#151E2B",surface="#202D3D",field="#101925",text="#EDF3FA",
+        muted="#A6B8CB",border="#3C4E64",hover="#30435A",accent="#3972D6",
+        accent_hover="#285CB6",accent_text="#FFFFFF",success="#73D7A3",
+        warning="#FFD08B",danger="#FFA2AB",disabled="#8998AC",track="#65768A"),
+}
+
+def design_palette(window):
+    root=window._root()
+    if hasattr(root,"_pugn_palette"):return root._pugn_palette
+    bg=ttk.Style(window).lookup("TFrame","background") or "#f0f0f0"
+    try:dark=sum(window.winfo_rgb(bg))/3<32768
+    except tk.TclError:dark=False
+    return PALETTES["dark" if dark else "light"]
+
+def apply_design(window,dark=False):
+    """Configure widgets once before screens are created; no animation or polling."""
+    p=PALETTES["dark" if dark else "light"]
+    window._root()._pugn_palette=p
+    style=ttk.Style(window)
+    style.theme_use("clam")
+    window.configure(background=p["bg"])
+    for pattern,color in (("*Menu.background","surface"),("*Menu.foreground","text"),
+                          ("*Menu.activeBackground","accent"),("*Menu.activeForeground","accent_text"),
+                          ("*Menu.disabledForeground","disabled"),("*Toplevel.background","bg"),
+                          ("*Listbox.background","field"),("*Listbox.foreground","text"),
+                          ("*Listbox.selectBackground","accent"),("*Listbox.selectForeground","accent_text")):
+        window.option_add(pattern,p[color])
+    style.configure(".",background=p["bg"],foreground=p["text"],font=("Segoe UI",10),
+                    bordercolor=p["border"],lightcolor=p["border"],darkcolor=p["border"],
+                    troughcolor=p["field"],focuscolor=p["accent"])
+    style.configure("TFrame",background=p["bg"])
+    style.configure("TLabel",background=p["bg"],foreground=p["text"])
+    style.configure("Card.TFrame",background=p["surface"])
+    style.configure("Card.TLabel",background=p["surface"],foreground=p["text"])
+    style.configure("Muted.TLabel",foreground=p["muted"],font=("Segoe UI",9))
+    style.configure("Eyebrow.TLabel",foreground=p["muted"],font=("Segoe UI",9,"bold"))
+    style.configure("Title.TLabel",foreground=p["text"],font=("Segoe UI",17,"bold"))
+    style.configure("Section.TLabel",foreground=p["text"],font=("Segoe UI",11,"bold"))
+    style.configure("TLabelframe",background=p["bg"],bordercolor=p["border"],padding=8,relief="solid")
+    style.configure("TLabelframe.Label",background=p["bg"],foreground=p["text"],font=("Segoe UI",10,"bold"))
+    style.configure("TButton",background=p["surface"],foreground=p["text"],padding=(10,6),relief="flat")
+    style.map("TButton",background=[("disabled",p["bg"]),("pressed",p["border"]),("active",p["hover"])],
+              foreground=[("disabled",p["disabled"])],bordercolor=[("focus",p["accent"])])
+    for name in ("Primary.TButton","Accent.TButton"):
+        style.configure(name,background=p["accent"],foreground=p["accent_text"],bordercolor=p["accent"],padding=(12,7),font=("Segoe UI",10,"bold"))
+        style.map(name,background=[("disabled",p["hover"]),("pressed",p["accent_hover"]),("active",p["accent_hover"])],
+                  foreground=[("disabled",p["disabled"]),("!disabled",p["accent_text"])])
+    style.configure("Danger.TButton",foreground=p["danger"])
+    style.configure("Toolbutton",padding=(10,7),background=p["surface"],foreground=p["text"],relief="flat")
+    style.map("Toolbutton",background=[("selected",p["accent"]),("active",p["hover"])],
+              foreground=[("selected",p["accent_text"])])
+    for name in ("TEntry","TCombobox","TSpinbox"):
+        style.configure(name,fieldbackground=p["field"],foreground=p["text"],insertcolor=p["text"],padding=5,arrowcolor=p["text"])
+        style.map(name,fieldbackground=[("disabled",p["bg"]),("readonly",p["field"])],
+                  foreground=[("disabled",p["disabled"])],bordercolor=[("invalid",p["danger"]),("focus",p["accent"])])
+    window.option_add("*TCombobox*Listbox.background",p["field"])
+    window.option_add("*TCombobox*Listbox.foreground",p["text"])
+    style.configure("Treeview",background=p["field"],fieldbackground=p["field"],foreground=p["text"],rowheight=30)
+    style.map("Treeview",background=[("selected",p["accent"])],foreground=[("selected",p["accent_text"])])
+    style.configure("Treeview.Heading",background=p["surface"],foreground=p["muted"],font=("Segoe UI",9,"bold"),padding=6)
+    style.configure("Horizontal.TProgressbar",background=p["accent"],troughcolor=p["field"],bordercolor=p["border"],lightcolor=p["accent"],darkcolor=p["accent"])
+    style.configure("TScrollbar",background=p["border"],troughcolor=p["bg"],arrowcolor=p["text"])
+    style.configure("TNotebook",background=p["bg"],borderwidth=0)
+    style.configure("TNotebook.Tab",background=p["surface"],foreground=p["text"],padding=(12,7))
+    style.map("TNotebook.Tab",background=[("selected",p["accent"])],foreground=[("selected",p["accent_text"])])
+    for name in ("TCheckbutton","TRadiobutton"):
+        style.configure(name,background=p["bg"],foreground=p["text"],indicatorcolor=p["field"])
+        style.map(name,indicatorcolor=[("selected",p["accent"])],foreground=[("disabled",p["disabled"])])
+    return p
+
+def listbox_design(widget):
+    p=design_palette(widget)
+    widget.configure(background=p["field"],foreground=p["text"],selectbackground=p["accent"],
+                     selectforeground=p["accent_text"],highlightbackground=p["border"],
+                     highlightcolor=p["accent"],highlightthickness=1,relief="flat",borderwidth=0,
+                     font=("Segoe UI",10),activestyle="none")
+    return p
+
 def touch_styles(window):
     style=ttk.Style(window)
-    style.configure('Touch.TButton',padding=(12,10),font=('Segoe UI',11))
-    style.configure('Primary.TButton',padding=(12,10),font=('Segoe UI',11,'bold'))
-    style.configure('Touch.TCheckbutton',padding=(6,9),font=('Segoe UI',11))
-    style.configure('Touch.TRadiobutton',padding=(6,9),font=('Segoe UI',11))
+    style.configure('Touch.TButton',padding=(12,7),font=('Segoe UI',10))
+    style.configure('Primary.TButton',padding=(12,8),font=('Segoe UI',10,'bold'))
+    style.configure('Touch.TCheckbutton',padding=(6,5),font=('Segoe UI',10))
+    style.configure('Touch.TRadiobutton',padding=(6,5),font=('Segoe UI',10))
     style.configure('Touch.Vertical.TScrollbar',width=22,arrowsize=18)
     style.configure('Title.TLabel',font=('Segoe UI',16,'bold'))
     style.configure('Section.TLabel',font=('Segoe UI',11,'bold'))
@@ -215,7 +299,7 @@ class Sheet:
         self.box.columnconfigure(0,weight=1); self.box.rowconfigure(1,weight=1)
         header=ttk.Frame(self.box,padding=(16,10)); header.grid(row=0,column=0,sticky='ew')
         self.heading=ttk.Label(header,text=heading,style='Title.TLabel'); self.heading.pack(anchor='w')
-        self.subtitle=ttk.Label(header,text=subtitle,justify='left'); self.subtitle.pack(anchor='w',fill='x')
+        self.subtitle=ttk.Label(header,text=subtitle,justify='left',style='Muted.TLabel'); self.subtitle.pack(anchor='w',fill='x')
         region=ttk.Frame(self.box); region.grid(row=1,column=0,sticky='nsew'); region.columnconfigure(0,weight=1); region.rowconfigure(0,weight=1)
         bg=ttk.Style(self.box).lookup('TFrame','background') or self.box.cget('background')
         self.canvas=tk.Canvas(region,highlightthickness=0,background=bg,width=1,height=1)
@@ -223,7 +307,6 @@ class Sheet:
         bar=ttk.Scrollbar(region,orient='vertical',command=self.canvas.yview,style='Touch.Vertical.TScrollbar'); bar.grid(row=0,column=1,sticky='ns')
         self.canvas.configure(yscrollcommand=bar.set)
         self.body=ttk.Frame(self.canvas,padding=(16,8)); self.item=self.canvas.create_window((0,0),window=self.body,anchor='nw')
-        self.body.bind('<Configure>',lambda _: self.canvas.configure(scrollregion=self.canvas.bbox('all')))
         self.canvas.bind('<Configure>',self.resize)
         self.wraps=[]
         self.footer=ttk.Frame(self.box,padding=(12,8)); self.footer.grid(row=2,column=0,sticky='ew'); self.footer.columnconfigure(0,weight=1)

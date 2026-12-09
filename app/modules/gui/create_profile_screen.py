@@ -26,7 +26,7 @@ class CreateProfileScreen:
         self.window.rowconfigure(0, weight=1)
         self.window.columnconfigure(0, weight=1)
 
-        self.frame = ttk.Frame(self.window, padding=10)
+        self.frame = ttk.Frame(self.window, padding=16)
         self.frame.grid(sticky="NSWE")
         self.frame.rowconfigure(0, weight=1)
         self.frame.rowconfigure(1, weight=1)
@@ -49,10 +49,11 @@ class CreateProfileScreen:
             self.frame.destroy()
 
     def _show_return_button(self, row: int = 0) -> None:
-        button = ttk.Button(
-            self.frame, text="Back to Profile Selection", command=self.enable_profile_selection_screen, cursor="hand2"
-        )
-        button.grid(sticky="NE", row=row)
+        header=ttk.Frame(self.frame);header.grid(row=row,sticky="new")
+        header.columnconfigure(0,weight=1)
+        ttk.Label(header,text="Create a profile",style="Title.TLabel").grid(row=0,column=0,sticky="w")
+        ttk.Label(header,text="Start a new game or import a local save.",style="Muted.TLabel").grid(row=1,column=0,sticky="w")
+        ttk.Button(header,text="Back",command=self.enable_profile_selection_screen).grid(row=0,column=1,sticky="e")
 
     def _show_welcome_message(self, row: int = 0) -> None:
         welcome_text = (
@@ -87,7 +88,7 @@ class CreateProfileScreen:
         text.grid(sticky="N", row=0, column=1)
 
     def _add_form(self, row: int = 1) -> None:
-        container = ttk.LabelFrame(self.frame, text="Create a New Profile", padding=(20, 10))
+        container = ttk.LabelFrame(self.frame, text="Game setup", padding=(20, 14))
         container.grid(row=row, sticky="N")
 
         label_padding = (0, 6, 10, 6)
@@ -118,13 +119,13 @@ class CreateProfileScreen:
                         "The profile name can only contain alphanumerical characters (Aa-Zz, 0-9), "
                         "underscores and hyphens."
                     ),
-                    foreground="red",
+                    foreground=__import__("responsive_ui").design_palette(self.window)["danger"],
                 )
             elif profile_directory_exists(value):
                 new_game_button.config(state="disabled")
                 load_save_button.config(state="disabled")
                 entry.state(["invalid"])
-                message_label.config(text=f'A profile named "{value}" already exists.', foreground="red")
+                message_label.config(text=f'A profile named "{value}" already exists.', foreground=__import__("responsive_ui").design_palette(self.window)["danger"])
             else:
                 new_game_button.config(state="normal")
                 load_save_button.config(state="normal")
@@ -185,7 +186,7 @@ class CreateProfileScreen:
                         profile = migrate_save_state(file, sv_name.get(), selected_rom)
                     self.return_profile(profile)
                 except MigrationError as error:
-                    message_label.config(text=str(error), foreground="red")
+                    message_label.config(text=str(error), foreground=__import__("responsive_ui").design_palette(self.window)["danger"])
                     message_label.grid(row=3, column=0, columnspan=2)
 
             plyer.filechooser.open_file(
@@ -246,7 +247,7 @@ class CreateProfileScreen:
             "Original Ruby, Sapphire, Emerald, FireRed and LeafGreen are supported. The exact Unbound 2.1.1.1 "
             "development target is also available for experimental manual play and read-only monitoring."
         )
-        message = ttk.Label(group, text=error_message, wraplength=300, foreground="red", padding=(0, 0, 0, 25))
+        message = ttk.Label(group, text=error_message, wraplength=300, foreground=__import__("responsive_ui").design_palette(self.window)["danger"], padding=(0, 0, 0, 25))
         message.grid(row=0, column=0, sticky="S")
 
         def handle_button_click() -> None:
