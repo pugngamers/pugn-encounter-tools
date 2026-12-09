@@ -347,7 +347,7 @@ class SpeciesAutocomplete(ttk.Frame):
             if 0<=i<len(self.matches):self.choose(self.matches[i])
 
 def shiny_requirement_text(value):
-    return "SHINY ON — shiny required" if value=="1" else "SHINY OFF — any shininess"
+    return "SHINY ON" if value=="1" else "SHINY OFF"
 
 class ShinyRequirement(ttk.Frame):
     """Explicit mutually exclusive choices plus a text status (not color alone)."""
@@ -370,8 +370,7 @@ class ShinyRequirement(ttk.Frame):
         self.refresh()
     def refresh(self,*_):
         enabled=self.variable.get()=="1"
-        self.state_text.set(shiny_requirement_text(self.variable.get())+
-            (" — only shiny matches." if enabled else " — shiny or non-shiny matches."))
+        self.state_text.set(shiny_requirement_text(self.variable.get()))
         self.state_label.configure(style="ShinyOn.TLabel" if enabled else "ShinyOff.TLabel")
     def cleanup(self,event):
         if event.widget is self:
@@ -746,7 +745,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             selected=team_list.curselection()
             team_list.delete(0,"end")
             for i,p in enumerate(team.read(),1):
-                label=f"{p['species']} | {p['nature']} | {p['minimum']} | "+("Shiny required" if p["shiny_only"]=="1" else "Any shininess") if p else "Empty"
+                label=f"{p['species']} | {p['nature']} | {p['minimum']} | "+("Shiny ON" if p["shiny_only"]=="1" else "Shiny OFF") if p else "Empty"
                 team_list.insert("end",f"{i}. {label}")
             team_list.selection_set(selected[0] if selected else 0)
         def team_index():
@@ -1291,7 +1290,7 @@ class CompetitiveQueuePanel(ttk.Labelframe):
             self.list.delete(0,"end")
             for i,(j,status) in enumerate(rows):
                 p=j["preset"]
-                self.list.insert("end",f"{status} | {p.get('species','Any')} | {p.get('nature','Any')}"+(" | Shiny required" if p.get("shiny_only")=="1" else " | Any shininess"))
+                self.list.insert("end",f"{status} | {p.get('species','Any')} | {p.get('nature','Any')}"+(" | Shiny ON" if p.get("shiny_only")=="1" else " | Shiny OFF"))
                 color="success" if status=="Caught & saved" else "warning" if status.startswith("Needs") or "prior limit" in status else "muted" if status.startswith("Skip") else "text"
                 self.list.itemconfigure(i,foreground=self.palette[color])
                 if j["id"]==old_id:self.list.selection_set(i)
