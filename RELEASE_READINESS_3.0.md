@@ -1,10 +1,23 @@
-# 3.0 release readiness (B76 baseline)
+# PugN 3.0 — B80 RC1 release readiness
 
-The B76 preset/queue build at 942d047fe96625da38c3dd749a8cc7984a4c6f40 passed GitHub CI and the maintainer reported that it works. B75 also passed CI and physical testing. This is staging only, not B80 completion.
+Feature freeze: B79.11 (7cbd0b9a9ad7c11ddbe9d041374f1a3c13886d4c). The maintainer reports B79.11 works perfectly, following starter competitive preset testing. Development CI run 48282257551 completed successfully in reference, UI-patch, and Windows jobs. This does not establish full clean-PC installer or real-ROM regression coverage.
 
-- B77–B79 have been implemented in the B79 development branch, but require successful CI and physical multi-instance/team validation. Do not advertise unverified features as shipped. Managed windows use independent local profiles and fixed screening-worker caps; team builder queues acquisition, not evolution, moves or EV training.
-- Staging installer adds the two allowlisted native executables, their license notices, and SHA-256 manifest, runs native identity/self-tests, full Python regression tests, and Windows installation/provisioning tests. Existing metadata exclusion and private-distribution warning remain in force.
-- Public publication requires documented third-party distribution review (including game-derived constants, compatible metadata retrieval, branding, source/notice obligations for upstream and mGBA). See app/THIRD_PARTY_REVIEW.md. A public repository does not establish those permissions.
-- Clean PC first launch and migration from v2.5.91 need physical verification. Keep backups and compare saved collection before and after. Confirm ordinary update check and actual signed installer migration; do not publish an untested feed.
-- The offline publisher signing key must stay on the maintainer's computer. Staging intentionally emits no latest.json or unsigned feed. Once clearance and release scope are established, prepare and validate a dedicated publishable package and sign its exact manifest offline; do not disable verification or replace the existing stable feed with an unsigned package.
-- No public release/tag or stable-branch change is made by this staging workflow.
+## Candidate scope
+
+- FireRed v1.1 and LeafGreen v1.1 wild/starter Intelligent Hunt; FireRed v1.0 starter-only. LeafGreen remains a development compatibility candidate until explicit real-ROM wild, shiny, automatic capture/save and starter regression results are recorded.
+- Easy mode on launch, Advanced mode with editable competitive presets and search limits, theme selection, wheel scrolling, Shiny ON/OFF, route filtering, competitive queue and team acquisition, verified starter species targets.
+- No new gameplay features during release freeze. Legacy hunt access remains intact.
+
+## Staging and validation
+
+- Previous installer-staging runs (including 48282254534) reported failure with no jobs returned by GitHub. Exact server-side cause not established. RC1 adds an explicit narrowly scoped push trigger to start staging on the development branch; existing dispatch is retained. No stable branch changes.
+- Installer CI must complete native builds for both mGBA identities, native self-tests, WARP replay, complete Python regressions, external payload verification, and Windows disposable-runner installation/provisioning/uninstall tests.
+- Verify clean Windows first launch and metadata preparation on a physical machine. Test migration from v2.5.91 only on a backed-up disposable profile; verify save collection, settings and profile integrity before and after. Record results.
+- Test ordinary update check and signed update migration on a dedicated test channel before changing any live update feed. The private staging build intentionally emits no signed update manifest and is not a public installer.
+- Physical multi-instance, team acquisition and FireRed/LeafGreen regression coverage must be documented; do not treat CI as actual game validation.
+- Distribution review remains open: app/THIRD_PARTY_REVIEW.md. Confirm rights to metadata retrieval, map constants, branding, and notices/source obligations before publication. Public visibility is not clearance.
+- Offline signing key stays on maintainer's machine. Once clearance and testing are complete, validate a publishable payload and sign its exact manifest offline. Never publish staging artifacts as a public release or weaken signature checks.
+
+## Release status
+
+B80 RC1 staging only. No release, tag, signed feed or production update is authorized by this commit. Stable channel remains unchanged.

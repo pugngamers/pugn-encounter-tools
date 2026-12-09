@@ -1,11 +1,17 @@
-name: 3.0 Windows installer staging
+name: PugN 3.0 B80 RC1 Windows installer staging
 on:
+  push:
+    branches: [feature/3.0-hybrid-engine]
+    paths:
+      - '.github/workflows/stage-3.0-installer.yml'
+      - 'RELEASE_READINESS_3.0.md'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   windows:
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -104,6 +110,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: STAGING-3.0.0-B79-installer-not-for-distribution
+          name: STAGING-3.0.0-B80-RC1-installer-not-for-distribution
           path: dist-rc/*
           retention-days: 7
