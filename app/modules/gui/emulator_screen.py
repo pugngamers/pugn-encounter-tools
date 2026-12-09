@@ -73,6 +73,9 @@ class EmulatorScreen:
         self._fullscreen_pixels = None
         self._gpu_display = None
         self._renderer_mode = 'auto'
+        self._iv_inspector=None
+        self._iv_supported=False
+        self._next_iv_poll=0.0
 
     def _initialise_controls(self, debug: bool = False) -> None:
         if debug:
@@ -122,6 +125,12 @@ class EmulatorScreen:
 
         self._add_canvas()
         self._initialise_controls(context.debug)
+        if not context.debug and not self._use_opengl:
+            from modules.gui.iv_inspector import IVInspector,SUPPORTED_CRC
+            from intelligent_hunt import crc32
+            try:self._iv_supported=crc32(context.profile.rom.file.read_bytes()) in SUPPORTED_CRC
+            except (OSError,AttributeError,TypeError):self._iv_supported=False
+            if self._iv_supported:self._iv_inspector=IVInspector(self.window,self._controls.frame)
         # Worker processes get a compact video-only 1x window so 20 game
         # windows can fit in a grid. Existing scale=1 already hides controls.
         is_worker = any(os.environ.get(k) == '1' for k in (
@@ -134,6 +143,8 @@ class EmulatorScreen:
         self.scale = 1 if is_worker else 2 * get_integer_ui_scale()
 
     def disable(self) -> None:
+        if self._iv_inspector is not None:
+            self._iv_inspector.hide();self._iv_inspector.frame.destroy();self._iv_inspector=None
         if self._gpu_display is not None:
             self._gpu_display.close()
             self._gpu_display=None
@@ -194,6 +205,7 @@ class EmulatorScreen:
                 self._next_fullscreen_status=now+1
                 label=fullscreen_speed_label(speed,skip,context.video,context.emulator.get_current_fps())
                 self._exit_fullscreen_button.configure(text='Exit fullscreen (Y) | '+label+' | '+self.renderer_status())
+            self._update_iv_inspector(now)
             self._update_window()
             if draw_start is not None and speed!=1 and not (self._gpu_display is not None and self._gpu_display.active):
                 # Measure resize, Tk upload and the synchronous GUI redraw together.
@@ -209,6 +221,20 @@ class EmulatorScreen:
             self.window.update_idletasks()
             self.window.update()
             time.sleep(1 / 60)
+
+    def _update_iv_inspector(self,now):
+        panel=self._iv_inspector
+        if panel is None:return
+        if self._fullscreen or self.scale<=1 or not context.video or self.window.state()=="iconic":
+            panel.hide();return
+        if now<self._next_iv_poll:return
+        self._next_iv_poll=now+0.15
+        if context.bot_mode!="Manual" or self.window.grab_current() is not None:
+            panel.hide();return
+        from modules.gui.iv_inspector import selected_pokemon,describe
+        try:info=describe(selected_pokemon(context))
+        except (AttributeError,KeyError,IndexError,ValueError,RuntimeError,OSError,TypeError):info=None
+        panel.update(info)
 
     def _gamepad_toggle_fullscreen(self) -> None:
         """Y toggles only the active, manual-mode emulator (not another window)."""
@@ -256,6 +282,7 @@ class EmulatorScreen:
 
     @scale.setter
     def scale(self, scale: int) -> None:
+        if self._iv_inspector is not None:self._iv_inspector.hide()
         if self._fullscreen:
             self.toggle_fullscreen()
         self._controls.remove_from_window()
@@ -334,6 +361,7 @@ class EmulatorScreen:
 
     def _toggle_fullscreen_layout(self):
         if not self._fullscreen:
+            if self._iv_inspector is not None:self._iv_inspector.hide()
             self.window.update_idletasks()
             # Keep controls alive (including debug tabs and current menu state).
             hidden = [w for w in (self.frame, self._controls.frame,
