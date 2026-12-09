@@ -2,6 +2,8 @@ import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
 spec=importlib.util.spec_from_file_location("iv_inspector",Path(__file__).resolve().parents[1]/"app/modules/gui/iv_inspector.py")
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 class InspectorTests(unittest.TestCase):
