@@ -24,7 +24,7 @@ try
         throw new InvalidDataException("Invalid Gen III Pokémon record.");
     var analysis = new LegalityAnalysis(pk);
     Console.WriteLine(JsonSerializer.Serialize(new {
-        species = pk.Species, pid = pk.PID, tid = pk.TID16, sid = pk.SID16,
+        species = pk.Species, speciesInternal = pk.SpeciesInternal, abilitySlot = pk.AbilityBit ? 1 : 0, level = pk.CurrentLevel, pid = pk.PID, tid = pk.TID16, sid = pk.SID16,
         shiny = pk.IsShiny, nature = (int)pk.Nature,
         ivs = new[] { pk.IV_HP, pk.IV_ATK, pk.IV_DEF, pk.IV_SPA, pk.IV_SPD, pk.IV_SPE },
         checksumValid = pk.ChecksumValid, parsed = analysis.Parsed, legal = analysis.Valid

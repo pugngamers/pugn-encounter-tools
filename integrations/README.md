@@ -22,3 +22,6 @@ Read-only side panel for known English FRLG ROM CRCs, windowed Manual mode. Foll
 
 ## Inspector and dropdown crash hotfix
 User log confirmed live party reader returned Charmander Timid shiny Blaze (27,3,20,30,31,27), then panel crashed on a None controls frame captured before initialization. Resolve current frame at display time, handle destroyed/recreated frames and isolate display errors from the emulator loop. Native wheel tick now reads Tcl grab ownership directly; a Tcl-only combobox popdown no longer kills the timer. Add actual Tk lifecycle and popdown tests. No RNG logic changes. Save-state shutdown reported successful; restart still needs user validation.
+
+## Batched wild verification candidate
+Natural wild exports now include the actual battle PK3 and the preview checks it with PKHeX before loading/capture/queue handoff. The experimental direct wild path selects a real native encounter species/level/nature at the generation entry; indexes possible shiny seeds, changes only the disposable main RNG, and requires a seed-preserving control, exact native outcome, repeat and reload. Bounded to 256 candidate executions and 512 natural schedules; not an exhaustive encounter-slot search and no automatic direct capture or queue use yet. Physical FRLG wild tests and legality checks outstanding. Natural wild remains the fallback. No public publishing.

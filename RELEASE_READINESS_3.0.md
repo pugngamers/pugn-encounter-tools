@@ -49,3 +49,6 @@ Maintainer screenshot showed a starter search at 8,388,608 (wild Deep), with a p
 ## B80 RC7 — Windows pointer-based wheel routing
 
 Route real Windows wheel events using actual cursor position; pre-class modal forwarding on main-window widgets prevents focus-delivered events being consumed before reaching the hunt dialog. Empty margins and canvas space route to the visible scroll area, native lists retain their own scrolling. No application-wide bind_all or OS hooks. Main-window tags are removed after the last modal closes. Added synthetic margin, stale-coordinate, native-list and cleanup regressions; actual Windows mouse input still needs maintainer validation. No hunting algorithm or preset changes.
+
+## RNG integration batch candidate
+Maintainer confirmed Balanced Direct RNG starter, inspector and corrected scrolling. Strict no-match is expected for tested trainer identity. Wild verification and opt-in native entry RNG prototype are new and require real FireRed/LeafGreen checks. Public publication remains blocked by distribution review, physical installer/migration/queue testing and offline signing. Do not ship the experimental preview as a public installer.

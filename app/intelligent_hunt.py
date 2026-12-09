@@ -80,8 +80,8 @@ def command(engine, rom, source, output, mode, nature="25", minimum="0,0,0,0,0,0
     args += ["--"+mode+"-probe",prefix+"shiny-only",str(integer(shiny_only,0,1,"Shiny requirement")),prefix+"min-total",str(total),prefix+"nature",str(n),prefix+"min-ivs",",".join(map(str,lo)),
              prefix+"max-ivs",",".join(map(str,hi)),prefix+"horizon",str(h)]
     if direct:
-        if mode!="starter" or str(shiny_only)!="1":raise ValueError("Direct RNG is experimental and shiny starter only.")
-        args.append("--starter-direct")
+        if str(shiny_only)!="1" or (mode=="wild" and replay.strip()):raise ValueError("Direct RNG requires Shiny ON and no fixed wild replay.")
+        args.append("--"+mode+"-direct")
     if mode=="starter" and sp:args += ["--target-species",str(sp)]
     if mode=="wild":
         args += ["--wild-attempts",str(integer(attempts,2,MAX_WILD_ATTEMPTS,"Attempts")),
@@ -120,6 +120,8 @@ def verify_result(source, rom_crc, output, mode, args):
     if not max(sum(lo),int(opt(prefix+"min-total")))<=total<=sum(hi):
         raise ValueError("Target IV total is outside profile.")
     if mode=="wild":
+        if report.get("acquisition","natural") != ("direct_rng" if "--wild-direct" in args else "natural"):
+            raise ValueError("Acquisition method does not match the requested mode.")
         if int(opt("--wild-gender")) and int(report["gender"])!=int(opt("--wild-gender")):
             raise ValueError("Target gender does not match.")
         if int(opt("--wild-ability-slot"))!=2 and int(report["ability_slot"])!=int(opt("--wild-ability-slot")):
@@ -148,8 +150,10 @@ def verify_pkhex(helper, output, report):
     """Fail closed when the independent checker disagrees or is unavailable."""
     import json, subprocess
     helper=Path(helper).resolve()
-    record=Path(output).resolve()/"verified-starter.pk3"
-    if not helper.is_file() or not record.is_file():raise ValueError("PKHeX verifier or starter record missing.")
+    mode=report.get("mode","starter")
+    if mode not in ("starter","wild"):raise ValueError("Unsupported verification mode.")
+    record=Path(output).resolve()/f"verified-{mode}.pk3"
+    if not helper.is_file() or not record.is_file():raise ValueError("PKHeX verifier or Pokémon record missing.")
     try:
         r=subprocess.run([str(helper),str(record)],capture_output=True,text=True,encoding="utf-8",timeout=25,
                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
@@ -157,7 +161,9 @@ def verify_pkhex(helper, output, report):
         obj=json.loads(r.stdout)
         ot=int(report["ot"],16)
         if (obj.get("checksumValid") is not True or obj.get("parsed") is not True or obj.get("legal") is not True
-            or obj["species"]!=int(report["species"]) or obj["pid"]!=int(report["pid"],16)
+            or obj.get("speciesInternal",obj["species"])!=int(report["species"])
+            or ("ability_slot" in report and obj.get("abilitySlot")!=int(report["ability_slot"]))
+            or ("level" in report and obj.get("level")!=int(report["level"])) or obj["pid"]!=int(report["pid"],16)
             or obj["tid"]!=(ot&65535) or obj["sid"]!=(ot>>16)
             or obj["shiny"] is not (report["shiny"]=="1") or obj["nature"]!=int(report["nature"])
             or obj["ivs"]!=[int(report[f"iv{i}"]) for i in range(6)]):

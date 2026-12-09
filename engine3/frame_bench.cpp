@@ -1492,6 +1492,7 @@ int main(int argc,char** argv) try{
         if(a=="--wild-limits-check"){wildLimitsCheck=true;continue;}
         if(a=="--starter-limits-check"){starterLimitsCheck=true;continue;}
         if(a=="--wild-probe"){wildProbe=true;continue;}
+        if(a=="--wild-direct"){wildOptions.directRng=true;continue;}
         if(a=="--wild-pool-benchmark"){wildProbe=true;wildOptions.benchmarkOnly=true;continue;}
         if(a=="--wild-balanced"){wildOptions.balanced=true;continue;}
         if(a=="--static-probe"){staticProbe=true;continue;}
@@ -1571,6 +1572,7 @@ int main(int argc,char** argv) try{
     require(targetOutput.empty()||((starterProbe||wildProbe)&&!wildOptions.benchmarkOnly),"target export requires starter or wild hunt, not benchmark");
     if(!targetOutput.empty())require(!std::filesystem::exists(targetOutput),"target export directory already exists; choose a new directory");
     wildOptions.outputDir=targetOutput;
+    require(!wildOptions.directRng||(wildProbe&&wildOptions.shinyOnly&&!targetOutput.empty()&&!wildOptions.benchmarkOnly&&wildOptions.replayDelay==0xffffffffu),"direct wild requires shiny wild and fresh target output");
     require(!customProfile||starterProbe,"target options require --starter-probe");
     require(!huntProfile.direct||(starterProbe&&huntProfile.shinyOnly&&!targetOutput.empty()),"direct mode requires shiny starter and output directory");
     for(unsigned i=0;i<6u;++i)require(huntProfile.minimum[i]<=huntProfile.maximum[i],"IV minimum exceeds maximum");

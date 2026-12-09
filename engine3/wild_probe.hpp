@@ -222,7 +222,7 @@ struct InstructionForecast {
 // discovery run's first-valid frame solely to locate the instruction window.
 // No previously observed PID/IV/nature is used to construct predictions.
 static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
-        const std::vector<uint8_t>& bios,U delay,U axis,U cadence,const Trial& reference,U lead=6u,bool aligned=false){
+        const std::vector<uint8_t>& bios,U delay,U axis,U cadence,const Trial& reference,U lead=6u,bool aligned=false,std::vector<uint8_t>* entryState=nullptr){
     InstructionForecast out;out.aligned=aligned;
     if(!reference.firstValid)return out;
     Instance inst(rom,0,state,bios,true);auto* c=inst.core;
@@ -289,6 +289,10 @@ static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const 
                         &&out.nature<25u&&(U(cpu->gprs[3])&255u)>=32u;
                 }
                 if(!out.args)break;
+                if(entryState){
+                    entryState->resize(c->stateSize(c));
+                    require(c->saveState(c,entryState->data()),"wild entry snapshot failed");
+                }
                 // Freeze forecasts now, before the native nature/PID loop executes.
                 entrySeed=c->rawRead32(c,starter42::rngAddr,0);
                 out.entryDrawOffset=starter42::cycle_distance(reference.mainStart,entrySeed);
@@ -315,7 +319,7 @@ static InstructionForecast trace_forecast(const std::vector<uint8_t>& rom,const 
 // B51: prefilter on shiny-capable main-RNG windows before walking.
 struct SearchOptions{
     U horizon=32768u,attemptLimit=2048u,replayDelay=0xffffffffu,species=0u,startDelay=0u,minimumTotal=0u,workers=0u,gender=0u,genderRatio=255u,abilitySlot=2u;
-    bool benchmarkOnly=false,balanced=false,shinyOnly=true;
+    bool benchmarkOnly=false,balanced=false,shinyOnly=true,directRng=false;
     std::filesystem::path outputDir;
     starter42::HuntProfile profile;
     SearchOptions(){profile.minimum.fill(0u);profile.maximum.fill(31u);profile.nature=25u;}
@@ -330,6 +334,11 @@ static U gender_of(U pid,U ratio){return ratio==255u?3u:ratio==254u?2u:ratio==0u
 static bool gender_fits(Pair p,const SearchOptions& opt){return !opt.gender||gender_of(p.pid,opt.genderRatio)==opt.gender;}
 static bool actual_fits(const Mon& m,const SearchOptions& opt){return (!opt.shinyOnly||starter42::is_shiny(m.pid,m.ot))&&target_fits({m.pid,m.ivs},opt.profile,opt.minimumTotal)&&gender_fits({m.pid,m.ivs},opt)&&(opt.abilitySlot==2u||m.abilitySlot==opt.abilitySlot);}
 struct IdlePrefix{U frames=0,draws=0,encDraws=0,encChanges=0,mainStart=0,encStart=0;};
+static void export_wild_record(const std::filesystem::path& output,mCore* c){
+    std::ofstream pk(output/"verified-wild.pk3",std::ios::binary|std::ios::out);
+    for(U i=0;i<100u;++i)pk.put(char(uint8_t(c->rawRead8(c,enemyAddr+i,0))));
+    pk.close();require(bool(pk),"wild PK3 diagnostic export failed");
+}
 static bool prefix_replay(const Trial& branch,const Trial& full,const IdlePrefix& idle){
     if(!branch.observed||!full.observed||!starter42::same(branch.mon,full.mon)||
         !branch.mainOk||!branch.encOk||!full.mainOk||!full.encOk||
@@ -818,7 +827,9 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
                                 for(U k=0;k<6u;++k)report<<"iv"<<k<<"="<<starter42::display_iv(full.mon.ivs,k)<<"\n";
                                 report<<"pid="<<std::hex<<full.mon.pid<<"\not="<<full.mon.ot<<std::dec<<"\nability_slot="<<full.mon.abilitySlot<<"\n";
                                  if(opt.species)report<<"gender="<<gender_of(full.mon.pid,opt.genderRatio)<<"\n";
+                                 report<<"acquisition=natural\n";
                                  export_verified_checkpoint(opt.outputDir,resultState,report.str());
+                                 export_wild_record(opt.outputDir,rc);
                             }
                             if(!verified)invalid=true;
                             return;
@@ -965,6 +976,119 @@ static int targeted_search(const std::vector<uint8_t>& rom,const std::vector<uin
         <<" (negative screening experimental; all accepted targets fully replayed)"<<std::endl;
     return invalid?2:0;
 }
+// Direct wild is experimental. Species/level/nature are chosen by the
+// real encounter routine before its entry; only the main RNG is changed.
+// Native replay and reload remain mandatory. No party/save writes.
+struct DirectEntry {
+    std::vector<uint8_t> state;
+    U species=0,level=0,nature=0,delay=0,cadence=0;
+};
+struct DirectResult {
+    Mon mon{};U mainEnd=0,encEnd=0,frames=0;std::vector<uint8_t> state;
+};
+static DirectResult direct_entry_run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& bios,
+        const DirectEntry& entry,U seed){
+    DirectResult out;
+    Instance inst(rom,0,entry.state,bios,true);auto* c=inst.core;
+    auto* cpu=static_cast<ARMCore*>(c->cpu);
+    if(cpu->executionMode!=MODE_THUMB||U(cpu->gprs[15])-2u!=0x0803ddacu
+        ||U(cpu->gprs[0])!=enemyAddr||U(cpu->gprs[1])!=entry.species)return out;
+    c->rawWrite32(c,starter42::rngAddr,0,seed);
+    require(c->rawRead32(c,starter42::rngAddr,0)==seed,"wild direct seed readback failed");
+    Mon pending{};
+    for(U i=0;i<240u;++i){
+        c->setKeys(c,0);inst.frame();++out.frames;
+        if(!battle(c))continue;
+        if(c->rawRead32(c,flagsAddr,0)!=0u)return out;
+        Mon mon=enemy(c);
+        if(mon.valid&&starter42::same(mon,pending)){
+            out.mon=mon;out.mainEnd=c->rawRead32(c,starter42::rngAddr,0);
+            out.encEnd=c->rawRead32(c,encAddr,0);
+            out.state.resize(c->stateSize(c));
+            require(c->saveState(c,out.state.data()),"wild direct snapshot failed");return out;
+        }
+        pending=mon;
+    }
+    return out;
+}
+static int direct_wild_search(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,
+        const std::vector<uint8_t>& bios,U axis,U ot,const SearchOptions& opt){
+    require(opt.shinyOnly&&!opt.outputDir.empty()&&!opt.benchmarkOnly&&opt.replayDelay==0xffffffffu,
+        "direct wild requires shiny target, fresh output and no known delay");
+    // Find exact candidate PID/IV seeds once across the complete main RNG cycle.
+    // This is not a complete encounter-slot model. Native entry selection below
+    // must actually produce the desired species and nature.
+    std::array<std::vector<U>,25> seeds;
+    auto offsets=shiny_offsets(0u,ot);
+    for(U offset:offsets){
+        U seed=pfbridge::advance(0u,offset);U nature=candidate(seed,1u,false).pid%25u;
+        if(seeds[nature].size()>=64u)continue;
+        for(U method:{1u,2u,4u}){
+            auto p=candidate(seed,method,false);
+            if(target_fits(p,opt.profile,opt.minimumTotal)&&gender_fits(p,opt)
+               &&(opt.abilitySlot==2u||(p.pid&1u)==opt.abilitySlot)){
+                seeds[nature].push_back(seed);break;
+            }
+        }
+    }
+    U total=0;for(const auto& list:seeds)total+=U(list.size());
+    std::cout<<"WILD_DIRECT_INDEX candidate_seeds_retained="<<total<<std::endl;
+    if(!total){std::cout<<"WILD_TARGET_SUMMARY status=NO_MATHEMATICAL_PROFILE_MATCH (supported H1/H2/H4 PID/IV model)\n";return 0;}
+    U attempted=0,entryCount=0;
+    const U cap=std::min(opt.attemptLimit,256u);
+    for(U delay=0;delay<256u&&attempted<cap;++delay)for(U cadence:{16u,32u}){
+        if(attempted>=cap)break;
+        if(delay>opt.horizon)break;
+        auto natural=run(rom,state,bios,delay,axis,cadence,0);
+        if(!natural.observed||natural.mon.ot!=ot||(opt.species&&natural.mon.species!=opt.species))continue;
+        U nature=natural.mon.pid%25u;
+        if(seeds[nature].empty())continue;
+        DirectEntry entry;entry.delay=delay;entry.cadence=cadence;
+        auto f=trace_forecast(rom,state,bios,delay,axis,cadence,natural,6u,true,&entry.state);
+        if(!strict_trace(f)||!f.baselineMatch||entry.state.empty())continue;
+        entry.species=f.species;entry.level=f.level;entry.nature=f.nature;
+        if(entry.nature!=nature||entry.species!=natural.mon.species)continue;
+        // A seed-preserving control checks that the instruction checkpoint can
+        // actually resume, before attempting any manipulated candidate.
+        U original=pfbridge::advance(natural.mainStart,f.entryDrawOffset);
+        auto control=direct_entry_run(rom,bios,entry,original);
+        if(!starter42::same(control.mon,natural.mon))continue;
+        ++entryCount;
+        for(U seed:seeds[nature]){
+            if(attempted>=cap)break;
+            ++attempted;
+            auto a=direct_entry_run(rom,bios,entry,seed);
+            if(!a.mon.valid||a.mon.ot!=ot||a.mon.species!=entry.species||a.mon.level!=entry.level
+                ||!actual_fits(a.mon,opt))continue;
+            bool predicted=false;
+            for(U method:{1u,2u,4u})if(starter42::match(candidate(seed,method,false),a.mon))predicted=true;
+            if(!predicted)continue;
+            auto b=direct_entry_run(rom,bios,entry,seed);
+            if(!starter42::same(a.mon,b.mon)||a.mainEnd!=b.mainEnd||a.encEnd!=b.encEnd
+                ||a.frames!=b.frames||b.state.empty())continue;
+            Instance reload(rom,0,b.state,bios,true);auto* c=reload.core;
+            if(!battle(c)||c->rawRead32(c,flagsAddr,0)!=0u||!starter42::same(enemy(c),b.mon)
+                ||c->rawRead32(c,starter42::rngAddr,0)!=b.mainEnd||c->rawRead32(c,encAddr,0)!=b.encEnd)continue;
+            std::ostringstream report;
+            report<<"mode=wild\nrom_crc32="<<std::hex<<starter42::crc(rom)
+                <<"\nsource_crc32="<<starter42::crc(state)<<"\ntarget_crc32="<<starter42::crc(b.state)
+                <<std::dec<<"\ndelay="<<delay<<"\naxis="<<axis<<"\ncadence="<<cadence
+                <<"\nspecies="<<b.mon.species<<"\nlevel="<<b.mon.level<<"\nnature="<<b.mon.pid%25u
+                <<"\niv_total="<<starter42::iv_total(b.mon.ivs)<<"\nshiny=1\nexact_profile=1\nverified_reload=1\nacquisition=direct_rng\n";
+            for(U k=0;k<6u;++k)report<<"iv"<<k<<"="<<starter42::display_iv(b.mon.ivs,k)<<"\n";
+            report<<"pid="<<std::hex<<b.mon.pid<<"\not="<<b.mon.ot<<std::dec<<"\nability_slot="<<b.mon.abilitySlot<<"\n";
+            if(opt.species)report<<"gender="<<gender_of(b.mon.pid,opt.genderRatio)<<"\n";
+            export_verified_checkpoint(opt.outputDir,b.state,report.str());export_wild_record(opt.outputDir,c);
+            std::cout<<"WILD_TARGET_SUMMARY status=VERIFIED acquisition=direct_rng attempts="<<attempted<<" native_entries="<<entryCount<<std::endl;
+            return 0;
+        }
+        std::cout<<"WILD_DIRECT_PROGRESS schedules="<<delay*2u+(cadence==16u?1u:2u)
+            <<" native_entries="<<entryCount<<" attempts="<<attempted<<std::endl;
+    }
+    std::cout<<"WILD_TARGET_SUMMARY status=NO_DIRECT_MATCH attempts="<<attempted<<" native_entries="<<entryCount
+        <<" (bounded native entry trials; not mathematical impossibility)"<<std::endl;
+    return 0;
+}
 static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,const std::vector<uint8_t>& bios,U axis,const SearchOptions& options){
     self_test();
     const U hash=starter42::crc(rom);
@@ -1052,7 +1176,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     std::cout<<"WILD_ALIGNED_SUMMARY controls="<<alignedTests<<" passed="<<alignedPass<<std::endl;
     // All schedules must pass the independent native-frame oracle. No legacy bypass.
     if(observed==16u&&repeated==16u&&correlated==16u&&encContinuous==16u&&baseMatches==16u&&alignedTests==16u&&alignedPass==16u&&newMatches==8u&&trainerConsistent&&trainerSet)
-        return targeted_search(rom,state,bios,axis,trainerOt,options);
+        return options.directRng?direct_wild_search(rom,state,bios,axis,trainerOt,options):targeted_search(rom,state,bios,axis,trainerOt,options);
     std::cout<<"WILD_TARGET_SUMMARY status=SKIPPED reason=calibration_gate\n";
     return 2;
 }

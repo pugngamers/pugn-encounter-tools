@@ -12,7 +12,9 @@ class IntelligentHuntTests(unittest.TestCase):
         import json
         from intelligent_hunt import verify_pkhex
         self.assertIn("--starter-direct",command("e","r","s","o","starter",direct=True))
-        for mode,shiny in (("wild","1"),("starter","0")):
+        self.assertIn("--wild-direct",command("e","r","s","o","wild",direct=True))
+        with self.assertRaises(ValueError):command("e","r","s","o","wild",direct=True,replay="25")
+        for mode,shiny in (("wild","0"),("starter","0")):
             with self.assertRaises(ValueError):command("e","r","s","o",mode,direct=True,shiny_only=shiny)
         with tempfile.TemporaryDirectory() as temp:
             p=Path(temp)
@@ -24,6 +26,10 @@ class IntelligentHuntTests(unittest.TestCase):
                       "ivs":[31]*6,"checksumValid":True,"parsed":True,"legal":True}
             with patch("subprocess.run",return_value=SimpleNamespace(returncode=0,stdout=json.dumps(response))):
                 self.assertTrue(verify_pkhex(helper,p,report)["legal"])
+            (p/"verified-wild.pk3").touch()
+            with patch("subprocess.run",return_value=SimpleNamespace(returncode=0,stdout=json.dumps(response))) as call:
+                self.assertTrue(verify_pkhex(helper,p,{**report,"mode":"wild"})["legal"])
+                self.assertTrue(call.call_args.args[0][1].endswith("verified-wild.pk3"))
             response["ivs"][0]=30
             with patch("subprocess.run",return_value=SimpleNamespace(returncode=0,stdout=json.dumps(response))):
                 with self.assertRaises(ValueError):verify_pkhex(helper,p,report)

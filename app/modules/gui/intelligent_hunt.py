@@ -806,7 +806,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         performance.grid(row=17,column=0,columnspan=2,sticky="ew",padx=8)
         direct_rng=tk.BooleanVar(win,value=False)
         if os.environ.get("PUGN_ISOLATED_PREVIEW")=="1" and not automatic:
-            ttk.Checkbutton(performance,text="Experimental Direct RNG (shiny starters only)",
+            ttk.Checkbutton(performance,text="Experimental Direct RNG (shiny starters / wild)",
                             variable=direct_rng).pack(anchor="w")
         ttk.Checkbutton(performance,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).pack(anchor="w")
         presets=ttk.Frame(performance);presets.pack(anchor="w",pady=2)
@@ -823,7 +823,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             starter=values["mode"].get()=="starter"
             catch_control.configure(state="disabled" if starter else "normal")
             repeat_control.configure(state="disabled" if starter else "normal")
-            if not starter:direct_rng.set(False)
+            direct_rng.set(False)
             if starter:
                 auto_catch.set(False);repeat.set("1")
                 values["gender"].set("Any");values["ability"].set("Any")
@@ -1083,15 +1083,17 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 return
             try:
                 data,report=verify_result(result["source"],result["rom_crc"],result["out"],result["mode"],result["args"])
-                if "--starter-direct" in result["args"]:
+                checked=False
+                if result["pkhex"].is_file() or "--starter-direct" in result["args"] or "--wild-direct" in result["args"]:
                     from intelligent_hunt import verify_pkhex
                     verify_pkhex(result["pkhex"],result["out"],report)
+                    checked=True
             except (OSError,ValueError,KeyError) as e:
                 run.configure(state="normal")
                 status.set(f"No verified exact target exported. Original game unchanged. {e}. Log: {result['log']}")
                 return
             result.update(data=data,report=report)
-            status.set(("PKHeX verified · Direct RNG (manipulated). " if report.get("acquisition")=="direct_rng" else "")+f"Verified {'shiny' if report['shiny']=='1' else 'competitive'} target! Species {report['species']}, {NATURES[int(report['nature'])]}, IV total {report['iv_total']}. "+("Automatically loading approved target." if result["auto_apply"] else "Choose Load to play or Close to keep the exported checkpoint."))
+            status.set(("PKHeX verified · " if checked else "")+("Direct RNG (manipulated). " if report.get("acquisition")=="direct_rng" else "")+f"Verified {'shiny' if report['shiny']=='1' else 'competitive'} target! Species {report['species']}, {NATURES[int(report['nature'])]}, IV total {report['iv_total']}. "+("Automatically loading approved target." if result["auto_apply"] else "Choose Load to play or Close to keep the exported checkpoint."))
             load.configure(state="normal")
             dashboard.set(f"Finished in {time.monotonic()-result['started']:.1f}s")
             if result["auto_apply"]:apply()
@@ -1148,9 +1150,11 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 species_widget.hide()
                 opts["species"]=str(sp.index if sp else 0)
                 cfg=settings_snapshot()
-                direct=bool(direct_rng.get() and mode=="starter" and ui_mode.get()=="Advanced" and not automatic and os.environ.get("PUGN_ISOLATED_PREVIEW")=="1")
+                direct=bool(direct_rng.get() and ui_mode.get()=="Advanced" and not automatic and os.environ.get("PUGN_ISOLATED_PREVIEW")=="1")
                 pkhex=exe.parent/"PugN.PKHeXCheck.exe"
+                if os.environ.get("PUGN_ISOLATED_PREVIEW")=="1" and not pkhex.is_file():raise ValueError("Independent PKHeX companion missing from preview.")
                 if direct:
+                    if mode=="wild" and (cfg["auto_catch"] or automatic or opts["replay"].strip()):raise ValueError("Experimental direct wild requires manual capture and no fixed replay delay.")
                     if cfg["shiny_only"]!="1":raise ValueError("Experimental Direct RNG requires Shiny ON.")
                     if not pkhex.is_file():raise ValueError("Experimental PKHeX companion is missing.")
                     if not messagebox.askyesno("Experimental Direct RNG","This changes RNG in an isolated emulator copy; it is not natural acquisition. The result will be checked by PKHeX before manual loading. Continue?",parent=win):return
@@ -1180,7 +1184,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
                     if check.returncode!=0 or b"status=PASS" not in check.stdout:
                         raise ValueError("Extended hunt requires the updated B68 native engine.")
-                    if not automatic and not messagebox.askyesno("Extended wild search",
+                    if not direct and not automatic and not messagebox.askyesno("Extended wild search",
                         "These limits can allow a hunt to run for hours or longer. It still stops when a verified match is found. Cancel / Close stops the search. Continue?",parent=win):
                         return
                 if mode=="starter" and int(opts["horizon"])>262144:
