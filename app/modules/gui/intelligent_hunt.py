@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from responsive_ui import attach_scroll, touch_styles, place_window, design_palette, listbox_design, UIModeControl, ui_mode_variable
 
-from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, LEAFGREEN, STARTER_SPECIES, rom_hunt_modes, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, MAX_STARTER_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
+from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, LEAFGREEN, STARTER_SPECIES, rom_hunt_modes, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, DEEP_STARTER_HORIZON, MAX_STARTER_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
 
 def search_metrics(line,horizon,attempt_limit):
     """Parse actual native counters; ETA is for the frame ceiling, not a catch."""
@@ -381,7 +381,7 @@ class ShinyRequirement(ttk.Frame):
 SEARCH_LIMIT_PRESETS={
     "Quick": (65536,8192,65536),
     "Extended": (1048576,65536,131072),
-    "Deep": (8388608,524288,262144),
+    "Deep": (8388608,524288,DEEP_STARTER_HORIZON),
     "Maximum": (MAX_WILD_HORIZON,MAX_WILD_ATTEMPTS,MAX_STARTER_HORIZON),
 }
 
@@ -561,7 +561,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             ("gender","Wild gender","Any"),
             ("ability","Wild ability","Any"),
             ("axis","Direction (0 horizontal / 1 vertical)","0"),
-            ("horizon","Maximum idle frames (wild: 67,108,864; starter: 524,288)","65536"),
+            ("horizon","Maximum idle frames (wild: 67,108,864; starter: 4,294,000,000)","65536"),
             ("attempts","Maximum wild attempts (4,194,304)","8192"),
             ("workers","Worker cap (0 = auto)","0"),
             ("replay","Known wild delay (optional)",""),
@@ -716,7 +716,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             sp=preset_species()
             p=competitive_preset(sp,by_index,role_var.get(),quality_var.get())
             fill_preset(p)
-            preset_info.set(f"{sp.name}: {p['role']} — {p['nature']}. Based on {p['target']} ({p['source']} suggestion). Edit any slider or field.")
+            preset_info.set(f"{sp.name}: {p['role']} — {p['nature']}. Based on {p['target']} ({p['source']} suggestion). Edit any slider or field."+(
+                " For a shiny starter, choose Deep for Balanced or Maximum for Strict." if values["mode"].get()=="starter" else ""))
         def save_custom():
             sp=preset_species()
             save_species_preset(custom_path,sp,{k:v.get() for k,v in values.items()})
@@ -737,11 +738,11 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         repeat=tk.StringVar(win,value=str(preset.get("repeat","1")))
         limit_presets=ttk.Labelframe(form,text="Search presets")
         limit_presets.grid(row=18,column=0,columnspan=2,sticky="ew",padx=8,pady=6)
-        preset_label=tk.StringVar(win,value="Choose a search depth. Longer searches may take substantially more time.")
+        preset_label=tk.StringVar(win,value="Starter shiny hunts: Deep for Balanced IVs; Maximum for Strict IVs. Longer native replays may take substantial time.")
         def apply_limits(name):
             for key,val in search_limit_preset(name,values["mode"].get()).items():values[key].set(val)
             preset_label.set(f"{name}: {int(values['horizon'].get()):,} frames"+(
-                f" · {int(values['attempts'].get()):,} attempts" if values["mode"].get()=="wild" else " · starter search"))
+                f" · {int(values['attempts'].get()):,} attempts" if values["mode"].get()=="wild" else " · starter search"+({"Deep":" · Balanced IVs recommended","Maximum":" · Strict IVs recommended"}.get(name,""))))
         for i,name in enumerate(SEARCH_LIMIT_PRESETS):
             limit_presets.columnconfigure(i%2,weight=1)
             ttk.Button(limit_presets,text=name,command=lambda n=name:apply_limits(n)).grid(row=i//2,column=i%2,sticky="ew",padx=3,pady=3)
@@ -934,7 +935,17 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                             if m is not None:result["metrics"]=m
                         if line.startswith("WILD_LONG_REPLAY_PROGRESS"):result["replay_line"]=line
                     last_line=result.get("last_line","")
-                    if last_line.startswith(("WILD_TARGET_CANDIDATE","WILD_TARGET_TRACE","WILD_LONG_REPLAY_PROGRESS","WILD_VERIFY_TIMING","TARGET_RELOAD")):
+                    if last_line.startswith("TARGET_PROGRESS"):
+                        fields=dict(part.split("=",1) for part in last_line.split() if "=" in part)
+                        done=int(fields["idle_frames"]);total=int(fields["requested"]);seconds=float(fields.get("seconds","0"))
+                        phase=fields.get("phase","execute")
+                        rate=done/seconds if seconds>0 else 0
+                        set_if_changed(status,"Verifying exact starter — "+("second replay" if phase=="replay" else "first execution")+".")
+                        set_if_changed(progress_value,(50 if phase=="replay" else 0)+50*done/max(1,total))
+                        set_if_changed(metrics_text,f"{done:,} / {total:,} frames | {rate:,.0f} FPS | Current pass ETA: {duration_text((total-done)/rate if rate else None)}")
+                    elif last_line.startswith(("TARGET_PLAN","EXACT_COST_ESTIMATE","EXECUTION_MODE_TRIAL")):
+                        set_if_changed(status,"Exact starter prediction and native verification preparation.")
+                    elif last_line.startswith(("WILD_TARGET_CANDIDATE","WILD_TARGET_TRACE","WILD_LONG_REPLAY_PROGRESS","WILD_VERIFY_TIMING","TARGET_RELOAD")):
                         set_if_changed(status,"Verifying candidate with native replay; no capture until verification succeeds.")
                     elif "metrics" in result:set_if_changed(status,"Searching for a qualifying encounter. Stops at first verified match.")
                     else:set_if_changed(status,"Preparing search: calibration, indexing and worker selection.")
@@ -1100,7 +1111,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
                     expected=f"STARTER_LIMITS_CHECK horizon={int(opts['horizon'])} status=PASS".encode()
                     if check.returncode!=0 or expected not in check.stdout:
-                        raise ValueError("Extended starter search requires the updated B80 RC4 native engine.")
+                        raise ValueError("Extended starter search requires the updated B80 RC5 native engine.")
+                    if int(opts["horizon"])>524288 and not automatic and not messagebox.askyesno("Extended starter search",
+                        "The engine predicts the earliest exact shiny match without replaying every candidate. Native verification still has to execute and repeat the actual delay, which can take hours or days. Exact shiny IVs and nature may not exist for this trainer ID. No filters will be relaxed. Cancel / Close stops the search. Continue?",parent=win):
+                        return
                 from turbo_common import managed_worker_cap
                 requested=int(opts["workers"])
                 effective=managed_worker_cap(requested)

@@ -123,8 +123,8 @@ template<class F>static void enumerate_low(U lo,U tx,F& visit){
 static constexpr bool valid_starter_target(U species){return species==0u||species==1u||species==4u||species==7u;}
 static constexpr bool starter_matches(U requested,U observed){return observed!=0u&&valid_starter_target(observed)&&(!requested||requested==observed);}
 static_assert(starter_matches(0u,1u)&&starter_matches(4u,4u)&&!starter_matches(4u,7u)&&!starter_matches(0u,25u),"Starter species gate");
-constexpr U maxStarterHorizon=524288u;
-static_assert(maxStarterHorizon+240u<0xffffffffu,"starter frame counter range");
+constexpr U starterReferenceHorizon=524288u,deepStarterHorizon=536870912u,maxStarterHorizon=4294000000u;
+static_assert(uint64_t(maxStarterHorizon)+240u<0xffffffffull,"starter frame counter safety margin");
 struct HuntProfile{
     U species=0u;
     U nature=25u,horizon=65536u,minimumTotal=0u;
@@ -157,6 +157,12 @@ static bool better(Pick a,Pick b,const HuntProfile& p){
     U as=iv_total(a.value.ivs),bs=iv_total(b.value.ivs);
     if(as!=bs)return as>bs;
     return a.delay<b.delay;
+}
+// Indexed search selects the earliest exact candidate, never a relaxed match.
+static void consider_window(Pick candidate,const HuntProfile& profile,U low,U high,Pick& best,Pick& earliest,U& exact){
+    if(candidate.delay<low||candidate.delay>high)return;
+    if(better(candidate,best,profile))best=candidate;
+    if(fits(candidate.value,profile)){++exact;if(!earliest.valid||candidate.delay<earliest.delay)earliest=candidate;}
 }
 static void log_pick(const char* label,Pick p,const HuntProfile& profile){
     std::cout<<label<<" present="<<p.valid;
@@ -234,6 +240,19 @@ static int self_test(){
     auto found=locate(0u,21u,m);
     require(found.count==1u&&found.offset==17u&&locate(0u,20u,m).count==0u,"candidate range boundary");
     cycle_self_test();
+    HuntProfile longProfile;longProfile.nature=25u;longProfile.minimum={0,0,0,0,0,0};
+    Pick best{},earliest{};U exact=0;
+    for(U delay:{maxStarterHorizon,deepStarterHorizon+1u,deepStarterHorizon,starterReferenceHorizon+1u,256u,maxStarterHorizon+1u}){
+        Pair candidate=predict(jump(0u,delay));
+        consider_window({true,delay,candidate},longProfile,257u,maxStarterHorizon,best,earliest,exact);
+    }
+    require(exact==4u&&earliest.delay==starterReferenceHorizon+1u,"extended indexed window selection");
+    best={};earliest={};exact=0;
+    consider_window({true,deepStarterHorizon+1u,predict(0u)},longProfile,257u,deepStarterHorizon,best,earliest,exact);
+    require(!earliest.valid&&exact==0u,"deep window rejects beyond limit");
+    longProfile.minimum={31,31,31,31,31,31};
+    consider_window({true,deepStarterHorizon,predict(0u)},longProfile,257u,deepStarterHorizon,best,earliest,exact);
+    require(!earliest.valid&&exact==0u,"extended window preserves exact IV gates");
     std::cout<<"STARTER_SELF_TEST permutations=24 cycle_prefix_slices=12 status=PASS (synthetic only)\n";return 0;
 }
 struct Trial {
@@ -241,21 +260,32 @@ struct Trial {
     bool continuous=true,observed=false,forecastMade=false,forecastMatch=false;
     Match found{};Mon mon{};
 };
-static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,U delay,bool forecast,U baseOffset,const std::vector<uint8_t>& bios,int mode=0,bool progress=true,std::vector<uint8_t>* resultState=nullptr){
+static Trial run(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& state,U delay,bool forecast,U baseOffset,const std::vector<uint8_t>& bios,int mode=0,bool progress=true,std::vector<uint8_t>* resultState=nullptr,const char* phase="execute"){
     Instance inst(rom,mode,state,bios,true);auto* c=inst.core;
     require(c->rawRead8(c,countAddr,0)==0u&&!party(c).valid,"starter checkpoint must have empty player party");
     Trial t;t.delay=delay;U start=c->rawRead32(c,rngAddr,0),last=start;t.startSeed=start;
     Pair expected{};
     // Freeze the forecast before any idle or action input, from the checkpoint seed.
-    if(forecast){expected=predict(jump(start,baseOffset+delay));t.forecastMade=true;}
+    if(forecast){require(uint64_t(baseOffset)+delay<0xffffffffull,"starter predicted offset overflow");expected=predict(jump(start,baseOffset+delay));t.forecastMade=true;}
     auto frame=[&](U keys){
         c->setKeys(c,keys);inst.frame();++t.frames;
         U s=c->rawRead32(c,rngAddr,0),d=0;
-        if(t.continuous&&distance(last,s,d))t.draws+=d;
+        if(t.continuous&&distance(last,s,d)&&uint64_t(t.draws)+d<0xffffffffull)t.draws+=d;
         else t.continuous=false;
         last=s;
     };
-    for(U i=0;i<delay;++i){frame(0u);if(progress&&delay>256u&&(i+1u)%2048u==0u)std::cout<<"TARGET_PROGRESS idle_frames="<<i+1u<<" requested="<<delay<<std::endl;}
+    auto idleStart=Clock::now(),lastProgress=idleStart;
+    for(U i=0;i<delay;++i){
+        frame(0u);
+        if(progress&&delay>256u&&((i+1u)%2048u==0u||i+1u==delay)){
+            auto now=Clock::now();
+            if(i+1u==delay||i+1u==2048u||std::chrono::duration<double>(now-lastProgress).count()>=5.0){
+                std::cout<<"TARGET_PROGRESS idle_frames="<<i+1u<<" requested="<<delay<<" phase="<<phase
+                    <<" seconds="<<std::chrono::duration<double>(now-idleStart).count()<<std::endl;
+                lastProgress=now;
+            }
+        }
+    }
     t.idle=t.draws;t.actionSeed=last;
     Mon previous{};
     // A pulses only, no movement, no memory writes and no changes to original files.
@@ -356,33 +386,36 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     for(U i=0;i<6u;++i)std::cout<<" iv"<<i<<"="<<profile.minimum[i]<<":"<<profile.maximum[i];
     std::cout<<std::endl;
     const U origin=jump(root.startSeed,baseOffset);
-    // Independent sequential bounded reference, including complete PID/IV records.
+    // Independently cross-check a bounded prefix; large shiny windows use the exact full-period index.
     using Record=std::array<U,3>;
     std::vector<Record> bounded,fromCycle;
+    const U referenceHigh=profile.shinyOnly?std::min(high,starterReferenceHorizon):high;
     U seed=jump(origin,low),boundedExact=0;
     Pick boundedBest{},boundedEarliest{};
-    for(U d=low;d<=high;++d){
+    for(U d=low;d<=referenceHigh;++d){
         Pair p=predict(seed);
         if(is_shiny(p.pid,root.mon.ot)||!profile.shinyOnly){
             if(profile.shinyOnly)bounded.push_back({d,p.pid,p.ivs});Pick candidate{true,d,p};
             if(better(candidate,boundedBest,profile))boundedBest=candidate;
-            if(fits(p,profile)){++boundedExact;if(!boundedEarliest.valid)boundedEarliest=candidate;}
+            if(fits(p,profile)){++boundedExact;if(!boundedEarliest.valid)boundedEarliest=candidate;
+                if(!profile.shinyOnly&&high>starterReferenceHorizon)break;}
         }
         seed=next(seed);
     }
     Pick fullEarliest{},nextExact{};
     if(!profile.shinyOnly){
-        std::cout<<"COMPETITIVE_STARTER_SUMMARY bounded_exact="<<boundedExact<<" horizon="<<high<<" full_cycle_feasibility=not_tested"<<std::endl;
+        std::cout<<"COMPETITIVE_STARTER_SUMMARY bounded_exact="<<boundedExact<<" horizon="<<high<<" count_scope="<<(high>starterReferenceHorizon?"first_match_only":"complete")<<" full_cycle_feasibility=not_tested"<<std::endl;
         if(!boundedEarliest.valid){std::cout<<"TARGET_SUMMARY status=SKIPPED reason=no_exact_profile_in_execution_window"<<std::endl;return 0;}
     }else{
     auto searchStart=Clock::now();
     uint64_t fullShiny=0,fullExact=0;
     Pick fullBest{};
     // Cost/quality frontier: earliest exact and best exact per practical delay budget.
-    constexpr std::array<U,8> budgets={8192u,16384u,65536u,262144u,maxStarterHorizon,1048576u,16777216u,0xffffffffu};
+    constexpr std::array<U,10> budgets={8192u,16384u,65536u,262144u,starterReferenceHorizon,1048576u,16777216u,deepStarterHorizon,maxStarterHorizon,0xffffffffu};
     std::array<Pick,budgets.size()> frontier{};
     std::array<uint64_t,budgets.size()> frontierCount{};
     std::array<uint64_t,25> natureCounts{};
+    Pick indexedBest{},indexedEarliest{};U indexedExact=0,indexedShiny=0;
     U tx=(root.mon.ot&65535u)^(root.mon.ot>>16u);
     auto visit=[&](U first){
         U pre=previous(first);Pair p=predict(pre);
@@ -397,16 +430,19 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
                 ++frontierCount[i];if(better(candidate,frontier[i],profile))frontier[i]=candidate;
             }
         }
-        if(d>=low&&d<=high)fromCycle.push_back({d,p.pid,p.ivs});
+        if(d>=low&&d<=referenceHigh)fromCycle.push_back({d,p.pid,p.ivs});
+        if(d>=low&&d<=high){++indexedShiny;consider_window(candidate,profile,low,high,indexedBest,indexedEarliest,indexedExact);}
     };
     for(U lo=0u;lo<65536u;++lo)enumerate_low(lo,tx,visit);
     std::sort(fromCycle.begin(),fromCycle.end());
     require(fromCycle==bounded,"full-period enumeration and bounded sequential reference mismatch");
-    require(fullExact>=boundedExact&&fullShiny>=bounded.size(),"full-period counts inconsistent");
+    require(fullExact>=indexedExact&&fullShiny>=indexedShiny&&indexedExact>=boundedExact,"full-period counts inconsistent");
+    if(referenceHigh==high)require(indexedExact==boundedExact&&indexedShiny==bounded.size()&&indexedEarliest.valid==boundedEarliest.valid&&(!indexedEarliest.valid||indexedEarliest.delay==boundedEarliest.delay),"bounded exact selection mismatch");
+    boundedBest=indexedBest;boundedEarliest=indexedEarliest;boundedExact=indexedExact;
     std::cout<<"CYCLE_SUMMARY mathematical_states=4294967296 shiny_candidates="<<fullShiny
-        <<" exact_profile_matches="<<fullExact<<" bounded_shinies="<<bounded.size()
+        <<" exact_profile_matches="<<fullExact<<" bounded_shinies="<<indexedShiny
         <<" bounded_exact="<<boundedExact<<" seconds="<<std::chrono::duration<double>(Clock::now()-searchStart).count()
-        <<" bounded_exact_record_parity=match status="<<(fullExact?"FEASIBLE":"IMPOSSIBLE_IN_METHOD1_MODEL")
+        <<" reference_horizon="<<referenceHigh<<" bounded_exact_record_parity=match status="<<(fullExact?"FEASIBLE":"IMPOSSIBLE_IN_METHOD1_MODEL")
         <<" (not practical reachability; every shiny state enumerated by exact prefix pruning)"<<std::endl;
     for(U i=0;i<25u;++i)std::cout<<"NATURE_COUNT nature="<<i<<" shinies="<<natureCounts[i]<<std::endl;
     log_pick("FULL_CYCLE_EARLIEST_EXACT",fullEarliest,profile);
@@ -482,7 +518,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     bool exact=t.forecastMatch&&match(wanted,t.mon)&&t.startSeed==root.startSeed&&t.mon.ot==root.mon.ot&&t.mon.species==root.mon.species
         &&(!profile.shinyOnly||is_shiny(t.mon.pid,t.mon.ot))&&fits({t.mon.pid,t.mon.ivs},profile)==fits(wanted,profile);
     bool repeat=false;double replaySeconds=0;std::vector<uint8_t> resultState;
-    if(exact){auto begin=Clock::now();auto r=run(rom,state,target,true,baseOffset,bios,0,true,outputDir.empty()?nullptr:&resultState);repeat=replay(t,r);replaySeconds=std::chrono::duration<double>(Clock::now()-begin).count();}
+    if(exact){auto begin=Clock::now();auto r=run(rom,state,target,true,baseOffset,bios,0,true,outputDir.empty()?nullptr:&resultState,"replay");repeat=replay(t,r);replaySeconds=std::chrono::duration<double>(Clock::now()-begin).count();}
     std::cout<<"TARGET_SUMMARY kind="<<(boundedEarliest.valid?"exact_profile":"closest_shiny")<<" delay="<<target
         <<" observed="<<t.observed<<" continuous="<<t.continuous<<" candidate_matches="<<t.found.count
         <<" exact_prediction="<<exact<<" replay_match="<<repeat<<" execution_mode="<<names[fastest]<<" replay_mode=full execution_seconds="<<seconds<<" replay_seconds="<<replaySeconds;

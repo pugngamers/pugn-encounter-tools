@@ -37,3 +37,7 @@ RC2 CI passed and the maintainer reached the installed app, but the historical l
 ## B80 RC4 — extended starter horizon
 
 Raise the native and Python starter limit from 262144 to 524288 frames; Maximum preset uses the new ceiling and Deep stays at 262144. Quick and wild limits unchanged. No competitive filter relaxation. Both installed engine variants must pass the new ROM-free starter limit check. GUI exact-target hunts skip replaying closest shinies that cannot be exported and report the next mathematically predicted exact delay, if any; the native verification gates remain unchanged. Actual extended replay needs physical validation. RC3 CI passed; no public release or signing changes.
+
+## B80 RC5 — indexed competitive starter depth
+
+Deep targets Balanced IVs with 536,870,912 frames; Maximum targets Strict IVs with 4,294,000,000 frames (near full 32-bit cycle, with counter safety margin). Quick, Extended and wild presets unchanged. Exact nature and IV gates remain intact. Full-period shiny indexing selects the earliest candidate, independently cross-checked over up to 524,288 frames; actual native execution and second replay are still mandatory and may take hours or days. No strict match is guaranteed for a specific trainer ID. Adds bounded progress output, confirmation, native safety checks and regression coverage. Private staging only; physical long-delay validation remains outstanding.

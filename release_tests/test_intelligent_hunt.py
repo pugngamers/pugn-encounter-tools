@@ -64,10 +64,11 @@ class IntelligentHuntTests(unittest.TestCase):
         self.assertEqual(defaults[defaults.index("--wild-horizon")+1],"65536")
         with self.assertRaises(ValueError):command("e","r","s","o","wild",attempts=str(MAX_WILD_ATTEMPTS+1))
         with self.assertRaises(ValueError):command("e","r","s","o","wild",horizon=str(MAX_WILD_HORIZON+1))
-        with self.assertRaises(ValueError):command("e","r","s","o","starter",horizon=str(MAX_WILD_HORIZON))
-        from intelligent_hunt import MAX_STARTER_HORIZON
-        self.assertEqual(MAX_STARTER_HORIZON,524288)
-        for limit in (257,262144,262145,MAX_STARTER_HORIZON):
+        with self.assertRaises(ValueError):command("e","r","s","o","starter",horizon="4294000001")
+        from intelligent_hunt import MAX_STARTER_HORIZON, DEEP_STARTER_HORIZON
+        self.assertEqual(DEEP_STARTER_HORIZON,536870912)
+        self.assertEqual(MAX_STARTER_HORIZON,4294000000)
+        for limit in (257,262144,262145,524288,DEEP_STARTER_HORIZON,MAX_STARTER_HORIZON):
             args=command("e","r","s","o","starter",horizon=str(limit))
             self.assertEqual(args[args.index("--target-horizon")+1],str(limit))
         for limit in (256,MAX_STARTER_HORIZON+1):

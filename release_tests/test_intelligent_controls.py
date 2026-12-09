@@ -397,8 +397,8 @@ class Controls(unittest.TestCase):
         self.assertEqual(gui.effective_hunt_settings(raw,"Easy",True),raw)
         self.assertEqual(gui.search_limit_preset("Maximum","wild")["attempts"],str(MAX_WILD_ATTEMPTS))
         self.assertEqual(gui.search_limit_preset("Maximum","wild")["horizon"],str(MAX_WILD_HORIZON))
-        self.assertEqual(gui.search_limit_preset("Deep","starter")["horizon"],"262144")
-        self.assertEqual(gui.search_limit_preset("Maximum","starter")["horizon"],"524288")
+        self.assertEqual(gui.search_limit_preset("Deep","starter")["horizon"],"536870912")
+        self.assertEqual(gui.search_limit_preset("Maximum","starter")["horizon"],"4294000000")
         self.assertEqual(gui.search_limit_preset("Quick","starter")["horizon"],"65536")
         for mode in ("wild","starter"):
             for name in gui.SEARCH_LIMIT_PRESETS:
