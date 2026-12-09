@@ -60,6 +60,8 @@ def main(staging, out, deps):
             z.write(deps/name/"LICENSE",name+"-LICENSE.txt")
         for notice in sorted((deps/"runtime-notices").iterdir()):
             if notice.is_file(): z.write(notice,"dotnet-runtime/"+notice.name)
+        for notice in sorted((deps/"go-notices").iterdir()):
+            if notice.is_file(): z.write(notice,"go-runtime/"+notice.name)
         z.writestr("SOURCE-REVISIONS.txt", "Installer built and validated in GitHub Actions run 48414258449.\nProject: "+TESTED+"\n"+"\n".join(k+": "+v for k,v in UPSTREAM.items())+"\nPokéFinder vendored: 98e82116b93ea7be5c77d45fcceef230e4cf8033\n.NET runtime 10.0.16 win-x64; SDK 10.0.405 (recorded build environment).\nOriginal CI/build scripts are included in the project source archive.\n")
     with zipfile.ZipFile(out/"PokeBot_Turbo_3.0.0_Source.zip") as z:
         assert z.testzip() is None
@@ -70,7 +72,7 @@ def main(staging, out, deps):
         shutil.copy2(ROOT/"app"/name,tools/"app"/name)
     sums=[setup.name,"PokeBot_Turbo_3.0.0_Source.zip","RELEASE_NOTES.md"]
     (out/"SHA256SUMS.txt").write_text("".join(digest(out/name)+"  "+name+"\n" for name in sums),encoding="ascii")
-    (out/"PUBLISH-INSTRUCTIONS.txt").write_text("Unsigned release bundle. Sign locally with the existing offline publisher key using publisher-tools/sign_release.py sign <bundle> <key>. Publish only the installer, latest.json, SHA256SUMS.txt, and corresponding Source.zip. Use RELEASE_NOTES.md as release description. Do not publish private key, publisher tools, or unsigned manifest. Tag v3.0.0 at "+TESTED+". Direct wild RNG remains preview-only.\n",encoding="utf-8")
+    (out/"PUBLISH-INSTRUCTIONS.txt").write_text("Unsigned release bundle. Sign locally with the existing offline publisher key using publisher-tools/sign_release.py sign <bundle> <key>. Publish only the installer, latest.json, SHA256SUMS.txt, corresponding Source.zip and RELEASE_NOTES.md. Use RELEASE_NOTES.md as release description. Do not publish private key, publisher tools, or unsigned manifest. Tag v3.0.0 at "+TESTED+". Direct wild RNG remains preview-only.\n",encoding="utf-8")
     assert not (out/"latest.json").exists()
     print("PRODUCTION_UNSIGNED_READY",expected)
 if __name__ == "__main__":
