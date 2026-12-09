@@ -181,3 +181,44 @@ class MultiInstanceTeamTests(unittest.TestCase):
             self.assertEqual(queue.read()[4]["preset"]["species"],"Gastly")
             team.set(0,None)
             self.assertIsNone(team.read()[0])
+
+
+class RouteQueueTests(unittest.TestCase):
+    def test_route_plan_deferral_and_recovery(self):
+        from intelligent_hunt import HuntQueue,route_queue_rows,route_run_order,search_exhausted
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);q=HuntQueue(p)
+            cfg={"mode":"wild","auto_catch":True,"repeat":"1","replay":""}
+            q.add_many([{**cfg,"species":n} for n in ("Abra","Pidgey","Rattata")])
+            jobs=q.read()
+            order=route_run_order(jobs,{"Pidgey","Rattata"})
+            self.assertEqual(order,[jobs[1]["id"],jobs[2]["id"]])
+            self.assertEqual(route_queue_rows(jobs,{"Pidgey"})[0][1],"Skip — other route")
+            folder=p/"intelligent_hunts"/"hunt-test";folder.mkdir(parents=True)
+            q.begin(order[0],folder,route_order=order)
+            self.assertEqual(q.recover()["id"],jobs[0]["id"])
+            self.assertEqual(q.read()[1]["state"],"interrupted")
+            with self.assertRaises(ValueError):route_run_order(q.read(),{"Rattata"})
+            q.retry(order[0]);q.begin(order[0],folder,route_order=order)
+            q.transition(order[0],"pending","Search limit: no match")
+            q.begin(order[1],folder,route_order=[order[1]])
+            q.transition(order[1],"done")
+            self.assertEqual(q.read()[0]["state"],"pending")
+            self.assertEqual(q.read()[1]["state"],"pending")
+            self.assertEqual(q.read()[2]["state"],"done")
+            self.assertTrue(search_exhausted("WILD_TARGET_SUMMARY status=ATTEMPT_LIMIT x=1",0))
+            self.assertFalse(search_exhausted("WILD_TARGET_SUMMARY status=VALIDATION_FAILED",2))
+            self.assertFalse(search_exhausted("WILD_TARGET_SUMMARY status=NO_TARGET_IN_SEARCH",2))
+    def test_route_sweep_preserves_existing(self):
+        from intelligent_hunt import route_sweep_presets
+        from types import SimpleNamespace as NS
+        def species(i,n):
+            return NS(index=i,national_dex_number=i,name=n,abilities=[NS(name="Keen Eye")],evolutions=[],
+                      base_stats=NS(hp=40,attack=45,defence=40,special_attack=35,special_defence=35,speed=56))
+        a,b=species(16,"Pidgey"),species(19,"Rattata")
+        rows=route_sweep_presets([a,b,a],{16:a,19:b},[{"state":"pending","preset":{"species":"Pidgey"}}])
+        self.assertEqual([r["species"] for r in rows],["Rattata"])
+        self.assertEqual(rows[0]["shiny_only"],"0")
+        self.assertTrue(rows[0]["auto_catch"])
+        self.assertEqual(rows[0]["repeat"],"1")
+        with self.assertRaises(ValueError):route_sweep_presets([a],{},[],horizon="0")

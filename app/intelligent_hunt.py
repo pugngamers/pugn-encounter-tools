@@ -176,13 +176,20 @@ class HuntQueue:
                 new.append({"id":uuid.uuid4().hex,"state":"pending","preset":{**preset,"repeat":"1"},"detail":""})
         if len(jobs)+len(new)>60:raise ValueError("Queue limit: 60 jobs. Remove completed entries first.")
         self.write(jobs+new)
+        return [j["id"] for j in new]
 
     def next(self):
         return next((j for j in self.read() if j["state"]!="done"),None)
 
-    def begin(self,job_id,folder):
+    def begin(self,job_id,folder,route_order=None):
         jobs=self.read()
-        head=next((j for j in jobs if j["state"]!="done"),None)
+        if any(j["state"] in ("running","interrupted") for j in jobs):
+            raise ValueError("Review interrupted or running jobs before continuing.")
+        if route_order is None:
+            head=next((j for j in jobs if j["state"]!="done"),None)
+        else:
+            order=set(route_order)
+            head=next((j for j in jobs if j["state"]=="pending" and j["id"] in order),None)
         if not head or head["id"]!=job_id or head["state"]!="pending":
             raise ValueError("Queue changed or is interrupted; review it first.")
         folder=Path(folder).resolve()
@@ -195,7 +202,7 @@ class HuntQueue:
         jobs=self.read()
         j=next((j for j in jobs if j["id"]==job_id),None)
         if not j or j["state"]!="running":raise ValueError("No matching running queue job.")
-        if state not in ("done","interrupted"):raise ValueError("Invalid queue transition.")
+        if state not in ("done","interrupted","pending"):raise ValueError("Invalid queue transition.")
         j.update(state=state,detail=str(detail)[:400])
         self.write(jobs)
 
@@ -203,8 +210,8 @@ class HuntQueue:
         """Reconcile exact saved evidence only; never write or restore game data."""
         import json
         from turbo_common import verify_collection
-        j=self.next()
-        if not j or j["state"]!="running":return j
+        j=next((j for j in self.read() if j["state"]=="running"),None)
+        if j is None:return self.next()
         try:
             name=j.get("folder","")
             if not isinstance(name,str) or Path(name).name!=name or not name.startswith("hunt-"):
@@ -224,9 +231,9 @@ class HuntQueue:
 
     def retry(self,job_id):
         jobs=self.read()
-        head=next((j for j in jobs if j["state"]!="done"),None)
-        if not head or head["id"]!=job_id or head["state"]!="interrupted":
-            raise ValueError("Only the interrupted first job can be retried.")
+        head=next((j for j in jobs if j["id"]==job_id),None)
+        if any(j["state"]=="running" for j in jobs) or not head or head["state"]!="interrupted":
+            raise ValueError("Only an interrupted job can be retried when no job is running.")
         head.update(state="pending",detail="Explicit retry from current game state")
         head.pop("folder",None)
         self.write(jobs)
@@ -461,3 +468,52 @@ class CompetitiveTeam:
         if any(p is None for p in slots):raise ValueError("Fill all six team slots before queuing the team.")
         presets=[validate(p.copy()) for p in slots]
         queue.add_many(presets)
+
+
+def route_queue_rows(jobs,available_names):
+    """Classify without mutating saved queue; None means encounter data unavailable."""
+    available=None if available_names is None else {n.casefold() for n in available_names}
+    rows=[]
+    for job in jobs:
+        state=job["state"]
+        name=str(job["preset"].get("species","Any"))
+        if state=="pending":
+            if available is None:label="Route unknown"
+            elif not available or (name.casefold()!="any" and name.casefold() not in available):label="Skip — other route"
+            elif job.get("detail","").startswith("Search limit:"):label="Ready — prior limit"
+            else:label="Ready"
+        else:label={"running":"Hunting / saving","interrupted":"Needs review","done":"Caught & saved"}[state]
+        rows.append((job,label))
+    return rows
+
+def route_run_order(jobs,available_names):
+    if available_names is None:raise ValueError("Current route data unavailable; cannot start a route queue.")
+    if any(j["state"] in ("running","interrupted") for j in jobs):
+        raise ValueError("Review interrupted or running entries before starting a new queue.")
+    return [j["id"] for j,label in route_queue_rows(jobs,available_names) if label.startswith("Ready")]
+
+def route_sweep_presets(species,by_index,existing,quality="Balanced",shiny=False,horizon="1048576",attempts="8192",custom=None):
+    """One new job per land species not already pending; preserve user builds."""
+    integer(horizon,1024,MAX_WILD_HORIZON,"Horizon")
+    integer(attempts,2,MAX_WILD_ATTEMPTS,"Attempts")
+    already={str(j["preset"].get("species","")).casefold() for j in existing if j["state"]!="done"}
+    rows=[]
+    for sp in sorted(species,key=lambda s:s.name.casefold()):
+        if sp.name.casefold() in already:continue
+        p=competitive_preset(sp,by_index,quality=quality)
+        if custom:
+            saved=custom(sp)
+            if saved is not None:p.update(validate_species_preset(sp,saved))
+        fields=validate_species_preset(sp,p)
+        rows.append({**fields,"mode":"wild","species":sp.name,"shiny_only":"1" if shiny else "0",
+                     "axis":"0","horizon":str(horizon),"attempts":str(attempts),"workers":"0",
+                     "replay":"","balanced":True,"auto_catch":True,"repeat":"1"})
+        already.add(sp.name.casefold())
+    return rows
+
+def search_exhausted(summary,returncode):
+    """Only explicit successful no-match summaries can be deferred."""
+    return returncode==0 and summary.split()[:2] in [
+        ["WILD_TARGET_SUMMARY","status=NO_TARGET_IN_SEARCH"],
+        ["WILD_TARGET_SUMMARY","status=ATTEMPT_LIMIT"],
+        ["WILD_TARGET_SUMMARY","status=NO_MATHEMATICAL_PROFILE_MATCH"]]

@@ -46,13 +46,15 @@ class EmulatorControls:
         return 0
 
     def get_additional_height(self) -> int:
-        return scaled(280)
+        return scaled(415)
 
     def add_to_window(self) -> None:
         from modules.gui import LoadStateWindow
 
         from modules.gui.intelligent_hunt import supported_hunt_modes
-        self._intelligent_available=bool(supported_hunt_modes(context.profile.rom.file))
+        modes=supported_hunt_modes(context.profile.rom.file)
+        self._intelligent_available=bool(modes)
+        self._competitive_panel=None
         self.menu_bar = Menu(self.window)
 
         self.emulator_menu = Menu(self.window, tearoff=0)
@@ -173,6 +175,11 @@ class EmulatorControls:
             bar.columnconfigure(0,weight=1); bar.columnconfigure(1,weight=1)
             ttk.Button(bar,text='Fullscreen (Y)',style='Touch.TButton',command=lambda:self.window.event_generate('<<ToggleFullscreen>>')).grid(row=0,column=0,sticky='ew',padx=2)
             ttk.Button(bar,text='Controller input',style='Touch.TButton',command=self._controller_sheet).grid(row=0,column=1,sticky='ew',padx=2)
+            if "wild" in modes:
+                from modules.gui.intelligent_hunt import CompetitiveQueuePanel
+                self._competitive_panel=CompetitiveQueuePanel(self.frame,self.window)
+                self._competitive_panel.grid(row=4,column=0,columnspan=3,sticky="ew",pady=(4,0))
+                self.window.bind("<<CompetitiveQueueChanged>>",lambda e:self._competitive_panel.refresh() if self._competitive_panel is not None and self._competitive_panel.winfo_exists() else None)
             self._control_groups=[self.bot_mode_button.master,self.speed_menu_button.master,self.toggle_video_button.master]
             self._other_groups=sorted([w for w in self.frame.grid_slaves() if w not in self._control_groups],key=lambda w:int(w.grid_info()["row"]))
             self._responsive_rows=None
@@ -189,7 +196,7 @@ class EmulatorControls:
             for i,g in enumerate(self._control_groups):
                 g.grid_configure(row=i if narrow else 0,column=0 if narrow else i, columnspan=3 if narrow else 1,sticky='w')
             for i,w in enumerate(self._other_groups): w.grid_configure(row=i+(3 if narrow else 1))
-            for i in range(6): self.frame.rowconfigure(i,weight=0)
+            for i in range(8): self.frame.rowconfigure(i,weight=0)
             self.frame.rowconfigure(3 if narrow else 1,weight=1)
         self.bot_message.configure(wraplength=max(80,width-36))
 
@@ -388,6 +395,8 @@ class EmulatorControls:
         if now>=self._next_status_refresh:
             self._next_status_refresh=now+1.0
             self._update_stats()
+            panel=getattr(self,"_competitive_panel",None)
+            if panel is not None and panel.winfo_exists():panel.refresh()
             msg=context.message or ('Ready — play manually or choose a hunt.' if context.bot_mode=='Manual' else 'Automation active.')
             if self.bot_message.cget('text')!=msg: self.bot_message.configure(text=msg)
         if context.bot_mode != self.last_known_bot_mode:

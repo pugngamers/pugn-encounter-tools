@@ -313,7 +313,7 @@ def supported_hunt_modes(rom_path):
     except (OSError,TypeError,ValueError):pass
     return ()
 
-def open_dialog(parent, preset=None, automatic=False, queue_job=None):
+def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=None):
     from modules.context import context
     from modules.memory import GameState, get_game_state
     from modules.modes import get_bot_listeners
@@ -346,6 +346,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
     queue=HuntQueue(profile.path)
     queue_started=False
     queue_handed_off=False
+    queue_deferred=False
     try:
         win = tk.Toplevel(parent)
         win.title("Intelligent Hunt — FireRed")
@@ -583,29 +584,9 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
         ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Auto load, catch and save (wild; balls only)",variable=auto_catch).grid(row=16,column=0,columnspan=2,sticky="w",padx=8)
         ttk.Label(form,style="Intelligent.TLabel",text="Maximum captures this session (1-10)").grid(row=17,column=0,sticky="w",padx=8)
         ttk.Entry(form,textvariable=repeat,width=8).grid(row=17,column=1,sticky="w",padx=8)
-        queue_panel=ttk.Labelframe(form,text="Hunt queue (same profile and location)")
-        queue_panel.grid(row=18,column=0,columnspan=2,sticky="ew",padx=8,pady=8)
-        queue_panel.columnconfigure(0,weight=1)
-        queue_list=tk.Listbox(queue_panel,height=5,exportselection=False)
-        queue_list.grid(row=0,column=0,sticky="ew",padx=4,pady=4)
-        queue_bar=ttk.Scrollbar(queue_panel,orient="vertical",command=queue_list.yview)
-        queue_bar.grid(row=0,column=1,sticky="ns")
-        queue_list.configure(yscrollcommand=queue_bar.set)
-        queue_rows=[]
-        def refresh_queue():
-            queue_rows[:]=queue.read()
-            queue_list.delete(0,"end")
-            for j in queue_rows:
-                p=j["preset"]
-                queue_list.insert("end",f"{j['state'].upper()} | {p.get('species','Any')} | {p.get('nature','Any')} | "+("Shiny" if p.get("shiny_only")=="1" else "Competitive"))
         def queue_idle():
             if queue_job is not None or (process is not None and process.poll() is None):
                 raise ValueError("Finish or close this hunt before editing the queue.")
-        def queue_action(fn):
-            try:
-                queue_idle();fn()
-                if win.winfo_exists():refresh_queue()
-            except (OSError,ValueError,KeyError) as e:messagebox.showerror("Hunt queue",str(e),parent=win)
         def validated_queue_preset(p):
             p=p.copy()
             if "wild" not in supported:raise ValueError("Wild intelligent hunting is not supported for this ROM.")
@@ -623,34 +604,16 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
                 gender_ratio=str(sp.gender_ratio if sp else 255),ability_slot=slot,shiny_only=p["shiny_only"])
             return p
         def add_queue():
-            queue.add(validated_queue_preset(settings_snapshot()))
-        def selected_queue():
-            selected=queue_list.curselection()
-            if not selected:raise ValueError("Select a queue entry.")
-            return queue_rows[selected[0]]
-        def retry_queue():
-            j=selected_queue()
-            if messagebox.askyesno("Retry from current game","Check your current collection first: an interrupted capture might already be saved. Retry this entry from the current game state? No older save is restored.",parent=win):
-                queue.retry(j["id"])
-        def run_queue():
-            queue.recover()
-            j=queue.next()
-            if not j or j["state"]!="pending":raise ValueError("No pending first entry. Review interrupted entries before continuing.")
-            if not messagebox.askyesno("Start hunt queue","Run pending jobs in order using this profile and current grass location? Each capture must be verified and saved before the next starts. A failed or exhausted search stops the queue.",parent=win):return
-            from modules.main import work_queue
-            def launch():
-                if context.profile is profile and context.emulator is emulator and context.bot_mode=="Manual":
-                    open_dialog(parent,j["preset"],automatic=True,queue_job=j["id"])
-            work_queue.put_nowait(launch)
-            win.destroy()
-        queue_buttons=ttk.Frame(queue_panel);queue_buttons.grid(row=1,column=0,columnspan=2,sticky="w",padx=4)
-        for label,fn in (("Add current",add_queue),("Run queue",run_queue),("Recover",queue.recover),("Retry",retry_queue),("Remove",lambda:queue.remove(selected_queue()["id"])),("Clear done",queue.clear_done)):
-            ttk.Button(queue_buttons,text=label,command=lambda f=fn:queue_action(f)).pack(side="left",padx=1,pady=3)
-        try:
-            if queue_job is None:queue.recover()
-            refresh_queue()
-        except (OSError,ValueError,KeyError) as e:
-            queue_list.insert("end","Queue unavailable: "+str(e))
+            try:
+                queue_idle()
+                p=validated_queue_preset(settings_snapshot())
+                if p["species"]=="Any":raise ValueError("Select a specific competitive Pokémon.")
+                p["auto_catch"]=True
+                queue.add(p)
+                status.set(f"Added {p['species']} to Competitive queue. Run it below the main game screen.")
+                parent.event_generate("<<CompetitiveQueueChanged>>")
+            except (OSError,ValueError,KeyError,TypeError) as e:
+                messagebox.showerror("Competitive queue",str(e),parent=win)
         from intelligent_hunt import CompetitiveTeam
         team=CompetitiveTeam(profile.path)
         team_panel=ttk.Labelframe(form,text="Competitive team — six acquisition slots")
@@ -685,7 +648,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
         def team_enqueue():
             if not messagebox.askyesno("Queue six team members","Append all six saved builds to the hunt queue? This captures the specified wild forms, not evolutions, EV training or moves. Move to the correct habitat manually when a target is unavailable.",parent=win):return
             team.enqueue(queue,validated_queue_preset)
-            refresh_queue();team_status.set("Six team jobs added atomically. Use Run queue when ready.")
+            parent.event_generate("<<CompetitiveQueueChanged>>")
+            team_status.set("Six team jobs added atomically. Use Run queue below the main game screen.")
         def team_action(fn):
             try:queue_idle();fn();team_refresh()
             except (OSError,ValueError,KeyError,TypeError) as e:messagebox.showerror("Competitive team",str(e),parent=win)
@@ -727,6 +691,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
                 process.terminate()
             win.destroy()
         def poll():
+            nonlocal queue_deferred
             if process is None or not win.winfo_exists():return
             if process.poll() is None:
                 try:
@@ -777,6 +742,16 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
                 status.set(f"Hunt stopped (exit {process.returncode}). {summary}. Original game unchanged. Log: {result['log']}")
                 return
             if not (result["out"]/"verification.txt").is_file():
+                from intelligent_hunt import search_exhausted
+                if queue_run is not None and search_exhausted(summary,process.returncode):
+                    try:
+                        queue.transition(queue_job,"pending","Search limit: "+summary[:300])
+                        queue_deferred=True
+                        queue_run["deferred"].append(result["settings"]["species"])
+                        win.destroy()
+                    except (OSError,ValueError) as e:
+                        status.set("Queue stopped: "+str(e))
+                    return
                 run.configure(state="normal")
                 status.set(f"No verified target in this search. {summary}. Original game unchanged.")
                 return
@@ -812,6 +787,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
                 name=engine_name(source)
                 exe=Path(get_base_path())/"intelligent_engine"/name
                 if not exe.is_file():
+                    if queue_job is not None:raise ValueError("Matching native engine is missing; queue stopped.")
                     chosen=filedialog.askopenfilename(parent=win,title=f"Choose trusted B62 {name}",filetypes=[("Matching PugN engine",name)])
                     if not chosen:return
                     exe=Path(chosen)
@@ -892,7 +868,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
                         return
                 if queue_job is not None:
                     if cfg!=preset or not approved or count!=1:raise ValueError("Queued settings changed; close and edit the queue.")
-                    queue.begin(queue_job,folder)
+                    queue.begin(queue_job,folder,route_order=queue_run["order"] if queue_run is not None else None)
                     queue_started=True
                 result.update(source=source,rom_crc=rom_crc,mode=mode,args=args,out=out,log=folder/"hunt.log",frame=emulator.get_frame_count(),started=time.monotonic(),settings=cfg,count=count,auto_apply=approved)
                 log=open(result["log"],"wb")
@@ -931,9 +907,13 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
                         session["queue_finish"]=lambda:queue.transition(queue_job,"done","Verified caught and saved")
                         session["queue_interrupt"]=lambda reason:queue.transition(queue_job,"interrupted",reason)
                         def next_queued():
-                            j=queue.next()
-                            if j and j["state"]=="pending":
-                                open_dialog(parent,j["preset"],automatic=True,queue_job=j["id"])
+                            if queue_run is not None:
+                                queue_run["caught"].append(cfg["species"])
+                                continue_route_run(parent,queue,queue_run)
+                            else:
+                                j=queue.next()
+                                if j and j["state"]=="pending":
+                                    open_dialog(parent,j["preset"],automatic=True,queue_job=j["id"])
                         session["again"]=next_queued
                     elif result["count"]>1:
                         next_cfg={**cfg,"repeat":str(result["count"]-1)}
@@ -965,7 +945,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
                 status.set("Automatic/manual load stopped: "+str(e))
                 messagebox.showerror("Intelligent hunt",str(e),parent=win)
         buttons=ttk.Frame(footer);buttons.grid(row=2,column=0,pady=10)
-        run=ttk.Button(buttons,text="Start hunt",command=start);run.pack(side="left",padx=5)
+        run=ttk.Button(buttons,text="Start hunt",command=start);run.pack(side="left",padx=3)
+        ttk.Button(buttons,text="Add to competitive queue",command=add_queue).pack(side="left",padx=3)
         load=ttk.Button(buttons,text="Load verified target",command=apply,state="disabled");load.pack(side="left",padx=5)
         ttk.Button(buttons,text="Save preset",command=save_preset).pack(side="left",padx=5)
         ttk.Button(buttons,text="Cancel / Close",command=close).pack(side="left",padx=5)
@@ -986,8 +967,183 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
             try:process.wait(timeout=3)
             except subprocess.TimeoutExpired:process.kill();process.wait()
         if log and not log.closed:log.close()
-        if queue_started and not queue_handed_off:
+        if queue_started and not queue_handed_off and not queue_deferred:
             try:queue.transition(queue_job,"interrupted","Search ended without a verified saved capture")
             except (OSError,ValueError) as e:context.message="Queue journal needs review: "+str(e)
         gui.inputs_enabled=old_inputs
         gui._intelligent_hunt_active=False
+        if queue_deferred and queue_run is not None:
+            from modules.main import work_queue
+            work_queue.put_nowait(lambda:continue_route_run(parent,queue,queue_run))
+        try:parent.event_generate("<<CompetitiveQueueChanged>>")
+        except tk.TclError:pass
+
+
+def route_context():
+    """Snapshot names and map identity for the queue manager."""
+    from modules.memory import GameState,get_game_state
+    from modules.pokemon import get_species_by_national_dex
+    from modules.player import get_player_avatar
+    label,ids=current_land_route()
+    if ids is None or get_game_state()!=GameState.OVERWORLD:return label,None,None,{}
+    by_index={}
+    for dex in range(1,387):
+        try:
+            sp=get_species_by_national_dex(dex)
+            if sp.national_dex_number==dex and 1<=sp.index<=411:by_index[sp.index]=sp
+        except (IndexError,KeyError):pass
+    key=tuple(get_player_avatar().map_group_and_number)
+    # Missing species metadata must not silently classify a target as absent.
+    if not ids.issubset(by_index):return label,None,key,by_index
+    return label,{by_index[i].name for i in ids},key,by_index
+
+def continue_route_run(parent,queue,session):
+    from modules.context import context
+    from intelligent_hunt import route_queue_rows
+    if context.profile is not session["profile"] or context.emulator is not session["emulator"] or context.bot_mode!="Manual":
+        context.message="Competitive queue stopped: profile or mode changed.";return
+    try:
+        label,names,key,_=route_context()
+        if names is None or key!=session["map"]:
+            context.message="Competitive queue stopped: location changed or unavailable.";return
+        jobs=queue.read()
+        if any(j["state"] in ("running","interrupted") for j in jobs):
+            context.message="Competitive queue stopped: review interrupted job.";return
+        ready={j["id"] for j,status in route_queue_rows(jobs,names) if status.startswith("Ready")}
+        while session["remaining"]:
+            job_id=session["remaining"].pop(0)
+            if job_id not in ready:continue
+            j=next(j for j in jobs if j["id"]==job_id)
+            # Only still-approved, unmodified presets may start automatically.
+            if j["preset"]!=session["presets"][job_id]:
+                context.message="Competitive queue stopped: queued settings changed.";return
+            session["order"]=[job_id]+[i for i in session["remaining"] if i in ready]
+            open_dialog(parent,j["preset"],automatic=True,queue_job=job_id,queue_run=session)
+            return
+        context.message=f"Route queue finished: {len(session['caught'])} caught and saved, {len(session['deferred'])} search limits reached, {session['skipped']} other-route entries retained."
+        parent.event_generate("<<CompetitiveQueueChanged>>")
+    except (OSError,ValueError,KeyError,RuntimeError) as e:
+        context.message="Competitive queue stopped: "+str(e)
+
+class CompetitiveQueuePanel(ttk.Labelframe):
+    """Persistent inline queue under the emulator controls; no extra modal to manage it."""
+    def __init__(self,parent,window):
+        super().__init__(parent,text="Competitive queue")
+        from modules.context import context
+        from intelligent_hunt import HuntQueue
+        self.window=window;self.queue=HuntQueue(context.profile.path)
+        self.rows=[];self.last_render=None
+        self.columnconfigure(0,weight=1)
+        self.info=tk.StringVar(self,value="Reading current route…")
+        ttk.Label(self,textvariable=self.info,wraplength=530).grid(row=0,column=0,columnspan=2,sticky="w",padx=4)
+        self.list=tk.Listbox(self,height=3,exportselection=False)
+        self.list.grid(row=1,column=0,sticky="ew",padx=(4,0),pady=2)
+        bar=ttk.Scrollbar(self,orient="vertical",command=self.list.yview);bar.grid(row=1,column=1,sticky="ns",padx=(0,4))
+        self.list.configure(yscrollcommand=bar.set)
+        buttons=ttk.Frame(self);buttons.grid(row=2,column=0,columnspan=2,sticky="ew",padx=4)
+        for i,(text,fn) in enumerate((("Run queue",self.run),("Remove",self.remove),("Retry",self.retry),("Clear caught",self.clear),("Search competitive Pokémon in this route",self.sweep))):
+            button=ttk.Button(buttons,text=text,command=lambda f=fn:self.action(f))
+            button.grid(row=0 if i<4 else 1,column=i if i<4 else 0,columnspan=1 if i<4 else 4,sticky="ew",padx=1,pady=1)
+            if i<4:buttons.columnconfigure(i,weight=1)
+        self.refresh()
+    def idle(self):
+        from modules.context import context
+        if context.bot_mode!="Manual" or getattr(context.gui,"_intelligent_hunt_active",False):
+            raise ValueError("Stop automation before editing or starting the queue.")
+    def action(self,fn):
+        try:
+            self.idle();fn();self.refresh()
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError) as e:
+            messagebox.showerror("Competitive queue",str(e),parent=self.window)
+    def selected(self):
+        sel=self.list.curselection()
+        if not sel:raise ValueError("Select a queue entry first.")
+        return self.rows[sel[0]][0]
+    def refresh(self):
+        from modules.context import context
+        from intelligent_hunt import route_queue_rows
+        try:
+            jobs=self.queue.read()
+            label,names,_,_=route_context()
+            rows=route_queue_rows(jobs,names)
+            ready=sum(status.startswith("Ready") for _,status in rows)
+            skipped=sum(status.startswith("Skip") for _,status in rows)
+            title=f"{label} | {ready} ready | {skipped} skipped here | {sum(j['state']=='done' for j,_ in rows)} saved"
+            render=(title,[(j["id"],status,j["preset"].get("species"),j["preset"].get("nature"),j["preset"].get("shiny_only"),j.get("detail","")) for j,status in rows])
+            if render==self.last_render:return
+            selected=self.list.curselection()
+            old_id=self.rows[selected[0]][0]["id"] if selected and selected[0]<len(self.rows) else None
+            self.rows=rows;self.last_render=render;self.info.set(title)
+            self.list.delete(0,"end")
+            for i,(j,status) in enumerate(rows):
+                p=j["preset"]
+                self.list.insert("end",f"{status} | {p.get('species','Any')} | {p.get('nature','Any')}"+(" | Shiny" if p.get("shiny_only")=="1" else ""))
+                if j["id"]==old_id:self.list.selection_set(i)
+        except Exception as e:
+            self.info.set("Queue unavailable: "+str(e)[:160])
+    def remove(self):
+        j=self.selected()
+        if j["state"]=="interrupted":
+            if not messagebox.askyesno("Remove interrupted job","Review your collection first; this may already have been saved. Remove the queue entry only (not the Pokémon)?",parent=self.window):return
+        self.queue.remove(j["id"])
+    def retry(self):
+        self.queue.recover()
+        j=self.selected()
+        if not messagebox.askyesno("Retry queue entry","Check the current save first. Retry from the current game state? No older save is restored.",parent=self.window):return
+        self.queue.retry(j["id"])
+    def clear(self):
+        self.queue.clear_done()
+    def run(self):
+        from modules.context import context
+        from modules.main import work_queue
+        from intelligent_hunt import route_run_order
+        from cloud_save import load_settings
+        cfg=load_settings(context.profile.path)
+        if any(cfg.get(k) for k in ("auto_upload","auto_download","restore_once")):
+            raise ValueError("Disable automatic cloud synchronization before a route queue.")
+        self.queue.recover()
+        label,names,key,_=route_context()
+        jobs=self.queue.read();order=route_run_order(jobs,names)
+        if not order:raise ValueError("No queued Pokémon available in this route.")
+        skipped=sum(j["state"]=="pending" and j["id"] not in order for j in jobs)
+        if not messagebox.askyesno("Run competitive queue",f"{label}: run {len(order)} local jobs, skip {skipped} unavailable entries (retained). Each hunt uses its own saved limits. No-match limits are deferred; capture or save failures stop the run. Keep this PC awake and plugged in.",parent=self.window):return
+        session={"profile":context.profile,"emulator":context.emulator,"map":key,"remaining":list(order),"presets":{j["id"]:j["preset"] for j in jobs if j["id"] in order},"caught":[],"deferred":[],"skipped":skipped}
+        work_queue.put_nowait(lambda:continue_route_run(self.window,self.queue,session))
+    def sweep(self):
+        from modules.context import context
+        from intelligent_hunt import route_sweep_presets,load_species_preset
+        label,names,key,by_index=route_context()
+        if not names:raise ValueError("Stand in a route with ordinary land encounters.")
+        self.queue.recover()
+        if any(j["state"] in ("running","interrupted") for j in self.queue.read()):
+            raise ValueError("Review interrupted jobs before starting a route sweep.")
+        win=tk.Toplevel(self.window);win.title("Competitive route sweep");win.transient(self.window)
+        win.columnconfigure(1,weight=1)
+        ttk.Label(win,text=f"{label}: "+", ".join(sorted(names)),wraplength=460).grid(row=0,column=0,columnspan=2,padx=10,pady=8,sticky="w")
+        quality=tk.StringVar(win,value="Balanced");shiny=tk.BooleanVar(win,value=False)
+        horizon=tk.StringVar(win,value="1048576");attempts=tk.StringVar(win,value="8192")
+        ttk.Label(win,text="IV strictness").grid(row=1,column=0,padx=10,sticky="w")
+        ttk.Combobox(win,textvariable=quality,values=("Relaxed","Balanced","Strict"),state="readonly").grid(row=1,column=1,sticky="ew",padx=10)
+        ttk.Checkbutton(win,text="Require shiny",variable=shiny).grid(row=2,column=0,columnspan=2,padx=10,sticky="w")
+        for i,(text,var) in enumerate((("Idle-frame limit per species",horizon),("Attempt limit per species",attempts)),3):
+            ttk.Label(win,text=text).grid(row=i,column=0,padx=10,sticky="w")
+            ttk.Entry(win,textvariable=var).grid(row=i,column=1,padx=10,sticky="ew")
+        ttk.Label(win,text="One recommended competitive build per local species. Existing pending species keep their exact settings. No automatic travel or EV training.",wraplength=460).grid(row=5,column=0,columnspan=2,padx=10,pady=8)
+        def add(start):
+            try:
+                self.idle()
+                label2,names2,key2,_=route_context()
+                if key2!=key or names2!=names:raise ValueError("Location changed; reopen route sweep.")
+                jobs=self.queue.read()
+                rows=route_sweep_presets([sp for sp in by_index.values() if sp.name in names],by_index,jobs,quality.get(),shiny.get(),horizon.get(),attempts.get())
+                if rows:self.queue.add_many(rows)
+                win.destroy();self.refresh()
+                if start:self.run()
+            except (OSError,ValueError,KeyError,RuntimeError) as e:messagebox.showerror("Route sweep",str(e),parent=win if win.winfo_exists() else self.window)
+        buttons=ttk.Frame(win);buttons.grid(row=6,column=0,columnspan=2,pady=8)
+        ttk.Button(buttons,text="Add route to queue",command=lambda:add(False)).pack(side="left",padx=4)
+        ttk.Button(buttons,text="Add and run",command=lambda:add(True)).pack(side="left",padx=4)
+        ttk.Button(buttons,text="Cancel",command=win.destroy).pack(side="left",padx=4)
+        place_window(win,(510,320),self.window)
+        win.grab_set();win.focus_set()
+        self.window.wait_window(win)
