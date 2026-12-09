@@ -267,6 +267,15 @@ def _wheel_pointer(top,event,windows):
     return x,y
 
 
+def _grab_path(widget):
+    """Read Tcl's grab owner without resolving native ttk popdown widgets."""
+    return str(widget.tk.call("grab","current",widget._w) or "")
+
+def _grab_modal(widget):
+    path=_grab_path(widget)
+    if not path:return ""
+    return str(widget.tk.call("winfo","toplevel",path))
+
 def _wheel_router(top):
     """One local pre-class wheel route per toplevel, including focus-delivered events."""
     if hasattr(top,"_wheel_route"):return top._wheel_route
@@ -283,11 +292,10 @@ def _wheel_router(top):
         root._pugn_modal_wheel={}
         def root_wheel(event):
             try:
-                grab=root.grab_current()
-                if grab is None:return None
-                modal=grab.winfo_toplevel()
-                dispatch=root._pugn_modal_wheel.get(str(modal))
-                if dispatch is not None and modal is not root:return dispatch(event)
+                modal=_grab_modal(root)
+                if not modal:return None
+                dispatch=root._pugn_modal_wheel.get(modal)
+                if dispatch is not None and modal!=str(root):return dispatch(event)
             except tk.TclError:pass
             return None
         root._pugn_root_wheel=root_wheel
@@ -318,8 +326,8 @@ def _wheel_router(top):
             # Windows may address wheel messages to the focused control or the
             # toplevel, not the widget beneath the touchpad pointer.
             if not visible(top):return None
-            grab=top.grab_current()
-            if grab is not None and grab.winfo_toplevel()!=top:return None
+            modal=_grab_modal(top)
+            if modal and modal!=str(top):return None
             x,y=_wheel_pointer(top,event,windows)
             def contains(w):
                 return visible(w) and w.winfo_rootx()<=x<w.winfo_rootx()+w.winfo_width() and w.winfo_rooty()<=y<w.winfo_rooty()+w.winfo_height()
@@ -543,17 +551,23 @@ def attach_hunt_wheel(canvas, body):
     def tick():
         state.after_id=None
         try:
-            grab=top.grab_current()
-            state.active=bool(top.winfo_viewable() and grab is not None and grab.winfo_toplevel()==top)
+            # A combobox temporarily grabs its Tcl-only popdown. Pause
+            # forwarding while it is open, then resume on the next tick.
+            state.active=bool(top.winfo_viewable() and _grab_modal(top)==str(top))
             if state.active:
                 while pending:
                     x,y,delta=pending.popleft()
                     event=SimpleNamespace(widget=top,x_root=x,y_root=y,delta=delta,num=None,send_event=True)
                     if top._wheel_dispatch(event)=="break":state.delivered+=1
             else:pending.clear()
-            state.after_id=top.after(16,tick)
-        except tk.TclError:
+        except (tk.TclError,KeyError):
             state.active=False;pending.clear()
+        finally:
+            # Transient popup/focus errors must never kill the polling loop.
+            if state.handle:
+                try:
+                    if top.winfo_exists():state.after_id=top.after(16,tick)
+                except tk.TclError:pass
     def cleanup(event):
         if event.widget is not top:return
         state.active=False;pending.clear()

@@ -148,6 +148,28 @@ class Controls(unittest.TestCase):
             win.destroy();root.update()
             self.assertEqual(entry.bindtags(),original_tags)
         finally:root.destroy()
+    def test_tcl_only_combobox_grab(self):
+        from responsive_ui import _grab_modal,_grab_path,attach_scroll
+        root=tk.Tk()
+        try:
+            top=tk.Toplevel(root);canvas=tk.Canvas(top,width=220,height=100);canvas.pack()
+            body=ttk.Frame(canvas);canvas.create_window(0,0,window=body,anchor="nw")
+            combo=ttk.Combobox(body,values=("Wild","Starter"),state="readonly");combo.pack()
+            for i in range(30):ttk.Label(body,text=str(i)).pack()
+            attach_scroll(canvas,body);root.update();top.grab_set()
+            popup=str(root.tk.call("ttk::combobox::PopdownWindow",str(combo)))
+            root.tk.call("wm","deiconify",popup);root.update()
+            root.tk.call("grab","set",popup)
+            self.assertEqual(_grab_path(top),popup)
+            self.assertEqual(_grab_modal(top),popup)
+            root.tk.call("grab","release",popup)
+            root.tk.call("wm","withdraw",popup);top.grab_set();root.update()
+            self.assertEqual(_grab_modal(top),str(top))
+            before=canvas.canvasy(0)
+            event=SimpleNamespace(widget=combo,x_root=combo.winfo_rootx()+3,y_root=combo.winfo_rooty()+3,delta=-120,num=None,send_event=True)
+            self.assertEqual(top._wheel_dispatch(event),"break")
+            self.assertGreater(canvas.canvasy(0),before)
+        finally:root.destroy()
     def test_native_windows_hunt_wheel(self):
         import sys,time
         if sys.platform!="win32":self.skipTest("Win32 native message test")

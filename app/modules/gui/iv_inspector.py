@@ -1,4 +1,5 @@
 """Read-only live IV inspector for supported English FR/LG games."""
+import tkinter as tk
 from tkinter import ttk
 
 STAT_FIELDS=(("HP","hp"),("Attack","attack"),("Defense","defence"),
@@ -60,6 +61,7 @@ class IVInspector:
         self.frame=ttk.Frame(window,padding=(8,4))
         self.last=None;self.shown=False
         self.old_span=1
+        self._shown_controls=None
         self.frame.columnconfigure(1,weight=1)
         ttk.Label(self.frame,text="Pokémon IVs",style="Section.TLabel").grid(row=0,column=0,columnspan=2,sticky="w")
         self.name=ttk.Label(self.frame,wraplength=145)
@@ -74,14 +76,26 @@ class IVInspector:
             self.stats.append(value)
         self.total=ttk.Label(self.frame)
         self.total.grid(row=9,column=0,columnspan=2,sticky="w")
+    def _live_controls(self):
+        # EmulatorControls creates its frame lazily and recreates it on scale changes.
+        widget=self.controls.frame
+        if widget is not None and widget.winfo_exists() and widget.winfo_manager()=="grid":
+            return widget
+        return None
     def hide(self):
-        if self.shown:
-            self.frame.grid_remove()
-            if self.controls.winfo_manager()=="grid":
-                self.controls.grid_configure(columnspan=self.old_span)
-        self.shown=False;self.last=None
+        previous=self._shown_controls
+        try:
+            if self.shown and self.frame.winfo_exists():self.frame.grid_remove()
+            if previous is not None and previous.winfo_exists() and previous.winfo_manager()=="grid":
+                previous.grid_configure(columnspan=self.old_span)
+        except tk.TclError:
+            pass
+        finally:
+            self.shown=False;self.last=None;self._shown_controls=None
     def update(self,info):
-        if info is None:self.hide();return
+        controls=self._live_controls()
+        if info is None or controls is None:self.hide();return
+        if self.shown and controls is not self._shown_controls:self.hide()
         if info!=self.last:
             name,nature,shiny,ability,values=info
             self.name.configure(text=("★ " if shiny else "")+name)
@@ -91,8 +105,8 @@ class IVInspector:
             self.total.configure(text=f"Total: {sum(values)}/186")
             self.last=info
         if not self.shown:
-            if self.controls.winfo_manager()!="grid":return
-            self.old_span=int(self.controls.grid_info().get("columnspan",1))
-            self.controls.grid_configure(columnspan=2)
-            self.frame.grid(row=0,column=1,sticky="ns",padx=(0,3))
+            self.old_span=int(controls.grid_info().get("columnspan",1))
+            self._shown_controls=controls
+            controls.grid_configure(columnspan=2)
             self.shown=True
+            self.frame.grid(row=0,column=1,sticky="ns",padx=(0,3))

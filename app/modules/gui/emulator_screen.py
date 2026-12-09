@@ -76,6 +76,7 @@ class EmulatorScreen:
         self._iv_inspector=None
         self._iv_supported=False
         self._next_iv_poll=0.0
+        self._iv_error_logged=False
 
     def _initialise_controls(self, debug: bool = False) -> None:
         if debug:
@@ -130,7 +131,7 @@ class EmulatorScreen:
             from intelligent_hunt import crc32
             try:self._iv_supported=crc32(context.profile.rom.file.read_bytes()) in SUPPORTED_CRC
             except (OSError,AttributeError,TypeError):self._iv_supported=False
-            if self._iv_supported:self._iv_inspector=IVInspector(self.window,self._controls.frame)
+            if self._iv_supported:self._iv_inspector=IVInspector(self.window,self._controls)
         # Worker processes get a compact video-only 1x window so 20 game
         # windows can fit in a grid. Existing scale=1 already hides controls.
         is_worker = any(os.environ.get(k) == '1' for k in (
@@ -178,7 +179,7 @@ class EmulatorScreen:
             self._next_input_poll=now+(1/30 if managed else 1/90)
             focused = self.window.focus_get()
             active = (focused is not None and focused.winfo_toplevel() == self.window
-                      and self.window.grab_current() is None)
+                      and not self.window.tk.call('grab','current',self.window._w))
             self._ally_gamepad.update(
                 context.emulator, context.bot_mode == "Manual" and active, self._gamepad_toggle_fullscreen
             )
@@ -229,12 +230,20 @@ class EmulatorScreen:
             panel.hide();return
         if now<self._next_iv_poll:return
         self._next_iv_poll=now+0.15
-        if context.bot_mode!="Manual" or self.window.grab_current() is not None:
-            panel.hide();return
         from modules.gui.iv_inspector import selected_pokemon,describe
-        try:info=describe(selected_pokemon(context))
-        except (AttributeError,KeyError,IndexError,ValueError,RuntimeError,OSError,TypeError):info=None
-        panel.update(info)
+        try:
+            if context.bot_mode!="Manual" or self.window.tk.call("grab","current",self.window._w):
+                panel.hide();return
+            try:info=describe(selected_pokemon(context))
+            except (AttributeError,KeyError,IndexError,ValueError,RuntimeError,OSError,TypeError):info=None
+            panel.update(info)
+        except Exception as exc:
+            # A convenience display must never terminate emulation.
+            panel.hide()
+            if not self._iv_error_logged:
+                self._iv_error_logged=True
+                print("IV inspector suspended after display error:",repr(exc),flush=True)
+            self._next_iv_poll=now+2.0
 
     def _gamepad_toggle_fullscreen(self) -> None:
         """Y toggles only the active, manual-mode emulator (not another window)."""

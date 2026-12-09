@@ -13,6 +13,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -k native_windows_hunt_wheel -v
+      - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -k tcl_only_combobox_grab -v
   rng:
     strategy:
       matrix:

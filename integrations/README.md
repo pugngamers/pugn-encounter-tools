@@ -19,3 +19,6 @@ Only the isolated preview exposes the opt-in checkbox, for manual shiny starter 
 
 ## Live IV inspector prototype
 Read-only side panel for known English FRLG ROM CRCs, windowed Manual mode. Follows party cursor, PC box slot and summary currentMon (FRLG layout offset 0x3290). Validates checksum, hides on invalid/empty selection, polls at 150 ms; preserves GPU rendering and hides during fullscreen/automated hunts. Actual in-game party/PC/summary validation remains required; PC party subpanel and held Pokémon are not supported in this prototype. User confirmed Balanced Direct RNG Charmander verified in 5.1s, Strict no exact match in 4.6s; save reload still outstanding. No scroll change in this commit.
+
+## Inspector and dropdown crash hotfix
+User log confirmed live party reader returned Charmander Timid shiny Blaze (27,3,20,30,31,27), then panel crashed on a None controls frame captured before initialization. Resolve current frame at display time, handle destroyed/recreated frames and isolate display errors from the emulator loop. Native wheel tick now reads Tcl grab ownership directly; a Tcl-only combobox popdown no longer kills the timer. Add actual Tk lifecycle and popdown tests. No RNG logic changes. Save-state shutdown reported successful; restart still needs user validation.

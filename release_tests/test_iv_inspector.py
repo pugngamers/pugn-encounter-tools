@@ -28,3 +28,29 @@ class InspectorTests(unittest.TestCase):
         mon.is_valid=True;mon.is_egg=True
         self.assertIsNone(m.describe(mon))
         self.assertIsNone(m.describe(None))
+
+    def test_display_lifecycle(self):
+        import tkinter as tk
+        from tkinter import ttk
+        root=tk.Tk()
+        try:
+            controls=SimpleNamespace(frame=None)
+            panel=m.IVInspector(root,controls)
+            info=("Charmander","Timid",True,"Blaze",(27,3,20,30,31,27))
+            panel.update(info)
+            self.assertFalse(panel.shown)
+            controls.frame=ttk.Frame(root);controls.frame.grid(row=1,column=0)
+            panel.update(info);root.update_idletasks()
+            self.assertTrue(panel.shown)
+            self.assertEqual(panel.total.cget("text"),"Total: 138/186")
+            self.assertEqual(controls.frame.grid_info()["columnspan"],2)
+            controls.frame.destroy();controls.frame=None
+            panel.update(info)
+            self.assertFalse(panel.shown)
+            controls.frame=ttk.Frame(root);controls.frame.grid(row=1,column=0)
+            panel.update(info)
+            self.assertTrue(panel.shown)
+            panel.update(None)
+            self.assertFalse(panel.shown)
+            self.assertEqual(controls.frame.grid_info()["columnspan"],1)
+        finally:root.destroy()
