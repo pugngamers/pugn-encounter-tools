@@ -131,6 +131,29 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python release_tests/verify_external_payload.py dist-rc/PokeBot_Turbo_3.0.0_Setup.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validate actual staged installer on disposable Windows runner
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: cryptography==51.0.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s release_tests -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PBT_SETUP_TEST = (Resolve-Path dist-rc/PokeBot_Turbo_3.0.0_Setup.exe).Path
+          Push-Location build
+          try {
+            go test -count=1 ./installer
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $env:PBT_WINDOWS_PROVISION = '1'
+            go test -timeout 30m -count=1 -run '^TestWindows(Provision|UninstallRegistry)OnDisposableRunner
+          path: dist-rc/*
+          retention-days: 7
+ -v ./installer
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+            Remove-Item Env:PBT_WINDOWS_PROVISION -ErrorAction SilentlyContinue
+            Remove-Item Env:PBT_SETUP_TEST -ErrorAction SilentlyContinue
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: STAGING-3.0.0-RNG-batch-not-for-distribution

@@ -52,3 +52,7 @@ Route real Windows wheel events using actual cursor position; pre-class modal fo
 
 ## RNG integration batch candidate
 Maintainer confirmed Balanced Direct RNG starter, inspector and corrected scrolling. Strict no-match is expected for tested trainer identity. Wild verification and opt-in native entry RNG prototype are new and require real FireRed/LeafGreen checks. Public publication remains blocked by distribution review, physical installer/migration/queue testing and offline signing. Do not ship the experimental preview as a public installer.
+
+## Maintainer acceptance and release freeze — 2026-12-09
+
+Maintainer reports the latest wild Direct RNG preview worked perfectly and requests release. Record this as user-reported acceptance, not independent validation of every species, game, queue, capture or migration. Build 48409492505 at 958648417bd8af927321d2e40360847bd05dc5ed passed all six jobs and produced isolated preview artifact 16337831319 and staging installer artifact 16338306016. The latter includes starter Direct RNG and native wild hunts with PKHeX; direct wild remains preview-only. Freeze game logic at the tested commit. The next candidate adds installer test coverage and release documentation only. Existing v2.5.91 feed remains live; source/notice clearance, physical installer test, and offline signing are outstanding. No public release tag created.
