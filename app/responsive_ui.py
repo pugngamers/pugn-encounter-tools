@@ -473,6 +473,103 @@ def attach_scroll(canvas, body):
     _wheel_router(canvas.winfo_toplevel())(canvas)
 
 
+# Keep a callback alive in the unlikely event native unhooking fails.
+_failed_wheel_hooks=[]
+
+def attach_hunt_wheel(canvas, body):
+    """Use the form's Tk router plus a scoped Win32 GUI-thread wheel fallback.
+
+    Windows may send WM_MOUSEWHEEL to a focused child or its native wrapper
+    instead of generating a Tk wheel event for the control under the mouse.
+    Intercept queued wheel messages only while the hunt modal owns the grab
+    and the pointer is inside that modal. No system-wide mouse hook.
+    """
+    attach_scroll(canvas,body)
+    top=canvas.winfo_toplevel()
+    if top.tk.call("tk","windowingsystem")!="win32":return None
+    existing=getattr(top,"_hunt_native_wheel",None)
+    if existing is not None:return existing
+    import ctypes as c
+    from ctypes import wintypes as w
+    from collections import deque
+    from types import SimpleNamespace
+
+    u=c.WinDLL("user32",use_last_error=True)
+    k=c.WinDLL("kernel32",use_last_error=True)
+    callback_type=c.WINFUNCTYPE(c.c_ssize_t,c.c_int,w.WPARAM,w.LPARAM)
+    u.SetWindowsHookExW.argtypes=[c.c_int,callback_type,w.HINSTANCE,w.DWORD]
+    u.SetWindowsHookExW.restype=w.HANDLE
+    u.CallNextHookEx.argtypes=[w.HANDLE,c.c_int,w.WPARAM,w.LPARAM]
+    u.CallNextHookEx.restype=c.c_ssize_t
+    u.UnhookWindowsHookEx.argtypes=[w.HANDLE];u.UnhookWindowsHookEx.restype=w.BOOL
+    u.GetAncestor.argtypes=[w.HWND,w.UINT];u.GetAncestor.restype=w.HWND
+    u.WindowFromPoint.argtypes=[w.POINT];u.WindowFromPoint.restype=w.HWND
+    u.GetCursorPos.argtypes=[c.POINTER(w.POINT)];u.GetCursorPos.restype=w.BOOL
+    u.GetForegroundWindow.argtypes=[];u.GetForegroundWindow.restype=w.HWND
+    k.GetCurrentThreadId.argtypes=[];k.GetCurrentThreadId.restype=w.DWORD
+    top.update_idletasks()
+    hwnd=u.GetAncestor(top.winfo_id(),2)
+    if not hwnd:return None
+    pending=deque()
+    state=SimpleNamespace(handle=None,active=False,after_id=None,received=0,delivered=0)
+    def hook(code,wp,lp):
+        try:
+            # PM_REMOVE only: observing a message via PM_NOREMOVE must not
+            # enqueue it twice. Leave other input and other windows untouched.
+            if code==0 and int(wp)&1 and state.active and lp:
+                msg=c.cast(lp,c.POINTER(w.MSG)).contents
+                if msg.message==0x020A:  # WM_MOUSEWHEEL
+                    point=w.POINT()
+                    if u.GetCursorPos(c.byref(point)) and u.GetForegroundWindow()==hwnd:
+                        hit=u.WindowFromPoint(point)
+                        if hit and u.GetAncestor(hit,2)==hwnd:
+                            delta=c.c_short((int(msg.wParam)>>16)&65535).value
+                            if delta:
+                                pending.append((point.x,point.y,delta))
+                                state.received+=1
+                                # Consume the original message so native and
+                                # Tk handlers cannot scroll twice.
+                                msg.message=0  # WM_NULL
+        except Exception:
+            # Never propagate a Python exception into a Windows callback.
+            pass
+        return u.CallNextHookEx(state.handle,code,wp,lp)
+    cb=callback_type(hook)
+    handle=u.SetWindowsHookExW(3,cb,None,k.GetCurrentThreadId()) # WH_GETMESSAGE, this thread only
+    if not handle:return None
+    state.handle=handle
+    state.callback=cb
+    top._hunt_native_wheel=state
+    def tick():
+        state.after_id=None
+        try:
+            grab=top.grab_current()
+            state.active=bool(top.winfo_viewable() and grab is not None and grab.winfo_toplevel()==top)
+            if state.active:
+                while pending:
+                    x,y,delta=pending.popleft()
+                    event=SimpleNamespace(widget=top,x_root=x,y_root=y,delta=delta,num=None,send_event=True)
+                    if top._wheel_dispatch(event)=="break":state.delivered+=1
+            else:pending.clear()
+            state.after_id=top.after(16,tick)
+        except tk.TclError:
+            state.active=False;pending.clear()
+    def cleanup(event):
+        if event.widget is not top:return
+        state.active=False;pending.clear()
+        if state.after_id is not None:
+            try:top.after_cancel(state.after_id)
+            except tk.TclError:pass
+            state.after_id=None
+        if state.handle:
+            if not u.UnhookWindowsHookEx(state.handle):
+                _failed_wheel_hooks.append(state)
+            else:state.handle=None
+    top.bind("<Destroy>",cleanup,add="+")
+    tick()
+    return state
+
+
 class Sheet:
     """Resizable modal with scrollable content and always-visible action footer."""
     def __init__(self,parent,title,heading,subtitle='',preferred=(640,650)):

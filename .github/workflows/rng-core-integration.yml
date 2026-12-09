@@ -6,6 +6,13 @@ on:
 permissions:
   contents: read
 jobs:
+  windows-wheel:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -k native_windows_hunt_wheel -v
   rng:
     strategy:
       matrix:
@@ -56,7 +63,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   preview:
-    needs: [rng, native, pkhex]
+    needs: [rng, native, pkhex, windows-wheel]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

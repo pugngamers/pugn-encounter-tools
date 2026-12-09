@@ -148,6 +148,69 @@ class Controls(unittest.TestCase):
             win.destroy();root.update()
             self.assertEqual(entry.bindtags(),original_tags)
         finally:root.destroy()
+    def test_native_windows_hunt_wheel(self):
+        import sys,time
+        if sys.platform!="win32":self.skipTest("Win32 native message test")
+        import ctypes as c
+        from ctypes import wintypes as w
+        from responsive_ui import attach_hunt_wheel
+        root=tk.Tk()
+        u=c.WinDLL("user32",use_last_error=True)
+        u.GetCursorPos.argtypes=[c.POINTER(w.POINT)];u.GetCursorPos.restype=w.BOOL
+        u.SetCursorPos.argtypes=[c.c_int,c.c_int];u.SetCursorPos.restype=w.BOOL
+        u.GetAncestor.argtypes=[w.HWND,w.UINT];u.GetAncestor.restype=w.HWND
+        u.WindowFromPoint.argtypes=[w.POINT];u.WindowFromPoint.restype=w.HWND
+        u.GetForegroundWindow.argtypes=[];u.GetForegroundWindow.restype=w.HWND
+        u.PostMessageW.argtypes=[w.HWND,w.UINT,w.WPARAM,w.LPARAM];u.PostMessageW.restype=w.BOOL
+        old=w.POINT();saved=u.GetCursorPos(c.byref(old))
+        try:
+            win=tk.Toplevel(root);win.geometry("480x300+80+80")
+            canvas=tk.Canvas(win,width=440,height=250)
+            canvas.pack(side="left",fill="both",expand=True)
+            bar=ttk.Scrollbar(win,orient="vertical",command=canvas.yview)
+            bar.pack(side="right",fill="y")
+            canvas.configure(yscrollcommand=bar.set)
+            body=ttk.Frame(canvas);item=canvas.create_window(0,0,window=body,anchor="nw")
+            canvas.bind("<Configure>",lambda e:canvas.itemconfigure(item,width=e.width))
+            combo=ttk.Combobox(body,values=("A","B"),state="readonly")
+            combo.set("A");combo.pack()
+            for i in range(70):ttk.Label(body,text="Setting "+str(i)).pack()
+            root.update();win.grab_set();win.focus_force();root.update()
+            state=attach_hunt_wheel(canvas,body)
+            self.assertIsNotNone(state,"Win32 thread hook failed to install")
+            root.update()
+            def pump(predicate):
+                deadline=time.monotonic()+2
+                while not predicate() and time.monotonic()<deadline:
+                    root.update();time.sleep(.01)
+                return predicate()
+            hwnd=u.GetAncestor(win.winfo_id(),2)
+            x=canvas.winfo_rootx()+15;y=canvas.winfo_rooty()+100
+            if not u.SetCursorPos(x,y) or u.GetForegroundWindow()!=hwnd:
+                self.skipTest("Runner lacks an active interactive Windows desktop")
+            hit=u.WindowFromPoint(w.POINT(x,y))
+            if not hit or u.GetAncestor(hit,2)!=hwnd:
+                self.skipTest("Runner cannot hit-test the test dialog")
+            combo.focus_set();root.update()
+            before=canvas.canvasy(0)
+            def post(delta):
+                # Send a real queued Win32 wheel message to the focused
+                # combobox while the pointer rests in the settings margin.
+                wp=(delta&65535)<<16
+                lp=(x&65535)|((y&65535)<<16)
+                self.assertTrue(u.PostMessageW(combo.winfo_id(),0x020A,wp,lp))
+            post(-120)
+            self.assertTrue(pump(lambda:state.delivered>=1),"Native wheel not routed")
+            self.assertAlmostEqual(canvas.canvasy(0)-before,64,delta=2)
+            self.assertEqual(combo.get(),"A")
+            post(120)
+            self.assertTrue(pump(lambda:state.delivered>=2))
+            self.assertAlmostEqual(canvas.canvasy(0),before,delta=2)
+            win.destroy();root.update()
+            self.assertIsNone(state.handle)
+        finally:
+            if saved:u.SetCursorPos(old.x,old.y)
+            root.destroy()
     def test_incremental_hunt_log(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
