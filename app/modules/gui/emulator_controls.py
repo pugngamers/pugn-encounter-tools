@@ -121,7 +121,7 @@ class EmulatorControls:
         self.profile_menu.add_command(label="Cloud saves…", command=lambda: __import__("cloud_save_ui").settings(self.window))
 
         self.help_menu = Menu(self.window, tearoff=0)
-        self.help_menu.add_command(label="Software updates…", command=lambda: __import__("update_client").settings(self.window),state="disabled" if os.environ.get("PUGN_ISOLATED_PREVIEW") else "normal")
+        self.help_menu.add_command(label="Software updates…", command=lambda: __import__("update_client").settings(self.window),state="disabled" if os.environ.get("PUGN_ISOLATED_PREVIEW") or os.environ.get("PUGN_MANAGED_INSTANCE") else "normal")
         self.help_menu.add_separator()
         self.help_menu.add_command(
             label=f"{pokebot_name} Wiki",
@@ -142,6 +142,10 @@ class EmulatorControls:
         hunt_menu.add_command(label="Manual play / Stop automation",command=lambda:context.set_manual_mode())
         self.menu_bar.add_cascade(label="Hunting",menu=hunt_menu)
         self.menu_bar.add_cascade(label="Profile", menu=self.profile_menu)
+        instance_menu=Menu(self.window,tearoff=0)
+        instance_menu.add_command(label="Manage emulator instances…",command=self._instance_manager,
+            state="disabled" if os.environ.get("PUGN_MANAGED_INSTANCE") else "normal")
+        self.menu_bar.add_cascade(label="Instances",menu=instance_menu)
         trade_menu = Menu(self.window, tearoff=0)
         trade_menu.add_command(label="Celio trading…", command=lambda: __import__("celio_trade").trading_ui(self.window))
         self.menu_bar.add_cascade(label="Trading", menu=trade_menu)
@@ -188,6 +192,75 @@ class EmulatorControls:
             for i in range(6): self.frame.rowconfigure(i,weight=0)
             self.frame.rowconfigure(3 if narrow else 1,weight=1)
         self.bot_message.configure(wraplength=max(80,width-36))
+
+    def _instance_manager(self):
+        import tkinter as tk
+        from tkinter import messagebox
+        from modules.profiles import list_available_profiles
+        from turbo_common import instance_budget,active_instance_slots,launch_instance,validate_instance_profile
+        from responsive_ui import place_window
+        if context.bot_mode!="Manual" or getattr(context.gui,"_intelligent_hunt_active",False):
+            messagebox.showinfo("Instances","Stop automation before opening the instance manager.",parent=self.window);return
+        existing=getattr(self,"_instance_dialog",None)
+        if existing is not None and existing.winfo_exists():existing.lift();return
+        os.environ["PUGN_INSTANCE_MANAGER"]="1"
+        if not hasattr(self,"_instance_children"):self._instance_children=[]
+        win=tk.Toplevel(self.window);self._instance_dialog=win
+        win.title("PugN — Instance manager")
+        win.columnconfigure(0,weight=1);win.rowconfigure(3,weight=1)
+        slots,cap=instance_budget()
+        ttk.Label(win,text=f"Up to {slots} total managed windows including this one. New native hunts: at most {cap} screening workers per window.",wraplength=530).grid(row=0,column=0,sticky="ew",padx=12,pady=8)
+        ttk.Label(win,text="Separate local profiles only. Open each window's hunt or queue independently. Close emulator windows normally to preserve their saves.",wraplength=530).grid(row=1,column=0,sticky="ew",padx=12)
+        profiles={}
+        for p in list_available_profiles():
+            if p.path.resolve()==context.profile.path.resolve():continue
+            try:validate_instance_profile(p)
+            except (OSError,ValueError,RuntimeError):continue
+            profiles[p.path.name]=p
+        row=ttk.Frame(win);row.grid(row=2,column=0,sticky="ew",padx=12,pady=8);row.columnconfigure(0,weight=1)
+        selected=tk.StringVar(win,value=next(iter(profiles),""))
+        ttk.Combobox(row,textvariable=selected,values=tuple(sorted(profiles)),state="readonly").grid(row=0,column=0,sticky="ew")
+        listing=ttk.Treeview(win,columns=("profile","pid","state","ram"),show="headings",height=6)
+        for key,label,width in (("profile","Profile",150),("pid","PID",65),("state","State",145),("ram","RAM (MiB)",90)):
+            listing.heading(key,text=label);listing.column(key,width=width,stretch=True)
+        listing.grid(row=3,column=0,sticky="nsew",padx=12)
+        info=tk.StringVar(win,value="")
+        ttk.Label(win,textvariable=info,wraplength=530).grid(row=4,column=0,sticky="ew",padx=12,pady=8)
+        def start_child():
+            try:
+                if context.bot_mode!="Manual" or getattr(context.gui,"_intelligent_hunt_active",False):raise ValueError("Stop the primary hunt before opening a new instance.")
+                p=profiles.get(selected.get())
+                if p is None:raise ValueError("Select an existing local profile.")
+                if any(n==p.path.name and child.poll() is None for n,child,log in self._instance_children):raise ValueError("That profile is already launching or running.")
+                child,log=launch_instance(p)
+                self._instance_children.append((p.path.name,child,log))
+                info.set("Started "+p.path.name+". Startup log: "+str(log))
+            except (OSError,ValueError,RuntimeError) as e:messagebox.showerror("Instance manager",str(e),parent=win)
+        ttk.Button(row,text="Launch instance",command=start_child).grid(row=0,column=1,padx=(6,0))
+        def refresh():
+            if not win.winfo_exists():return
+            listing.delete(*listing.get_children())
+            for name,child,log in self._instance_children:
+                code=child.poll();state="Running / starting" if code is None else f"Exited ({code})"
+                mem="—"
+                if code is None:
+                    try:
+                        import psutil
+                        proc=psutil.Process(child.pid)
+                        mem=f"{(proc.memory_info().rss+sum(p.memory_info().rss for p in proc.children(recursive=True)))/1048576:.0f}"
+                    except Exception:pass
+                listing.insert("","end",iid=str(child.pid),values=(name,child.pid,state,mem))
+            win.after(1500,refresh)
+        def open_log():
+            sel=listing.selection()
+            if not sel:return
+            item=next((log for n,p,log in self._instance_children if str(p.pid)==sel[0]),None)
+            if item is not None:
+                try:show_in_file_manager(str(item))
+                except Exception as e:messagebox.showerror("Instance log",str(e),parent=win)
+        ttk.Button(win,text="Show selected startup log",command=open_log).grid(row=5,column=0,pady=(0,8))
+        place_window(win,(600,440),self.window)
+        refresh()
 
     def _open_intelligent_hunt(self):
         from tkinter import messagebox

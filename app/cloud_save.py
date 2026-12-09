@@ -437,7 +437,7 @@ def recover(path):
     for j in (path/'cloud_backups').glob('*/restore.json'):
         if read_obj(j,{}).get('state')=='prepared': rollback(path,j.parent)
 
-def enabled_profile(profile): return not os.environ.get('PUGN_ISOLATED_PREVIEW') and not os.environ.get('POKEBOT_TURBO_BATCH') and not profile.path.name.startswith('_') and profile.rom.is_frlg
+def enabled_profile(profile): return not os.environ.get('PUGN_MANAGED_INSTANCE') and not os.environ.get('PUGN_ISOLATED_PREVIEW') and not os.environ.get('POKEBOT_TURBO_BATCH') and not profile.path.name.startswith('_') and profile.rom.is_frlg
 
 def auto_export(profile):
     if not enabled_profile(profile): return ''

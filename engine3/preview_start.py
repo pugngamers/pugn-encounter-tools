@@ -58,9 +58,9 @@ def seed(name):
     if chosen is None:
         raise ValueError("No compatible wild hunt source snapshot with a 128 KiB battery backup found. Create a fresh local profile instead.")
     raw,battery,p=chosen
-    dest=ROOT/"profiles"/"B76 local test"
+    dest=ROOT/"profiles"/"B79 local test"
     if dest.exists():
-        raise ValueError("B76 local test already exists; no files replaced.")
+        raise ValueError("B79 local test already exists; no files replaced.")
     local_rom=ROOT/"roms"/rom_name
     if local_rom.exists():
         if digest(local_rom)!=digest(rom):

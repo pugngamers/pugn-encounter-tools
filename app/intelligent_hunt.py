@@ -162,15 +162,20 @@ class HuntQueue:
         atomic_json(self.path,{"schema":1,"jobs":jobs})
 
     def add(self,preset):
+        self.add_many([preset])
+
+    def add_many(self,presets):
+        """Validate every entry before the single atomic queue write."""
         import uuid
-        if preset.get("mode")!="wild" or not preset.get("auto_catch") or str(preset.get("replay","")).strip():
-            raise ValueError("Queue requires automatic wild catching and no fixed replay delay.")
-        count=integer(preset.get("repeat","1"),1,10,"Captures")
-        jobs=self.read()
-        if len(jobs)+count>60:raise ValueError("Queue limit: 60 jobs. Remove completed entries first.")
-        for _ in range(count):
-            jobs.append({"id":uuid.uuid4().hex,"state":"pending","preset":{**preset,"repeat":"1"},"detail":""})
-        self.write(jobs)
+        jobs=self.read();new=[]
+        for preset in presets:
+            if preset.get("mode")!="wild" or not preset.get("auto_catch") or str(preset.get("replay","")).strip():
+                raise ValueError("Queue requires automatic wild catching and no fixed replay delay.")
+            count=integer(preset.get("repeat","1"),1,10,"Captures")
+            for _ in range(count):
+                new.append({"id":uuid.uuid4().hex,"state":"pending","preset":{**preset,"repeat":"1"},"detail":""})
+        if len(jobs)+len(new)>60:raise ValueError("Queue limit: 60 jobs. Remove completed entries first.")
+        self.write(jobs+new)
 
     def next(self):
         return next((j for j in self.read() if j["state"]!="done"),None)
@@ -421,3 +426,38 @@ def validate_species_preset(species,fields):
     if result["ability"] not in ("Any",*(a.name for a in species.abilities)):
         raise ValueError("Saved ability is unavailable on this species.")
     return result
+
+
+class CompetitiveTeam:
+    """Six independently editable acquisition slots, saved in the active profile."""
+    def __init__(self,profile):
+        self.path=Path(profile)/"competitive-team.json"
+
+    def read(self):
+        import json
+        if not self.path.exists():return [None]*6
+        data=json.loads(self.path.read_text(encoding="utf-8"))
+        if not isinstance(data,dict) or data.get("schema")!=1 or not isinstance(data.get("slots"),list) or len(data["slots"])!=6:
+            raise ValueError("Invalid team file; preserve it for recovery.")
+        slots=data["slots"]
+        for p in slots:
+            if p is not None and (not isinstance(p,dict) or not p.get("species") or p.get("species")=="Any"):
+                raise ValueError("Invalid team slot.")
+        return slots
+
+    def set(self,index,preset):
+        from turbo_common import atomic_json
+        index=integer(index,0,5,"Team slot")
+        slots=self.read()
+        if preset is not None:
+            if not preset.get("species") or preset["species"]=="Any":raise ValueError("Choose a specific Pokémon.")
+            if preset.get("mode")!="wild" or str(preset.get("replay","")).strip():raise ValueError("Team acquisition requires wild mode without fixed replay delay.")
+            preset={**preset,"auto_catch":True,"repeat":"1"}
+        slots[index]=preset
+        atomic_json(self.path,{"schema":1,"slots":slots})
+
+    def enqueue(self,queue,validate):
+        slots=self.read()
+        if any(p is None for p in slots):raise ValueError("Fill all six team slots before queuing the team.")
+        presets=[validate(p.copy()) for p in slots]
+        queue.add_many(presets)

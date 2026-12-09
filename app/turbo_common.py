@@ -183,3 +183,99 @@ def validate_state(path):
 def hunt_seconds(config):
     start=config.get('started_monotonic')
     return max(0,time.monotonic()-start if start is not None else time.time()-config['started'])
+
+
+# B77/B78: independent profile processes; no shared emulator or save writers.
+INSTANCE_ENV="PUGN_MANAGED_INSTANCE"
+MANAGER_ENV="PUGN_INSTANCE_MANAGER"
+
+def instance_budget(logical=None):
+    """Reserve a logical CPU per UI/timeline, then share remaining screening capacity."""
+    if logical is None:
+        try:
+            import psutil
+            logical=len(psutil.Process().cpu_affinity())
+        except (ImportError,AttributeError,OSError,NotImplementedError):
+            logical=os.cpu_count() or 1
+    logical=max(1,int(logical))
+    slots=min(4,max(1,logical//2))
+    cap=min(24,max(1,(logical-slots)//slots))
+    return slots,cap
+
+def instance_root(root=ROOT):
+    p=Path(root)/"shared_monitor_data"/"multi_instances"
+    p.mkdir(parents=True,exist_ok=True)
+    return p
+
+def acquire_instance_slot(root=ROOT,logical=None):
+    """Child owns the OS lock until it exits, including after manager exit."""
+    slots,_=instance_budget(logical)
+    base=instance_root(root)
+    for n in range(1,slots):
+        folder=base/f"slot-{n}"
+        folder.mkdir(exist_ok=True)
+        try:lock=ProfileLock(folder)
+        except RuntimeError:continue
+        return n,lock
+    raise RuntimeError("All managed instance slots are occupied.")
+
+def active_instance_slots(root=ROOT):
+    base=Path(root)/"shared_monitor_data"/"multi_instances"
+    if not base.is_dir():return 0
+    count=0
+    for folder in base.glob("slot-*"):
+        if not folder.is_dir():continue
+        try:
+            with ProfileLock(folder):pass
+        except RuntimeError:count+=1
+    return count
+
+def managed_worker_cap(requested,root=ROOT,logical=None,env=None):
+    """Cap new native searches only; leave persisted user settings intact."""
+    env=os.environ if env is None else env
+    requested=int(requested)
+    if not 0<=requested<=24:raise ValueError("Worker cap must be 0–24.")
+    if not (env.get(INSTANCE_ENV) or env.get(MANAGER_ENV) or active_instance_slots(root)):
+        return requested
+    _,cap=instance_budget(logical)
+    return min(requested,cap) if requested else cap
+
+def validate_instance_profile(profile):
+    """Local original-game profiles only; don't share cloud, trade or save writers."""
+    from cloud_save import load_settings,IMPORT_PENDING
+    p=Path(profile.path)
+    if p.name.startswith("_") or p.is_symlink() or profile.rom.is_unbound:
+        raise ValueError("Managed instances require an ordinary local original-game profile.")
+    settings=load_settings(p)
+    if any(settings.get(k) for k in ("auto_upload","auto_download","restore_once")):
+        raise ValueError("Disable cloud synchronization on the secondary profile first.")
+    if any((p/name).exists() for name in (IMPORT_PENDING,".celio-pending.json")):
+        raise ValueError("Finish pending cloud imports or trades before opening another instance.")
+    return p
+
+def launch_instance(profile,root=ROOT):
+    """Launch an independent GUI; child repeats profile/slot checks before opening a save."""
+    import sys,subprocess,uuid
+    root=Path(root).resolve()
+    p=validate_instance_profile(profile).resolve()
+    if p.parent!=(root/"profiles").resolve():
+        raise ValueError("Profile must belong to this installation.")
+    with ProfileLock(p):pass # preflight only; child acquires authoritative lock
+    slots,_=instance_budget()
+    if slots<=1 or active_instance_slots(root)>=slots-1:
+        raise RuntimeError("No additional instance slots available.")
+    try:
+        import psutil
+        if psutil.virtual_memory().available<768*1024*1024:
+            raise RuntimeError("Less than 768 MiB available RAM; close other applications first.")
+    except ImportError:pass
+    env=dict(os.environ)
+    for k in ("PBTURBO_SPLASH_READY","POKEBOT_TURBO_BATCH","POKEBOT_TURBO_HANDOFF","POKEBOT_TURBO_RESULT",MANAGER_ENV):
+        env.pop(k,None)
+    env.update({INSTANCE_ENV:"1","POKEBOT_QUIET_START":"1"})
+    log=instance_root(root)/(uuid.uuid4().hex+".log")
+    args=[sys.executable,str(root/"pokebot.py"),p.name,"--no-audio"]
+    with log.open("xb") as stream:
+        child=subprocess.Popen(args,cwd=root,env=env,stdin=subprocess.DEVNULL,stdout=stream,stderr=subprocess.STDOUT,
+             creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)|getattr(subprocess,"BELOW_NORMAL_PRIORITY_CLASS",0))
+    return child,log

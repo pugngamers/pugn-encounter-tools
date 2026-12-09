@@ -161,9 +161,10 @@ class EmulatorScreen:
 
     def update(self) -> None:
         now=time.monotonic()
+        managed=bool(os.environ.get("PUGN_MANAGED_INSTANCE"))
         # Do not query Tk focus or poll controllers hundreds of times/second.
         if now>=self._next_input_poll:
-            self._next_input_poll=now+1/90
+            self._next_input_poll=now+(1/30 if managed else 1/90)
             focused = self.window.focus_get()
             active = (focused is not None and focused.winfo_toplevel() == self.window
                       and self.window.grab_current() is None)
@@ -173,18 +174,20 @@ class EmulatorScreen:
         # Event pumping is independent of image refresh. Keep input and UI
         # responsive even with video disabled or a minimized emulator.
         if now>=self._next_gui_pump:
-            self._next_gui_pump=now+1/60
+            self._next_gui_pump=now+(1/30 if managed else 1/60)
             self._restore_winner_scale_if_needed()
             speed = context.emulation_speed
             skip = context.emulator.get_render_frameskip()
             draw_start = None
+            background=managed and self.window.focus_get() is None
             if now>=self._next_video_draw and not self._use_opengl and context.emulator.get_video_enabled() and self.window.state()!="iconic" and self.canvas.winfo_viewable():
                 draw_start = time.monotonic()
                 interval=1/60 if speed!=0 else (1/12 if skip else 1/30)
+                if background:interval=max(interval,1/12)
                 self._next_video_draw=now+interval
                 self._update_image(context.emulator.get_current_screen_image())
                 if self._gpu_display is not None and self._gpu_display.active:
-                    self._next_video_draw=now+self._gpu_display.interval(speed,skip)
+                    self._next_video_draw=now+max(self._gpu_display.interval(speed,skip),1/12 if background else 0)
             if self._gpu_display is not None and (not context.video or self.window.state()=='iconic' or not self.canvas.winfo_viewable()):
                 self._gpu_display.hide()
             if self._fullscreen and now>=self._next_fullscreen_status and self._exit_fullscreen_button is not None:

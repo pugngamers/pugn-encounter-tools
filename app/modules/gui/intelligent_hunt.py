@@ -528,8 +528,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
                 queue_idle();fn()
                 if win.winfo_exists():refresh_queue()
             except (OSError,ValueError,KeyError) as e:messagebox.showerror("Hunt queue",str(e),parent=win)
-        def add_queue():
-            p=settings_snapshot()
+        def validated_queue_preset(p):
+            p=p.copy()
             if "wild" not in supported:raise ValueError("Wild intelligent hunting is not supported for this ROM.")
             sp=resolve_species(p["species"],by_name,by_index)
             p["species"]=sp.name if sp is not None else "Any"
@@ -543,7 +543,9 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
                 species=str(sp.index if sp else 0),axis=p["axis"],workers=p["workers"],balanced=p["balanced"],
                 replay=p["replay"],min_total=p["min_total"],gender=str(("Any","Male","Female","Genderless").index(p["gender"])),
                 gender_ratio=str(sp.gender_ratio if sp else 255),ability_slot=slot,shiny_only=p["shiny_only"])
-            queue.add(p)
+            return p
+        def add_queue():
+            queue.add(validated_queue_preset(settings_snapshot()))
         def selected_queue():
             selected=queue_list.curselection()
             if not selected:raise ValueError("Select a queue entry.")
@@ -571,6 +573,50 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
             refresh_queue()
         except (OSError,ValueError,KeyError) as e:
             queue_list.insert("end","Queue unavailable: "+str(e))
+        from intelligent_hunt import CompetitiveTeam
+        team=CompetitiveTeam(profile.path)
+        team_panel=ttk.Labelframe(form,text="Competitive team — six acquisition slots")
+        team_panel.grid(row=19,column=0,columnspan=2,sticky="ew",padx=8,pady=6)
+        team_panel.columnconfigure(0,weight=1)
+        team_list=tk.Listbox(team_panel,height=6,exportselection=False)
+        team_list.grid(row=0,column=0,sticky="ew",padx=4,pady=4)
+        team_status=tk.StringVar(win,value="Select a species, apply a competitive preset, edit it, then save to a team slot.")
+        def team_refresh():
+            selected=team_list.curselection()
+            team_list.delete(0,"end")
+            for i,p in enumerate(team.read(),1):
+                label=f"{p['species']} | {p['nature']} | {p['minimum']} | "+("Shiny" if p["shiny_only"]=="1" else "Competitive") if p else "Empty"
+                team_list.insert("end",f"{i}. {label}")
+            team_list.selection_set(selected[0] if selected else 0)
+        def team_index():
+            selected=team_list.curselection()
+            if not selected:raise ValueError("Select a team slot.")
+            return selected[0]
+        def team_save():
+            i=team_index();p=validated_queue_preset(settings_snapshot())
+            team.set(i,p);team_status.set(f"Saved {p['species']} in slot {i+1}.")
+        def team_load():
+            p=team.read()[team_index()]
+            if p is None:raise ValueError("That slot is empty.")
+            p=validated_queue_preset(p)
+            values["mode"].set(p["mode"]);values["species"].set(p["species"])
+            fill_preset(p)
+            for k in ("shiny_only","axis","horizon","attempts","workers","replay"):values[k].set(p[k])
+            balanced.set(p["balanced"]);auto_catch.set(True);repeat.set("1")
+            team_status.set("Loaded slot into hunt filters; edit and save it again if desired.")
+        def team_enqueue():
+            if not messagebox.askyesno("Queue six team members","Append all six saved builds to the hunt queue? This captures the specified wild forms, not evolutions, EV training or moves. Move to the correct habitat manually when a target is unavailable.",parent=win):return
+            team.enqueue(queue,validated_queue_preset)
+            refresh_queue();team_status.set("Six team jobs added atomically. Use Run queue when ready.")
+        def team_action(fn):
+            try:queue_idle();fn();team_refresh()
+            except (OSError,ValueError,KeyError,TypeError) as e:messagebox.showerror("Competitive team",str(e),parent=win)
+        team_buttons=ttk.Frame(team_panel);team_buttons.grid(row=1,column=0,sticky="w",padx=4)
+        for label,fn in (("Save to slot",team_save),("Load / edit",team_load),("Clear slot",lambda:team.set(team_index(),None)),("Queue all six",team_enqueue)):
+            ttk.Button(team_buttons,text=label,command=lambda f=fn:team_action(f)).pack(side="left",padx=2,pady=3)
+        ttk.Label(team_panel,textvariable=team_status,wraplength=500).grid(row=2,column=0,sticky="w",padx=4,pady=4)
+        try:team_refresh()
+        except (OSError,ValueError,KeyError,TypeError) as e:team_status.set("Team unavailable: "+str(e))
         attach_scroll(scroll,form)
         footer=ttk.Frame(win)
         footer.grid(row=1,column=0,sticky="ew")
@@ -737,6 +783,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
                     if not automatic and not messagebox.askyesno("Extended wild search",
                         "These limits can allow a hunt to run for hours or longer. It still stops when a verified match is found. Cancel / Close stops the search. Continue?",parent=win):
                         return
+                from turbo_common import managed_worker_cap
+                requested=int(opts["workers"])
+                effective=managed_worker_cap(requested)
+                opts["workers"]=str(effective)
                 args=command(exe.resolve(),rom,backup.resolve(),out.resolve(),mode,
                              nature=str(NATURES.index(values["nature"].get())),balanced=balanced.get(),**opts)
                 cfg=settings_snapshot()
@@ -770,7 +820,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None):
                     result["meter"].cpu_percent(None)
                 except Exception:pass
                 run.configure(state="disabled")
-                status.set(f"Searching using {name}. Cancel stops the search.")
+                status.set(f"Searching using {name}. Worker cap: {effective or 'automatic'}. Cancel stops the search.")
                 win.after(250,poll)
             except Exception as e:
                 if log and not log.closed:log.close()

@@ -142,3 +142,42 @@ class CompetitivePresetTests(unittest.TestCase):
             self.assertEqual(saved["nature"],"Modest")
             self.assertNotIn("shiny_only",saved)
             with self.assertRaises(ValueError):save_species_preset(p,sp,{**fields,"ability":"Invalid"})
+
+
+class MultiInstanceTeamTests(unittest.TestCase):
+    def test_worker_budget_and_slot_lock(self):
+        from turbo_common import instance_budget,acquire_instance_slot,active_instance_slots,managed_worker_cap
+        self.assertEqual(instance_budget(24),(4,5))
+        self.assertEqual(instance_budget(2),(1,1))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(managed_worker_cap(0,tmp,24,{}),0)
+            n,lock=acquire_instance_slot(tmp,4)
+            try:
+                self.assertEqual(n,1)
+                self.assertEqual(active_instance_slots(tmp),1)
+                with self.assertRaises(RuntimeError):acquire_instance_slot(tmp,4)
+                self.assertEqual(managed_worker_cap(0,tmp,24,{}),5)
+                self.assertEqual(managed_worker_cap(2,tmp,24,{}),2)
+                self.assertEqual(managed_worker_cap(24,tmp,24,{}),5)
+            finally:lock.close()
+            self.assertEqual(active_instance_slots(tmp),0)
+            self.assertEqual(managed_worker_cap(0,tmp,24,{"PUGN_INSTANCE_MANAGER":"1"}),5)
+    def test_team_queue_atomic(self):
+        from intelligent_hunt import CompetitiveTeam,HuntQueue
+        with tempfile.TemporaryDirectory() as tmp:
+            team=CompetitiveTeam(tmp);queue=HuntQueue(tmp)
+            cfg={"mode":"wild","species":"Abra","repeat":"1","auto_catch":True,"replay":""}
+            with self.assertRaises(ValueError):team.enqueue(queue,lambda p:p)
+            for i,name in enumerate(("Abra","Pidgey","Caterpie","Machop","Gastly","Rattata")):
+                team.set(i,{**cfg,"species":name})
+            self.assertEqual(len(team.read()),6)
+            def reject(p):
+                if p["species"]=="Gastly":raise ValueError("Invalid test preset")
+                return p
+            with self.assertRaises(ValueError):team.enqueue(queue,reject)
+            self.assertEqual(queue.read(),[])
+            team.enqueue(queue,lambda p:p)
+            self.assertEqual(len(queue.read()),6)
+            self.assertEqual(queue.read()[4]["preset"]["species"],"Gastly")
+            team.set(0,None)
+            self.assertIsNone(team.read()[0])

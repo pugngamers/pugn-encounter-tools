@@ -1,4 +1,4 @@
-name: PugN 3.0 B76 FireRed development UI integration
+name: PugN 3.0 B79 FireRed development UI integration
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -12,16 +12,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python -m py_compile app/modules/gui/intelligent_hunt.py app/modules/gui/emulator_controls.py engine3/Apply-B76.py
+      - run: python -m py_compile app/modules/gui/intelligent_hunt.py app/modules/gui/emulator_controls.py engine3/Apply-B79.py
       - run: python -m unittest discover -s release_tests -p test_intelligent_hunt.py -v
       - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk
       - run: xvfb-run -a /usr/bin/python3 -m unittest discover -s release_tests -p test_intelligent_controls.py -v
-      - run: python -m py_compile engine3/Apply-B76.py
+      - run: python -m py_compile engine3/Apply-B79.py
       - name: Check upgrade payload matches checked-in Python sources
         run: |
           python - <<'PY'
           import importlib.util,pathlib
-          p=pathlib.Path('engine3/Apply-B76.py')
+          p=pathlib.Path('engine3/Apply-B79.py')
           spec=importlib.util.spec_from_file_location('upgrade',p)
           m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
           for e in m.FILES:
@@ -94,6 +94,61 @@ jobs:
       - run: python -m unittest discover -s release_tests -p test_intelligent_hunt.py -v
       - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -v
       - run: python -m py_compile app/modules/modes/intelligent_capture.py app/modules/modes/_listeners.py app/modules/modes/__init__.py app/modules/main.py
+      - name: Package standalone benchmark
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-engine3 | Out-Null
+          Copy-Item build-engine3/Release/pugn_rng_probe.exe,engine3/Run-RNG-Benchmark.cmd,engine3/Run-Method1-Benchmark.cmd,engine3/Run-Starter-Probe.cmd,engine3/Run-Wild-Probe.cmd,engine3/Run-Static-Probe.cmd,engine3/Run-Fishing-Probe.cmd,engine3/fishing_probe.hpp,engine3/static_probe.hpp,engine3/wild_probe.hpp,engine3/starter_probe.hpp,engine3/rng_probe.cpp,build-engine3/Release/mixed_main.cso,build-engine3/Release/pugn_compute_bench.exe,build-engine3/Release/thumb_compute.hlsl,build-engine3/Release/thumb_kernel.inc,engine3/README.md,engine3/Run-Benchmark.cmd,engine3/baseline_mgba.py,build-engine3/Release/pugn_frame_bench.exe,engine3/Run-Frame-Baseline.cmd,engine3/Run-ROM-Trace.cmd,engine3/Run-GPU-Replay.cmd,engine3/replay_packet.hpp,engine3/thumb_cpu.hpp,engine3/hybrid_backend.hpp dist-engine3
+          Copy-Item mgba-reference/LICENSE dist-engine3/mGBA-LICENSE.txt
+          Copy-Item engine3/frame_bench.cpp dist-engine3
+      - name: Package and verify isolated development preview
+        shell: pwsh
+        run: |
+          python -m py_compile engine3/build_preview.py engine3/preview_start.py app/cloud_save.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python engine3/build_preview.py --out dist-preview/PugN-B79.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PugN-3.0-B79-isolated-preview
+          path: dist-preview/PugN-B79.zip
+          retention-days: 14
+      - name: Package extended hunt upgrade for existing isolated previews
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-upgrade | Out-Null
+          Copy-Item engine3/Apply-B79.py dist-upgrade/
+          Copy-Item build-engine3/Release/pugn_frame_bench.exe dist-upgrade/
+          Copy-Item build-legacy/Release/pugn_frame_bench.exe dist-upgrade/pugn_frame_bench_0102.exe
+          python engine3/Apply-B79.py --make-manifest dist-upgrade
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python engine3/Apply-B79.py --test-package dist-upgrade
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PugN-3.0-B79-hunt-queue-upgrade
+          path: dist-upgrade/*
+          retention-days: 14
+      - name: Package development UI overlay
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-ui/app/modules/gui,dist-ui/app/intelligent_engine | Out-Null
+          Copy-Item app/intelligent_hunt.py,app/responsive_ui.py dist-ui/app/
+          Copy-Item app/modules/gui/intelligent_hunt.py,app/modules/gui/emulator_controls.py,app/modules/gui/__init__.py,app/modules/gui/load_state_window.py,app/modules/gui/multi_select_window.py,app/modules/gui/debug_edit_item_bag.py,app/modules/gui/debug_edit_pokedex.py dist-ui/app/modules/gui/
+          Copy-Item build-engine3/Release/pugn_frame_bench.exe dist-ui/app/intelligent_engine/
+          Copy-Item build-legacy/Release/pugn_frame_bench.exe dist-ui/app/intelligent_engine/pugn_frame_bench_0102.exe
+          Copy-Item mgba-legacy/LICENSE dist-ui/app/intelligent_engine/mGBA-0.10.2-LICENSE.txt
+          Copy-Item mgba-reference/LICENSE dist-ui/app/intelligent_engine/mGBA-LICENSE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PugN-3.0-B79-development-ui-overlay
+          path: dist-ui/*
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PugN-3.0-B79-Windows-ROM-replay
+          path: dist-engine3/*
+          retention-days: 14
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -136,27 +191,27 @@ jobs:
         run: |
           python -m py_compile engine3/build_preview.py engine3/preview_start.py app/cloud_save.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python engine3/build_preview.py --out dist-preview/PugN-B76.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
+          python engine3/build_preview.py --out dist-preview/PugN-B79.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B76-isolated-preview
-          path: dist-preview/PugN-B76.zip
+          name: PugN-3.0-B79-isolated-preview
+          path: dist-preview/PugN-B79.zip
           retention-days: 14
       - name: Package extended hunt upgrade for existing isolated previews
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-upgrade | Out-Null
-          Copy-Item engine3/Apply-B76.py dist-upgrade/
+          Copy-Item engine3/Apply-B79.py dist-upgrade/
           Copy-Item build-engine3/Release/pugn_frame_bench.exe dist-upgrade/
           Copy-Item build-legacy/Release/pugn_frame_bench.exe dist-upgrade/pugn_frame_bench_0102.exe
-          python engine3/Apply-B76.py --make-manifest dist-upgrade
+          python engine3/Apply-B79.py --make-manifest dist-upgrade
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python engine3/Apply-B76.py --test-package dist-upgrade
+          python engine3/Apply-B79.py --test-package dist-upgrade
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B76-hunt-queue-upgrade
+          name: PugN-3.0-B79-team-and-instances-upgrade
           path: dist-upgrade/*
           retention-days: 14
       - name: Package development UI overlay
@@ -171,12 +226,12 @@ jobs:
           Copy-Item mgba-reference/LICENSE dist-ui/app/intelligent_engine/mGBA-LICENSE.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B76-development-ui-overlay
+          name: PugN-3.0-B79-development-ui-overlay
           path: dist-ui/*
           retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B76-Windows-ROM-replay
+          name: PugN-3.0-B79-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
   reference:
@@ -208,64 +263,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: STAGING-3.0.0-B76-installer-not-for-distribution
+          name: STAGING-3.0.0-B79-installer-not-for-distribution
           path: dist-rc/*
           retention-days: 7
-      - name: Package standalone benchmark
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist-engine3 | Out-Null
-          Copy-Item build-engine3/Release/pugn_rng_probe.exe,engine3/Run-RNG-Benchmark.cmd,engine3/Run-Method1-Benchmark.cmd,engine3/Run-Starter-Probe.cmd,engine3/Run-Wild-Probe.cmd,engine3/Run-Static-Probe.cmd,engine3/Run-Fishing-Probe.cmd,engine3/fishing_probe.hpp,engine3/static_probe.hpp,engine3/wild_probe.hpp,engine3/starter_probe.hpp,engine3/rng_probe.cpp,build-engine3/Release/mixed_main.cso,build-engine3/Release/pugn_compute_bench.exe,build-engine3/Release/thumb_compute.hlsl,build-engine3/Release/thumb_kernel.inc,engine3/README.md,engine3/Run-Benchmark.cmd,engine3/baseline_mgba.py,build-engine3/Release/pugn_frame_bench.exe,engine3/Run-Frame-Baseline.cmd,engine3/Run-ROM-Trace.cmd,engine3/Run-GPU-Replay.cmd,engine3/replay_packet.hpp,engine3/thumb_cpu.hpp,engine3/hybrid_backend.hpp dist-engine3
-          Copy-Item mgba-reference/LICENSE dist-engine3/mGBA-LICENSE.txt
-          Copy-Item engine3/frame_bench.cpp dist-engine3
-      - name: Package and verify isolated development preview
-        shell: pwsh
-        run: |
-          python -m py_compile engine3/build_preview.py engine3/preview_start.py app/cloud_save.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python engine3/build_preview.py --out dist-preview/PugN-B76.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PugN-3.0-B76-isolated-preview
-          path: dist-preview/PugN-B76.zip
-          retention-days: 14
-      - name: Package extended hunt upgrade for existing isolated previews
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist-upgrade | Out-Null
-          Copy-Item engine3/Apply-B76.py dist-upgrade/
-          Copy-Item build-engine3/Release/pugn_frame_bench.exe dist-upgrade/
-          Copy-Item build-legacy/Release/pugn_frame_bench.exe dist-upgrade/pugn_frame_bench_0102.exe
-          python engine3/Apply-B76.py --make-manifest dist-upgrade
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python engine3/Apply-B76.py --test-package dist-upgrade
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PugN-3.0-B76-hunt-queue-upgrade
-          path: dist-upgrade/*
-          retention-days: 14
-      - name: Package development UI overlay
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist-ui/app/modules/gui,dist-ui/app/intelligent_engine | Out-Null
-          Copy-Item app/intelligent_hunt.py,app/responsive_ui.py dist-ui/app/
-          Copy-Item app/modules/gui/intelligent_hunt.py,app/modules/gui/emulator_controls.py,app/modules/gui/__init__.py,app/modules/gui/load_state_window.py,app/modules/gui/multi_select_window.py,app/modules/gui/debug_edit_item_bag.py,app/modules/gui/debug_edit_pokedex.py dist-ui/app/modules/gui/
-          Copy-Item build-engine3/Release/pugn_frame_bench.exe dist-ui/app/intelligent_engine/
-          Copy-Item build-legacy/Release/pugn_frame_bench.exe dist-ui/app/intelligent_engine/pugn_frame_bench_0102.exe
-          Copy-Item mgba-legacy/LICENSE dist-ui/app/intelligent_engine/mGBA-0.10.2-LICENSE.txt
-          Copy-Item mgba-reference/LICENSE dist-ui/app/intelligent_engine/mGBA-LICENSE.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PugN-3.0-B76-development-ui-overlay
-          path: dist-ui/*
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PugN-3.0-B76-Windows-ROM-replay
-          path: dist-engine3/*
-          retention-days: 14
   reference:
     runs-on: ubuntu-latest
     steps:

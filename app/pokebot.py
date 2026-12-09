@@ -99,6 +99,8 @@ def parse_arguments(bot_mode_names: list[str]) -> StartupSettings:
     preselected_profile: Profile | None = None
     if args.profile and profile_directory_exists(args.profile):
         preselected_profile = load_profile_by_name(args.profile)
+    if os.environ.get("PUGN_MANAGED_INSTANCE") and preselected_profile is None:
+        raise RuntimeError("Managed instance requires the exact existing profile.")
 
     return StartupSettings(
         profile=preselected_profile,
@@ -199,6 +201,11 @@ if __name__ == "__main__":
     if profile is None:
         raise RuntimeError("No profile was selected.")
 
+    managed_slot_lock=None
+    if os.environ.get("PUGN_MANAGED_INSTANCE"):
+        from turbo_common import validate_instance_profile,acquire_instance_slot
+        validate_instance_profile(profile)
+        _,managed_slot_lock=acquire_instance_slot()
     if profile.rom.is_unbound:
         if startup_settings.headless or startup_settings.bot_mode != "Manual":
             raise RuntimeError("Unbound preview supports only graphical manual play.")
@@ -208,6 +215,8 @@ if __name__ == "__main__":
 
     from turbo_common import ProfileLock, read_json
     profile_lock = ProfileLock(profile.path)
+    if managed_slot_lock is not None:
+        validate_instance_profile(profile) # recheck under save-writer lock
     for journal in (profile.path / "hunt_backups").glob("*/promotion.json"):
         if (read_json(journal) or {}).get("state") == "prepared":
             raise RuntimeError(f"Unfinished save promotion. Run RECOVER_HUNT_BACKUP.bat before opening {profile.path.name}: {journal.parent}")
@@ -238,6 +247,10 @@ if __name__ == "__main__":
         cloud_message = check_cloud_save(profile, gui.window)
     context.profile = profile
     context.config.load(profile.path, strict=False)
+    if managed_slot_lock is not None:
+        cfg=context.config
+        cfg.http=cfg.http.model_copy(update={"http_server":cfg.http.http_server.model_copy(update={"enable":False})})
+        cfg.logging=cfg.logging.model_copy(update={"desktop_notifications":False,"shiny_gifs":False,"tcg_cards":False})
     from turbo_worker import configure
     configure()
     set_rom(profile.rom)
