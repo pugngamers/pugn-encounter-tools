@@ -313,4 +313,43 @@ class Controls(unittest.TestCase):
             self.assertEqual([v.get() for v in vals],["2","13","19"])
         finally:root.destroy()
 
+    def test_easy_advanced_and_shiny_state(self):
+        import tempfile
+        from responsive_ui import load_ui_mode,save_ui_mode,apply_design
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/"mode.json"
+            self.assertEqual(load_ui_mode(p),"Advanced")
+            save_ui_mode("Easy",p);self.assertEqual(load_ui_mode(p),"Easy")
+            save_ui_mode("Advanced",p);self.assertEqual(load_ui_mode(p),"Advanced")
+        root=tk.Tk()
+        try:
+            apply_design(root,theme="gengar")
+            c=tk.Canvas(root);c.pack()
+            form=ttk.Frame(c);c.create_window(0,0,window=form,anchor="nw")
+            v=tk.StringVar(root,value="1")
+            shiny=gui.ShinyRequirement(form,v);shiny.grid(row=3,column=0)
+            nature=tk.StringVar(root,value="Adamant")
+            entry=ttk.Entry(form,textvariable=nature);entry.grid(row=5,column=0)
+            easy_summary=ttk.Label(form,text="Active filters");easy_summary.grid(row=18,column=0)
+            section=tk.StringVar(root,value="Hunt")
+            mode=tk.StringVar(root,value="Easy")
+            sections=gui.HuntSections(form,c,section,mode)
+            sections.show();root.update()
+            self.assertTrue(shiny.winfo_manager())
+            self.assertFalse(entry.winfo_manager())
+            self.assertTrue(easy_summary.winfo_manager())
+            self.assertIn("SHINY ON",shiny.state_text.get())
+            shiny.off.invoke();self.assertEqual(v.get(),"0")
+            self.assertIn("any shininess",shiny.state_text.get())
+            mode.set("Advanced");sections.show();root.update()
+            self.assertTrue(entry.winfo_manager())
+            self.assertFalse(easy_summary.winfo_manager())
+            self.assertEqual(nature.get(),"Adamant")
+            self.assertEqual(v.get(),"0")
+            shiny.on.invoke();self.assertEqual(v.get(),"1")
+            self.assertEqual(shiny.state_label.cget("style"),"ShinyOn.TLabel")
+            shiny.destroy()
+            v.set("0")
+        finally:root.destroy()
+
 if __name__=="__main__":unittest.main()

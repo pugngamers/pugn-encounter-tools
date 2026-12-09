@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from responsive_ui import attach_scroll, touch_styles, place_window, design_palette, listbox_design
+from responsive_ui import attach_scroll, touch_styles, place_window, design_palette, listbox_design, UIModeControl, ui_mode_variable
 
 from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
 
@@ -346,24 +346,58 @@ class SpeciesAutocomplete(ttk.Frame):
             i=self.list.nearest(event.y)
             if 0<=i<len(self.matches):self.choose(self.matches[i])
 
+def shiny_requirement_text(value):
+    return "SHINY ON — shiny required" if value=="1" else "SHINY OFF — any shininess"
+
+class ShinyRequirement(ttk.Frame):
+    """Explicit mutually exclusive choices plus a text status (not color alone)."""
+    def __init__(self,parent,variable):
+        super().__init__(parent)
+        self.variable=variable
+        self.columnconfigure(0,weight=1);self.columnconfigure(1,weight=1)
+        self.on=ttk.Radiobutton(self,text="Shiny ON",value="1",variable=variable,style="Toolbutton")
+        self.off=ttk.Radiobutton(self,text="Shiny OFF",value="0",variable=variable,style="Toolbutton")
+        self.on.grid(row=0,column=0,sticky="ew",padx=(0,2))
+        self.off.grid(row=0,column=1,sticky="ew",padx=(2,0))
+        self.state_text=tk.StringVar(self)
+        self.state_label=ttk.Label(self,textvariable=self.state_text,wraplength=360,justify="left")
+        self.state_label.grid(row=1,column=0,columnspan=2,sticky="w",pady=(4,0))
+        style=ttk.Style(self);p=design_palette(self)
+        style.configure("ShinyOn.TLabel",foreground=p["success"],font=("Segoe UI",10,"bold"))
+        style.configure("ShinyOff.TLabel",foreground=p["muted"],font=("Segoe UI",10,"bold"))
+        self._trace=variable.trace_add("write",self.refresh)
+        self.bind("<Destroy>",self.cleanup,add="+")
+        self.refresh()
+    def refresh(self,*_):
+        enabled=self.variable.get()=="1"
+        self.state_text.set(shiny_requirement_text(self.variable.get())+
+            (" — only shiny matches." if enabled else " — shiny or non-shiny matches."))
+        self.state_label.configure(style="ShinyOn.TLabel" if enabled else "ShinyOff.TLabel")
+    def cleanup(self,event):
+        if event.widget is self:
+            self.variable.trace_remove("write",self._trace)
+
 class HuntSections:
     """One shared set of settings; only active section widgets are mapped."""
     ROWS={"Hunt":frozenset(range(1,12)),
           "Advanced":frozenset(range(12,18)),
           "Team":frozenset((19,))}
-    def __init__(self,form,scroll,selected):
-        self.form=form;self.scroll=scroll;self.selected=selected
+    EASY_ROWS=frozenset((1,2,3,10,11,18))
+    def __init__(self,form,scroll,selected,ui_mode=None):
+        self.form=form;self.scroll=scroll;self.selected=selected;self.ui_mode=ui_mode
         self.widgets=tuple((w,int(w.grid_info()["row"])) for w in form.grid_slaves())
         self.current=None
     def show(self,*_):
+        mode=self.ui_mode.get() if self.ui_mode is not None else "Advanced"
         page=self.selected.get()
-        if page==self.current:return
-        allowed=self.ROWS[page]
+        key=(mode,page)
+        if key==self.current:return
+        allowed=self.EASY_ROWS if mode=="Easy" else self.ROWS[page]
         for widget,row in self.widgets:
             if row==0 or row in allowed:
                 if not widget.winfo_manager():widget.grid()
             elif widget.winfo_manager():widget.grid_remove()
-        self.current=page
+        self.current=key
         self.scroll.yview_moveto(0)
 
 def supported_hunt_modes(rom_path):
@@ -428,6 +462,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         header=ttk.Frame(win,padding=(12,8,12,3));header.grid(row=0,column=0,sticky="ew")
         ttk.Label(header,text="Intelligent Hunt",style="Title.TLabel").pack(anchor="w")
         ttk.Label(header,text="Choose a target, customize its build, then hunt or queue.",style="Muted.TLabel",wraplength=480).pack(anchor="w",pady=(2,6))
+        ui_mode=ui_mode_variable(win)
+        UIModeControl(header).pack(anchor="w",pady=(0,5))
         navigation=ttk.Frame(header);navigation.pack(fill="x")
         section=tk.StringVar(win,value="Hunt")
         for i,(key,label) in enumerate((("Hunt","Hunt settings"),("Advanced","Advanced limits"),("Team","Competitive team"))):
@@ -525,7 +561,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 continue
             var=tk.StringVar(win,value=str(preset.get(key,default)));values[key]=var
             if key=="shiny_only":
-                ttk.Checkbutton(form,text="Require shiny (off = any shininess)",variable=var,onvalue="1",offvalue="0",style="Intelligent.TCheckbutton").grid(row=row,column=1,padx=8,sticky="w")
+                ShinyRequirement(form,var).grid(row=row,column=1,padx=8,pady=3,sticky="ew")
                 continue
             if key=="nature":
                 if var.get() not in NATURE_CHOICES:raise ValueError("Saved nature is invalid.")
@@ -710,7 +746,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             selected=team_list.curselection()
             team_list.delete(0,"end")
             for i,p in enumerate(team.read(),1):
-                label=f"{p['species']} | {p['nature']} | {p['minimum']} | "+("Shiny" if p["shiny_only"]=="1" else "Competitive") if p else "Empty"
+                label=f"{p['species']} | {p['nature']} | {p['minimum']} | "+("Shiny required" if p["shiny_only"]=="1" else "Any shininess") if p else "Empty"
                 team_list.insert("end",f"{i}. {label}")
             team_list.selection_set(selected[0] if selected else 0)
         def team_index():
@@ -744,12 +780,36 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         ttk.Label(team_panel,textvariable=team_status,wraplength=500).grid(row=2,column=0,sticky="w",padx=4,pady=4)
         try:team_refresh()
         except (OSError,ValueError,KeyError,TypeError) as e:team_status.set("Team unavailable: "+str(e))
-        sections=HuntSections(form,scroll,section)
+        summary=tk.StringVar(win)
+        easy_panel=ttk.Labelframe(form,text="Current filters and search limits")
+        easy_panel.grid(row=18,column=0,columnspan=2,sticky="ew",padx=8,pady=6)
+        ttk.Label(easy_panel,textvariable=summary,wraplength=460,justify="left").pack(anchor="w")
+        ttk.Label(easy_panel,text="Switch to Advanced to edit these values or use competitive presets. Switching modes never resets your settings.",style="Muted.TLabel",wraplength=460,justify="left").pack(anchor="w",pady=(5,0))
+        def refresh_easy_summary(*_):
+            v={k:var.get() for k,var in values.items()}
+            summary.set(f"Nature: {v['nature']} | Gender: {v['gender']} | Ability: {v['ability']}\n"
+                f"IV minimum: {v['minimum']} | maximum: {v['maximum']} | total: {v['min_total']}\n"
+                f"Frames: {v['horizon']} | Attempts: {v['attempts']} | Workers: {v['workers']} (0 = auto)\n"
+                f"Direction: {v['axis']} | Balanced CPU: {'Yes' if balanced.get() else 'No'} | Fixed delay: {v['replay'] or 'None'}")
+        for var in (*values.values(),balanced):var.trace_add("write",refresh_easy_summary)
+        refresh_easy_summary()
+        sections=HuntSections(form,scroll,section,ui_mode)
         def switch_section(*_):
             species_widget.hide()
             sections.show()
+        def switch_mode(*_):
+            if ui_mode.get()=="Easy":
+                navigation.pack_forget()
+                section.set("Hunt")
+            else:
+                if not navigation.winfo_manager():navigation.pack(fill="x")
+            switch_section()
         section.trace_add("write",switch_section)
-        sections.show()
+        mode_trace=ui_mode.trace_add("write",switch_mode)
+        def remove_mode_trace(event):
+            if event.widget is win:ui_mode.trace_remove("write",mode_trace)
+        win.bind("<Destroy>",remove_mode_trace,add="+")
+        switch_mode()
         footer=ttk.Frame(win,padding=(8,3))
         footer.grid(row=2,column=0,sticky="ew")
         ttk.Separator(footer).grid(row=0,column=0,sticky="ew")
@@ -760,18 +820,29 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         metrics_panel=ttk.Frame(footer);metrics_panel.grid(row=1,column=0,sticky="ew",padx=4)
         metrics_panel.grid_remove()
         metrics_panel.columnconfigure(0,weight=1)
-        ttk.Label(metrics_panel,style="Intelligent.TLabel",textvariable=dashboard,wraplength=600).grid(row=0,column=0,sticky="w")
+        active_requirement=tk.StringVar(win,value="")
+        ttk.Label(metrics_panel,style="Section.TLabel",textvariable=active_requirement,wraplength=600).grid(row=0,column=0,sticky="w")
+        ttk.Label(metrics_panel,style="Intelligent.TLabel",textvariable=dashboard,wraplength=600).grid(row=1,column=0,sticky="w")
         progress_value=tk.DoubleVar(win,value=0)
-        ttk.Progressbar(metrics_panel,maximum=100,variable=progress_value).grid(row=1,column=0,sticky="ew",pady=(4,2))
+        ttk.Progressbar(metrics_panel,maximum=100,variable=progress_value).grid(row=2,column=0,sticky="ew",pady=(4,2))
         metrics_text=tk.StringVar(win,value="Idle frames: — | Native attempts: —")
-        ttk.Label(metrics_panel,style="Intelligent.TLabel",textvariable=metrics_text,wraplength=600).grid(row=2,column=0,sticky="w")
+        ttk.Label(metrics_panel,style="Intelligent.TLabel",textvariable=metrics_text,wraplength=600).grid(row=3,column=0,sticky="w")
         detail_text=tk.StringVar(win,value="")
         detail_visible=tk.BooleanVar(win,value=False)
         detail=ttk.Label(metrics_panel,style="Intelligent.TLabel",textvariable=detail_text,wraplength=600)
         def toggle_details():
-            if detail_visible.get():detail.grid(row=4,column=0,sticky="w")
+            if detail_visible.get() and ui_mode.get()=="Advanced":detail.grid(row=5,column=0,sticky="w")
             else:detail.grid_remove()
-        ttk.Checkbutton(metrics_panel,text="Advanced diagnostics",variable=detail_visible,command=toggle_details).grid(row=3,column=0,sticky="w")
+        diagnostics=ttk.Checkbutton(metrics_panel,text="Advanced diagnostics",variable=detail_visible,command=toggle_details)
+        def refresh_diagnostics(*_):
+            if ui_mode.get()=="Advanced":diagnostics.grid(row=4,column=0,sticky="w")
+            else:diagnostics.grid_remove()
+            toggle_details()
+        diagnostics_trace=ui_mode.trace_add("write",refresh_diagnostics)
+        def remove_diagnostics_trace(event):
+            if event.widget is win:ui_mode.trace_remove("write",diagnostics_trace)
+        win.bind("<Destroy>",remove_diagnostics_trace,add="+")
+        refresh_diagnostics()
         result={}
         def settings_snapshot():
             return {**{k:v.get() for k,v in values.items()},"balanced":balanced.get(),"auto_catch":auto_catch.get(),"repeat":repeat.get()}
@@ -889,6 +960,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                     raise ValueError(f"Select the matching native engine: {name}")
                 metrics_panel.grid()
                 result.clear()
+                active_requirement.set("Requested: "+shiny_requirement_text(values["shiny_only"].get()))
                 progress_value.set(0)
                 metrics_text.set("Idle frames: — | Native attempts: —")
                 detail_text.set("")
@@ -974,6 +1046,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                     result["meter"]=psutil.Process(process.pid)
                     result["meter"].cpu_percent(None)
                 except Exception:pass
+                active_requirement.set("Started hunt: "+shiny_requirement_text(cfg["shiny_only"]))
                 run.configure(state="disabled")
                 status.set(f"Searching using {name}. Worker cap: {effective or 'automatic'}. Cancel stops the search.")
                 win.after(250,poll)
@@ -1218,7 +1291,7 @@ class CompetitiveQueuePanel(ttk.Labelframe):
             self.list.delete(0,"end")
             for i,(j,status) in enumerate(rows):
                 p=j["preset"]
-                self.list.insert("end",f"{status} | {p.get('species','Any')} | {p.get('nature','Any')}"+(" | Shiny" if p.get("shiny_only")=="1" else ""))
+                self.list.insert("end",f"{status} | {p.get('species','Any')} | {p.get('nature','Any')}"+(" | Shiny required" if p.get("shiny_only")=="1" else " | Any shininess"))
                 color="success" if status=="Caught & saved" else "warning" if status.startswith("Needs") or "prior limit" in status else "muted" if status.startswith("Skip") else "text"
                 self.list.itemconfigure(i,foreground=self.palette[color])
                 if j["id"]==old_id:self.list.selection_set(i)

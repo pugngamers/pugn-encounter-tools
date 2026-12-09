@@ -183,6 +183,8 @@ class EmulatorControls:
             bar.columnconfigure(0,weight=1); bar.columnconfigure(1,weight=1)
             ttk.Button(bar,text='Fullscreen (Y)',style='Touch.TButton',command=lambda:self.window.event_generate('<<ToggleFullscreen>>')).grid(row=0,column=0,sticky='ew',padx=2)
             ttk.Button(bar,text='Controller input',style='Touch.TButton',command=self._controller_sheet).grid(row=0,column=1,sticky='ew',padx=2)
+            from responsive_ui import UIModeControl
+            UIModeControl(bar).grid(row=1,column=0,columnspan=2,sticky="w",pady=(4,0))
             if show_queue:
                 from modules.gui.intelligent_hunt import CompetitiveQueuePanel
                 self._competitive_panel=CompetitiveQueuePanel(self.frame,self.window)
@@ -200,20 +202,31 @@ class EmulatorControls:
             self._other_groups=sorted([w for w in self.frame.grid_slaves() if w not in self._control_groups],key=lambda w:int(w.grid_info()["row"]))
             self._responsive_rows=None
             self.frame.bind('<Configure>',self._reflow)
+            def mode_changed(_=None):
+                from types import SimpleNamespace
+                if self.frame.winfo_exists():self._reflow(SimpleNamespace(width=self.frame.winfo_width()))
+            self.window.bind("<<PugNUIModeChanged>>",mode_changed)
 
 
         self.update()
 
     def _reflow(self,event):
         width=event.width
-        narrow=width < sum(g.winfo_reqwidth() for g in self._control_groups)+30
-        if narrow!=self._responsive_rows:
-            self._responsive_rows=narrow
-            for i,g in enumerate(self._control_groups):
-                g.grid_configure(row=i if narrow else 0,column=0 if narrow else i, columnspan=3 if narrow else 1,sticky='w')
-            for i,w in enumerate(self._other_groups): w.grid_configure(row=i+(3 if narrow else 1))
-            for i in range(8): self.frame.rowconfigure(i,weight=0)
-            self.frame.rowconfigure((3 if narrow else 1)+int(self._competitive_panel is not None),weight=1)
+        from responsive_ui import get_ui_mode
+        easy=get_ui_mode(self.window)=="Easy"
+        groups=self._control_groups[:2] if easy else self._control_groups
+        narrow=width < sum(g.winfo_reqwidth() for g in groups)+30
+        layout=(narrow,easy)
+        if layout!=self._responsive_rows:
+            self._responsive_rows=layout
+            for g in self._control_groups:
+                if g not in groups:g.grid_remove()
+            for i,g in enumerate(groups):
+                g.grid(row=i if narrow else 0,column=0 if narrow else i,columnspan=3 if narrow else 1,sticky='w')
+            start=len(groups) if narrow else 1
+            for i,w in enumerate(self._other_groups):w.grid_configure(row=i+start)
+            for i in range(8):self.frame.rowconfigure(i,weight=0)
+            self.frame.rowconfigure(start+int(self._competitive_panel is not None),weight=1)
         self.bot_message.configure(wraplength=max(80,width-36))
 
     def _instance_manager(self):
@@ -639,7 +652,8 @@ class EmulatorControls:
         stats = []
         screen=getattr(context.gui,'_emulator_screen',None)
         renderer_status=getattr(screen,'renderer_status',None)
-        if callable(renderer_status):stats.append(renderer_status())
+        from responsive_ui import get_ui_mode
+        if callable(renderer_status) and get_ui_mode(self.window)=="Advanced":stats.append(renderer_status())
         current_fps = context.emulator.get_current_fps()
         if current_fps:
             stats.append(f"{current_fps:,}fps ({current_fps / 59.727500569606:0.2f}x)")
