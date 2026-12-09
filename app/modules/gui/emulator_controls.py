@@ -168,17 +168,21 @@ class EmulatorControls:
         self._add_speed_controls(row=0, column=1, sticky="N")
         self._add_settings_controls(row=0, column=2)
 
-        self._add_message_area(row=1, column=0, columnspan=3)
-        self._add_stats_and_version_notice(row=2, column=0, columnspan=3)
+        show_queue=not context.debug and "wild" in modes
+        offset=int(show_queue)
+        self.frame.rowconfigure(1,weight=0 if show_queue else 1)
+        self.frame.rowconfigure(1+offset,weight=1)
+        self._add_message_area(row=1+offset, column=0, columnspan=3)
+        self._add_stats_and_version_notice(row=2+offset, column=0, columnspan=3)
         if not context.debug:
-            bar=ttk.Frame(self.frame); bar.grid(row=3,column=0,columnspan=3,sticky='ew',pady=(4,0))
+            bar=ttk.Frame(self.frame); bar.grid(row=3+offset,column=0,columnspan=3,sticky='ew',pady=(4,0))
             bar.columnconfigure(0,weight=1); bar.columnconfigure(1,weight=1)
             ttk.Button(bar,text='Fullscreen (Y)',style='Touch.TButton',command=lambda:self.window.event_generate('<<ToggleFullscreen>>')).grid(row=0,column=0,sticky='ew',padx=2)
             ttk.Button(bar,text='Controller input',style='Touch.TButton',command=self._controller_sheet).grid(row=0,column=1,sticky='ew',padx=2)
-            if "wild" in modes:
+            if show_queue:
                 from modules.gui.intelligent_hunt import CompetitiveQueuePanel
                 self._competitive_panel=CompetitiveQueuePanel(self.frame,self.window)
-                self._competitive_panel.grid(row=4,column=0,columnspan=3,sticky="ew",pady=(4,0))
+                self._competitive_panel.grid(row=1,column=0,columnspan=3,sticky="ew",pady=(4,0))
                 self.window.bind("<<CompetitiveQueueChanged>>",lambda e:self._competitive_panel.refresh() if self._competitive_panel is not None and self._competitive_panel.winfo_exists() else None)
             self._control_groups=[self.bot_mode_button.master,self.speed_menu_button.master,self.toggle_video_button.master]
             self._other_groups=sorted([w for w in self.frame.grid_slaves() if w not in self._control_groups],key=lambda w:int(w.grid_info()["row"]))
@@ -197,7 +201,7 @@ class EmulatorControls:
                 g.grid_configure(row=i if narrow else 0,column=0 if narrow else i, columnspan=3 if narrow else 1,sticky='w')
             for i,w in enumerate(self._other_groups): w.grid_configure(row=i+(3 if narrow else 1))
             for i in range(8): self.frame.rowconfigure(i,weight=0)
-            self.frame.rowconfigure(3 if narrow else 1,weight=1)
+            self.frame.rowconfigure((3 if narrow else 1)+int(self._competitive_panel is not None),weight=1)
         self.bot_message.configure(wraplength=max(80,width-36))
 
     def _instance_manager(self):

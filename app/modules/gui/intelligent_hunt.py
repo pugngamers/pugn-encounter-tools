@@ -944,12 +944,13 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 except OSError:pass
                 status.set("Automatic/manual load stopped: "+str(e))
                 messagebox.showerror("Intelligent hunt",str(e),parent=win)
-        buttons=ttk.Frame(footer);buttons.grid(row=2,column=0,pady=10)
+        buttons=ttk.Frame(footer);buttons.grid(row=2,column=0,pady=(4,2))
         run=ttk.Button(buttons,text="Start hunt",command=start);run.pack(side="left",padx=3)
         ttk.Button(buttons,text="Add to competitive queue",command=add_queue).pack(side="left",padx=3)
-        load=ttk.Button(buttons,text="Load verified target",command=apply,state="disabled");load.pack(side="left",padx=5)
-        ttk.Button(buttons,text="Save preset",command=save_preset).pack(side="left",padx=5)
-        ttk.Button(buttons,text="Cancel / Close",command=close).pack(side="left",padx=5)
+        secondary=ttk.Frame(footer);secondary.grid(row=3,column=0,pady=(0,6))
+        load=ttk.Button(secondary,text="Load verified target",command=apply,state="disabled");load.pack(side="left",padx=3)
+        ttk.Button(secondary,text="Save preset",command=save_preset).pack(side="left",padx=3)
+        ttk.Button(secondary,text="Cancel / Close",command=close).pack(side="left",padx=3)
         win.protocol("WM_DELETE_WINDOW",close)
         win.update_idletasks()
         width,height=place_window(win,(680,850),parent)
@@ -1040,7 +1041,10 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         self.list.grid(row=1,column=0,sticky="ew",padx=(4,0),pady=2)
         bar=ttk.Scrollbar(self,orient="vertical",command=self.list.yview);bar.grid(row=1,column=1,sticky="ns",padx=(0,4))
         self.list.configure(yscrollcommand=bar.set)
-        buttons=ttk.Frame(self);buttons.grid(row=2,column=0,columnspan=2,sticky="ew",padx=4)
+        self.detail=tk.StringVar(self,value="Select an entry to see its settings.")
+        ttk.Label(self,textvariable=self.detail,wraplength=480).grid(row=2,column=0,columnspan=2,sticky="w",padx=4)
+        self.list.bind("<<ListboxSelect>>",lambda e:self.show_detail())
+        buttons=ttk.Frame(self);buttons.grid(row=3,column=0,columnspan=2,sticky="ew",padx=4)
         for i,(text,fn) in enumerate((("Run queue",self.run),("Remove",self.remove),("Retry",self.retry),("Clear caught",self.clear),("Search competitive Pokémon in this route",self.sweep))):
             button=ttk.Button(buttons,text=text,command=lambda f=fn:self.action(f))
             button.grid(row=0 if i<4 else 1,column=i if i<4 else 0,columnspan=1 if i<4 else 4,sticky="ew",padx=1,pady=1)
@@ -1059,6 +1063,15 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         sel=self.list.curselection()
         if not sel:raise ValueError("Select a queue entry first.")
         return self.rows[sel[0]][0]
+    def show_detail(self):
+        sel=self.list.curselection()
+        if not sel or sel[0]>=len(self.rows):
+            self.detail.set("Select an entry to see its settings.");return
+        j,status=self.rows[sel[0]];p=j["preset"]
+        text=f"{p.get('species','Any')} | {p.get('nature','Any')} | Ability: {p.get('ability','Any')} | IV min: {p.get('minimum','Any')}"
+        if status.startswith("Skip"):text+=" — retained for another route."
+        elif j.get("detail") and (status.startswith("Needs") or status.startswith("Ready — prior")):text+=" — "+j["detail"][:130]
+        self.detail.set(text)
     def refresh(self):
         from modules.context import context
         from intelligent_hunt import route_queue_rows
@@ -1079,6 +1092,7 @@ class CompetitiveQueuePanel(ttk.Labelframe):
                 p=j["preset"]
                 self.list.insert("end",f"{status} | {p.get('species','Any')} | {p.get('nature','Any')}"+(" | Shiny" if p.get("shiny_only")=="1" else ""))
                 if j["id"]==old_id:self.list.selection_set(i)
+            self.show_detail()
         except Exception as e:
             self.info.set("Queue unavailable: "+str(e)[:160])
     def remove(self):

@@ -108,6 +108,33 @@ class Controls(unittest.TestCase):
         self.assertEqual(gui.species_abilities(pidgey),("Any","Keen Eye"))
         self.assertEqual(gui.species_abilities(None),("Any",))
         with self.assertRaises(ValueError):gui.resolve_species("Pik",by_name,by_index)
+    def test_inline_competitive_queue(self):
+        import tempfile
+        from intelligent_hunt import HuntQueue
+        root=tk.Tk()
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                profile=SimpleNamespace(path=pathlib.Path(temp))
+                context=SimpleNamespace(profile=profile,bot_mode="Manual",gui=SimpleNamespace())
+                module=SimpleNamespace(context=context)
+                q=HuntQueue(profile.path)
+                cfg={"mode":"wild","auto_catch":True,"repeat":"1","nature":"Timid"}
+                q.add_many([{**cfg,"species":"Abra"},{**cfg,"species":"Pidgey"}])
+                with patch.dict(sys.modules,{"modules.context":module}),patch.object(gui,"route_context",return_value=("Route 1",{"Pidgey"},(1,1),{})):
+                    panel=gui.CompetitiveQueuePanel(root,root)
+                    panel.pack();root.update()
+                    self.assertIn("1 ready",panel.info.get())
+                    self.assertIn("1 skipped",panel.info.get())
+                    self.assertIn("Skip",panel.list.get(0))
+                    self.assertIn("Ready",panel.list.get(1))
+                    panel.list.selection_set(0)
+                    panel.show_detail()
+                    self.assertIn("retained for another route",panel.detail.get())
+                    panel.remove();panel.refresh()
+                    self.assertEqual(len(q.read()),1)
+                    self.assertIn("Pidgey",panel.list.get(0))
+                    panel.destroy()
+        finally:root.destroy()
     def test_route_filter_and_launch_gate(self):
         a=SimpleNamespace(index=16,name="Pidgey")
         b=SimpleNamespace(index=19,name="Rattata")
