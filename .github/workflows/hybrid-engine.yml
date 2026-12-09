@@ -1,4 +1,4 @@
-name: PugN 3.0 B80 RC1 development and installer validation
+name: PugN 3.0 B79.11 FRLG development compatibility
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -30,7 +30,6 @@ jobs:
   windows:
     needs: reference
     runs-on: windows-latest
-    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -150,38 +149,9 @@ jobs:
           name: PugN-3.0-B79.11-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.24.x'
-      - name: Install release signature test dependency
-        run: python -m pip install --disable-pip-version-check --only-binary=:all: cryptography==51.0.1
-      - name: Run complete release regressions
-        run: python -m unittest discover -s release_tests -v
-      - name: Stage metadata-free 3.0 installer (not a public release)
+      - name: Validate private B80 installer
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path rc-native | Out-Null
-          Copy-Item build-engine3/Release/pugn_frame_bench.exe rc-native/
-          Copy-Item build-legacy/Release/pugn_frame_bench.exe rc-native/pugn_frame_bench_0102.exe
-          Copy-Item mgba-reference/LICENSE rc-native/mGBA-0.10.5-LICENSE.txt
-          Copy-Item mgba-legacy/LICENSE rc-native/mGBA-0.10.2-LICENSE.txt
-          python build_release.py --repo pugngamers/pugn-encounter-tools --version 3.0.0 --external-metadata --native-folder rc-native --out dist-rc
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python release_tests/verify_external_payload.py dist-rc/PokeBot_Turbo_3.0.0_Setup.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Test Windows candidate installation and save preservation
-        working-directory: build
-        shell: pwsh
-        run: |
-          $env:PBT_SETUP_TEST = (Resolve-Path ../dist-rc/PokeBot_Turbo_3.0.0_Setup.exe).Path
-          go test -count=1 ./installer
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:PBT_WINDOWS_PROVISION = '1'
-          go test -timeout 30m -count=1 -run '^TestWindows(Provision|UninstallRegistry)OnDisposableRunner$' -v ./installer
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: ./engine3/Stage-B80.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: STAGING-3.0.0-B80-RC1-installer-not-for-distribution

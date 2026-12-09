@@ -23,3 +23,5 @@ Feature freeze: B79.11 (7cbd0b9a9ad7c11ddbe9d041374f1a3c13886d4c). The maintaine
 B80 RC1 staging only. No release, tag, signed feed or production update is authorized by this commit. Stable channel remains unchanged.
 
 - The first merged workflow (963c185, run 48287034795) failed before execution because the installer test regex suffix was corrupted by a string replacement. Restored the B79.11 workflow and inserted the installer steps literally, verifying the complete block and unchanged reference job. No gameplay changes.
+
+- Run 48287945720 was also rejected before jobs started despite restoring the complete installer block. Preserve the exact B79.11 workflow and add only a PowerShell script invocation plus private staging artifact upload. Script retains full regression, payload, provisioning and uninstall checks; uses hosted runner's Python and Go, reports their versions. Underlying reason for second rejection is not available from job logs.
