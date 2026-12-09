@@ -178,6 +178,8 @@ class Controls(unittest.TestCase):
         self.assertEqual(gui.route_species_names(by_index,ids,local_only=False),("Any","Magikarp","Pidgey","Pikachu","Rattata"))
         self.assertEqual(gui.route_species_names(by_index,None),gui.route_species_names(by_index,ids,local_only=False))
         self.assertEqual(gui.route_species_names(by_index,ids,mode="starter"),("Any",))
+        starters={**by_index,**{i:SimpleNamespace(index=i,name=n) for i,n in ((1,"Bulbasaur"),(4,"Charmander"),(7,"Squirtle"))}}
+        self.assertEqual(gui.route_species_names(starters,ids,mode="starter"),("Any","Bulbasaur","Charmander","Squirtle"))
         self.assertEqual(gui.land_species_ids(None),frozenset())
         self.assertEqual(gui.route_species_names(by_index,frozenset()),("Any",))
         gui.validate_route_target(a,"Route 1",ids)

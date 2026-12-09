@@ -1538,6 +1538,7 @@ int main(int argc,char** argv) try{
             require(in.eof()&&!val.empty()&&val.back()!=',',"supply exactly six wild IVs");
         }
         else if(a=="--target-nature"){huntProfile.nature=number(val,0,25);customProfile=true;}
+        else if(a=="--target-species"){huntProfile.species=number(val,0,7);require(starter42::valid_starter_target(huntProfile.species),"Invalid starter species");customProfile=true;}
         else if(a=="--target-horizon"){huntProfile.horizon=number(val,257,262144);customProfile=true;}
         else if(a=="--target-min-ivs"||a=="--target-max-ivs"){
             auto& arr=a=="--target-min-ivs"?huntProfile.minimum:huntProfile.maximum;

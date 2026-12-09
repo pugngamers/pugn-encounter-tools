@@ -21,6 +21,22 @@ class IntelligentHuntTests(unittest.TestCase):
                             with self.assertRaises(ValueError):check_source(rom,source,mode)
                     with self.assertRaises(ValueError):check_source(rom,source[:8]+(checksum^1).to_bytes(4,"little")+source[12:],"starter")
         self.assertEqual(rom_hunt_modes(b"short"),())
+    def test_starter_species_target(self):
+        for species in (1,4,7):
+            args=command("e","r","s","o","starter",species=str(species))
+            self.assertEqual(args[args.index("--target-species")+1],str(species))
+        self.assertNotIn("--target-species",command("e","r","s","o","starter"))
+        with self.assertRaises(ValueError):command("e","r","s","o","starter",species="25")
+        source=bytes(STATE_SIZE);target=source[:-1]+b"x"
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp)
+            (p/"verified-target.ss0").write_bytes(target)
+            report=f"mode=starter\nrom_crc32=daffecec\nsource_crc32={crc32(source):x}\ntarget_crc32={crc32(target):x}\nspecies=4\nnature=21\niv_total=128\nshiny=0\nexact_profile=1\nverified_reload=1\npid=12345678\not=0\niv0=28\niv1=27\niv2=19\niv3=13\niv4=17\niv5=24\n"
+            (p/"verification.txt").write_text(report)
+            self.assertEqual(verify_result(source,0xdaffecec,p,"starter",command("e","r","s","o","starter",species="4",shiny_only="0"))[0],target)
+            with self.assertRaisesRegex(ValueError,"chosen species"):
+                verify_result(source,0xdaffecec,p,"starter",command("e","r","s","o","starter",species="7",shiny_only="0"))
+
     def test_engine_selection(self):
         for bios,name in ((0x5a262303,"pugn_frame_bench_0102.exe"),(0x59fe2303,"pugn_frame_bench.exe")):
             source=(0x01000007).to_bytes(4,"little")+bios.to_bytes(4,"little")+bytes(STATE_SIZE-8)

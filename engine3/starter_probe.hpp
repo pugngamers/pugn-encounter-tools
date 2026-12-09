@@ -120,7 +120,11 @@ template<class F>static void enumerate_low(U lo,U tx,F& visit){
     U carry=U((uint64_t(lo)*0x41c64e6dull+0x6073ull)>>16u);
     for(U h=0;h<8u;++h)shiny_prefix(lo,carry,tx,h,3u,visit);
 }
+static constexpr bool valid_starter_target(U species){return species==0u||species==1u||species==4u||species==7u;}
+static constexpr bool starter_matches(U requested,U observed){return observed!=0u&&valid_starter_target(observed)&&(!requested||requested==observed);}
+static_assert(starter_matches(0u,1u)&&starter_matches(4u,4u)&&!starter_matches(4u,7u)&&!starter_matches(0u,25u),"Starter species gate");
 struct HuntProfile{
+    U species=0u;
     U nature=25u,horizon=65536u,minimumTotal=0u;
     bool shinyOnly=true;
     // Display order HP,Atk,Def,SpA,SpD,Spe (not packed order).
@@ -274,6 +278,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     const U hash=crc(rom);
     require(supports_starter(hash),"Requires clean English FireRed v1.0/v1.1 or LeafGreen v1.1 (CRC32 DD88761C, 84EE4776, DAFFECEC)");
     require(!state.empty(),"B42 requires raw native checkpoint at starter confirmation");
+    require(valid_starter_target(profile.species),"Invalid requested starter species");
     std::cout<<"STARTER_PROBE B48 native execution mode parity and cost-aware target selection\n";
     std::cout<<"STARTER_ROM revision="<<(hash==fireRed10?"1.0":"1.1")<<" game="<<rom_name(hash)<<std::endl;
     U observed=0,matched=0,repeated=0,forecasts=0,forecastMatches=0,baseOffset=0;
@@ -295,7 +300,16 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
             replayMatch=replay(t,r);if(replayMatch)++repeated;
         }
         if(uniqueMatch)++matched;
-        if(delay==0u){root=t;if(uniqueMatch&&replayMatch)baseOffset=t.found.offset;}
+        if(delay==0u){
+            root=t;
+            if(uniqueMatch&&replayMatch){
+                if(!starter_matches(profile.species,t.mon.species)){
+                    std::cout<<"TARGET_SUMMARY status=SKIPPED reason=starter_species_mismatch expected="<<profile.species<<" observed="<<t.mon.species<<std::endl;
+                    return 0;
+                }
+                baseOffset=t.found.offset;
+            }
+        }
         bool identity=t.observed&&root.observed&&t.startSeed==root.startSeed&&t.mon.ot==root.mon.ot&&t.mon.species==root.mon.species;
         if(delay==1u){
             calibrated=root.observed&&root.continuous&&root.found.count==1u&&repeated==2u&&

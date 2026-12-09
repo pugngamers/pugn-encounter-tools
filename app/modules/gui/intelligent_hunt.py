@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from responsive_ui import attach_scroll, touch_styles, place_window, design_palette, listbox_design, UIModeControl, ui_mode_variable
 
-from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, LEAFGREEN, rom_hunt_modes, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
+from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, LEAFGREEN, STARTER_SPECIES, rom_hunt_modes, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
 
 def search_metrics(line,horizon,attempt_limit):
     """Parse actual native counters; ETA is for the frame ceiling, not a catch."""
@@ -229,6 +229,7 @@ def current_land_route():
         return "Current route unavailable",None
 
 def route_species_names(by_index,available,mode="wild",local_only=True):
+    if mode=="starter":return ("Any",)+tuple(by_index[i].name for i in STARTER_SPECIES if i in by_index)
     if mode!="wild":return ("Any",)
     names=(s.name for i,s in by_index.items() if available is None or not local_only or i in available)
     return ("Any",)+tuple(sorted(set(names),key=str.casefold))
@@ -538,7 +539,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             ("shiny_only","Shiny requirement","1"),
             ("nature","Nature","Any"),
             ("iv_panel","IV ranges (0–31)",""),
-            ("species","Wild species (type to search)","Any"),
+            ("species","Target Pokémon","Any"),
             ("min_total","Minimum total IVs","0"),
             ("gender","Wild gender","Any"),
             ("ability","Wild ability","Any"),
@@ -604,8 +605,9 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 species_box=ttk.Frame(form)
                 species_box.grid(row=row,column=1,padx=8,sticky="ew")
                 species_box.columnconfigure(0,weight=1)
-                ttk.Checkbutton(species_box,text="Current route only",variable=route_only,
-                                style="Intelligent.TCheckbutton").grid(row=0,column=0,sticky="w")
+                route_checkbox=ttk.Checkbutton(species_box,text="Current route only",variable=route_only,
+                                style="Intelligent.TCheckbutton")
+                route_checkbox.grid(row=0,column=0,sticky="w")
                 species_widget=SpeciesAutocomplete(species_box,var,species_names,bg,fg)
                 species_widget.grid(row=1,column=0,sticky="ew")
                 ttk.Label(species_box,textvariable=route_info,wraplength=350,justify="left",
@@ -644,8 +646,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         values["mode"].trace_add("write",refresh_abilities)
         refresh_abilities()
         def update_route_note(*_):
-            if values["mode"].get()!="wild":
-                route_info.set("Starter mode: selection is determined by the in-game starter.");return
+            if values["mode"].get()=="starter":
+                route_info.set("Choose the starter matching the in-game Yes confirmation, or Any. The engine checks the chosen species before searching.");return
             if route_ids is None:
                 route_info.set(f"{route_label}: encounter data could not be read. Showing all species; verify availability manually.");return
             count=sum(i in by_index for i in route_ids)
@@ -658,7 +660,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 note+=f". {chosen.name} unavailable here; move before hunting."
             set_if_changed(route_info,note)
         def refresh_route_choices(*_):
-            species_widget.set_names(route_species_names(by_index,route_ids,values["mode"].get(),route_only.get()))
+            mode=values["mode"].get()
+            if mode=="starter":route_checkbox.grid_remove()
+            else:route_checkbox.grid()
+            species_widget.set_names(route_species_names(by_index,route_ids,mode,route_only.get()))
             update_route_note()
         values["mode"].trace_add("write",refresh_route_choices)
         route_only.trace_add("write",refresh_route_choices)
@@ -677,17 +682,19 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         ttk.Label(competitive_panel,text="IV strictness").grid(row=1,column=0,sticky="w",padx=4)
         ttk.Combobox(competitive_panel,textvariable=quality_var,values=("Relaxed","Balanced","Strict"),state="readonly").grid(row=1,column=1,sticky="ew",padx=4)
         def preset_species():
-            if values["mode"].get()!="wild":raise ValueError("Species presets apply to wild hunts.")
             if process is not None and process.poll() is None or queue_job is not None:raise ValueError("Close the active hunt before editing presets.")
             sp=resolve_species(values["species"].get(),by_name,by_index)
             if sp is None:raise ValueError("Choose a specific Pokémon first.")
+            if values["mode"].get()=="starter" and sp.index not in STARTER_SPECIES:
+                raise ValueError("Choose Bulbasaur, Charmander or Squirtle.")
             return sp
         def fill_preset(p):
             lo,hi=ivs(p["minimum"]),ivs(p["maximum"])
             values["nature"].set(p["nature"]);effect.set(nature_effect(p["nature"]))
             for r,a,b in zip(ranges,lo,hi):r.set_range(a,b,notify=False)
             sync_ivs()
-            for k in ("min_total","ability","gender"):values[k].set(p[k])
+            values["min_total"].set(p["min_total"])
+            for k in ("ability","gender"):values[k].set("Any" if values["mode"].get()=="starter" else p[k])
         def apply_competitive():
             sp=preset_species()
             p=competitive_preset(sp,by_index,role_var.get(),quality_var.get())
@@ -731,14 +738,32 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             values["workers"].set(str(cap));balanced.set(is_balanced)
         for label,cap,is_balanced in (("Maximum",0,False),("Balanced",0,True),("Low power",2,True)):
             ttk.Button(presets,text=label,command=lambda c=cap,b=is_balanced:performance_preset(c,b)).pack(side="left",padx=(0,5))
-        ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Auto load, catch and save (wild; balls only)",variable=auto_catch).grid(row=10,column=0,columnspan=2,sticky="w",padx=8)
+        catch_control=ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Auto load, catch and save (wild; balls only)",variable=auto_catch)
+        catch_control.grid(row=10,column=0,columnspan=2,sticky="w",padx=8)
         ttk.Label(form,style="Intelligent.TLabel",text="Maximum captures this session (1-10)").grid(row=11,column=0,sticky="w",padx=8)
-        ttk.Entry(form,textvariable=repeat,width=8).grid(row=11,column=1,sticky="w",padx=8)
+        repeat_control=ttk.Entry(form,textvariable=repeat,width=8)
+        repeat_control.grid(row=11,column=1,sticky="w",padx=8)
+        def sync_starter_controls(*_):
+            starter=values["mode"].get()=="starter"
+            catch_control.configure(state="disabled" if starter else "normal")
+            repeat_control.configure(state="disabled" if starter else "normal")
+            if starter:
+                auto_catch.set(False);repeat.set("1")
+                values["gender"].set("Any");values["ability"].set("Any")
+                try:sp=resolve_species(values["species"].get(),by_name,by_index)
+                except ValueError:sp=None;values["species"].set("Any")
+                if sp is not None and sp.index not in STARTER_SPECIES:values["species"].set("Any")
+                try:
+                    if int(values["horizon"].get())>262144:values["horizon"].set("262144")
+                except ValueError:pass
+        values["mode"].trace_add("write",sync_starter_controls)
+        sync_starter_controls()
         def queue_idle():
             if queue_job is not None or (process is not None and process.poll() is None):
                 raise ValueError("Finish or close this hunt before editing the queue.")
         def validated_queue_preset(p):
             p=p.copy()
+            if p["mode"]!="wild":raise ValueError("Starter hunts are one-time selections and cannot be added to the wild competitive queue.")
             if "wild" not in supported:raise ValueError("Wild intelligent hunting is not supported for this ROM.")
             sp=resolve_species(p["species"],by_name,by_index)
             p["species"]=sp.name if sp is not None else "Any"
@@ -920,6 +945,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             dashboard.set(f"Finished in {time.monotonic()-result['started']:.1f}s")
             tail=result["log"].read_text(encoding="utf-8",errors="replace").splitlines()
             summary=next((line for line in reversed(tail) if line.startswith(("WILD_TARGET_SUMMARY","TARGET_SUMMARY","FAILED:"))),"No native summary.")
+            if "reason=starter_species_mismatch" in summary:
+                run.configure(state="normal")
+                status.set("The chosen starter does not match the in-game confirmation. Select the matching starter and try again. Original game unchanged.")
+                return
             if "reason=calibration_gate" in summary:
                 run.configure(state="normal")
                 status.set("Calibration could not be verified. No game changes or capture attempted. See hunt.log for failed schedule: "+str(result["log"]))
@@ -998,15 +1027,15 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 opts={k:v for k,v in settings_snapshot().items() if k not in ("mode","nature","ability","gender","species","balanced","auto_catch","repeat")}
                 wanted=values["species"].get().strip()
                 sp=resolve_species(wanted,by_name,by_index)
-                if sp is not None and mode=="starter":raise ValueError("For starters, choose Any species; the in-game confirmation determines species.")
+                if sp is not None and mode=="starter" and sp.index not in STARTER_SPECIES:raise ValueError("Choose Bulbasaur, Charmander, Squirtle or Any.")
                 canonical=sp.name if sp is not None else "Any"
                 if values["species"].get()!=canonical:values["species"].set(canonical)
                 species_widget.hide()
                 opts["species"]=str(sp.index if sp else 0)
                 cfg=settings_snapshot()
-                opts["gender"]=str(("Any","Male","Female","Genderless").index(cfg["gender"]))
+                opts["gender"]="0" if mode=="starter" else str(("Any","Male","Female","Genderless").index(cfg["gender"]))
                 opts["gender_ratio"]=str(sp.gender_ratio if sp else 255)
-                ability=cfg["ability"].strip()
+                ability="Any" if mode=="starter" else cfg["ability"].strip()
                 opts["ability_slot"]="2"
                 if ability.lower() not in ("any",""):
                     if sp is None or mode!="wild":raise ValueError("Choose a wild species before filtering ability.")
@@ -1136,7 +1165,12 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 messagebox.showerror("Intelligent hunt",str(e),parent=win)
         buttons=ttk.Frame(footer);buttons.grid(row=3,column=0,pady=(4,2),sticky="ew")
         run=ttk.Button(buttons,text="Start hunt",style="Primary.TButton",command=start);run.pack(side="left",padx=3,fill="x",expand=True)
-        ttk.Button(buttons,text="Add to competitive queue",command=add_queue).pack(side="left",padx=3,fill="x",expand=True)
+        queue_button=ttk.Button(buttons,text="Add to competitive queue",command=add_queue)
+        queue_button.pack(side="left",padx=3,fill="x",expand=True)
+        def sync_queue_button(*_):
+            queue_button.configure(state="disabled" if values["mode"].get()=="starter" else "normal")
+        values["mode"].trace_add("write",sync_queue_button)
+        sync_queue_button()
         secondary=ttk.Frame(footer);secondary.grid(row=4,column=0,pady=(0,3))
         load=ttk.Button(secondary,text="Load verified target",command=apply,state="disabled");load.pack(side="left",padx=3)
         ttk.Button(secondary,text="Save preset",command=save_preset).pack(side="left",padx=3)

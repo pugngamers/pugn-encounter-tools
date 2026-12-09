@@ -8,6 +8,7 @@ MAX_WILD_HORIZON = 67108864
 FIRERED = 0x84EE4776
 FIRERED_V10 = 0xDD88761C
 LEAFGREEN = 0xDAFFECEC
+STARTER_SPECIES = (1, 4, 7)
 ROM_HUNT_MODES = {
     FIRERED: ("wild", "starter"),
     FIRERED_V10: ("starter",),
@@ -71,9 +72,12 @@ def command(engine, rom, source, output, mode, nature="25", minimum="0,0,0,0,0,0
     if total>sum(hi):raise ValueError("Minimum total IVs exceeds maximum spread.")
     g=integer(gender,0,3,"Gender");slot=integer(ability_slot,0,2,"Ability slot")
     sp=integer(species,0,411,"Species")
+    if mode=="starter" and sp not in (0,*STARTER_SPECIES):
+        raise ValueError("Choose Bulbasaur, Charmander, Squirtle or Any for a starter hunt.")
     if (g or slot!=2) and (mode!="wild" or not sp):raise ValueError("Gender and ability filters require a specific wild species.")
     args += ["--"+mode+"-probe",prefix+"shiny-only",str(integer(shiny_only,0,1,"Shiny requirement")),prefix+"min-total",str(total),prefix+"nature",str(n),prefix+"min-ivs",",".join(map(str,lo)),
              prefix+"max-ivs",",".join(map(str,hi)),prefix+"horizon",str(h)]
+    if mode=="starter" and sp:args += ["--target-species",str(sp)]
     if mode=="wild":
         args += ["--wild-attempts",str(integer(attempts,2,MAX_WILD_ATTEMPTS,"Attempts")),
                  "--wild-species",str(integer(species,0,411,"Species")),
@@ -120,9 +124,11 @@ def verify_result(source, rom_crc, output, mode, args):
         values = tuple(integer(report[f"iv{i}"],0,31,"Reported IV") for i in range(6))
         if sum(values)!=total or any(not a<=v<=b for a,v,b in zip(lo,values,hi)):
             raise ValueError("Target individual IVs do not match.")
-    elif species not in (1,4,7):
+    elif species not in STARTER_SPECIES:
         raise ValueError("Unexpected starter species.")
     if mode=="starter":
+        if "--target-species" in args and int(opt("--target-species")) not in (0,species):
+            raise ValueError("Verified starter does not match the chosen species.")
         values=tuple(integer(report[f"iv{i}"],0,31,"Reported IV") for i in range(6))
         if sum(values)!=total or any(not a<=v<=b for a,v,b in zip(lo,values,hi)):
             raise ValueError("Starter individual IVs do not match.")
