@@ -33,3 +33,7 @@ RC1 CI passed (48288152227), but maintainer physical installation reported an un
 ## B80 RC3 — installed cloud profile access
 
 RC2 CI passed and the maintainer reached the installed app, but the historical local-test-only cloud flag guard prevented Intelligent Hunting from opening. Normal installed profiles now allow automatic startup download and shutdown upload settings; no settings are rewritten. Pending cloud restores/imports and Celio trades still block hunting at open/start/apply and queue launch. Isolated previews retain the original restriction. Cloud settings and shutdown are blocked during active capture as appropriate. Add regression tests for all cloud toggle combinations, pending operations, and isolated previews. Actual cloud-enabled hunt and save/export verification remain required. No RNG algorithm changes or public release.
+
+## B80 RC4 — extended starter horizon
+
+Raise the native and Python starter limit from 262144 to 524288 frames; Maximum preset uses the new ceiling and Deep stays at 262144. Quick and wild limits unchanged. No competitive filter relaxation. Both installed engine variants must pass the new ROM-free starter limit check. GUI exact-target hunts skip replaying closest shinies that cannot be exported and report the next mathematically predicted exact delay, if any; the native verification gates remain unchanged. Actual extended replay needs physical validation. RC3 CI passed; no public release or signing changes.

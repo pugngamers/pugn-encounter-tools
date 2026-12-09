@@ -123,6 +123,8 @@ template<class F>static void enumerate_low(U lo,U tx,F& visit){
 static constexpr bool valid_starter_target(U species){return species==0u||species==1u||species==4u||species==7u;}
 static constexpr bool starter_matches(U requested,U observed){return observed!=0u&&valid_starter_target(observed)&&(!requested||requested==observed);}
 static_assert(starter_matches(0u,1u)&&starter_matches(4u,4u)&&!starter_matches(4u,7u)&&!starter_matches(0u,25u),"Starter species gate");
+constexpr U maxStarterHorizon=524288u;
+static_assert(maxStarterHorizon+240u<0xffffffffu,"starter frame counter range");
 struct HuntProfile{
     U species=0u;
     U nature=25u,horizon=65536u,minimumTotal=0u;
@@ -348,7 +350,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
             <<" scope=full_lcrng_period_method1_not_reachability"<<std::endl;
     }
     constexpr U low=257u;const U high=profile.horizon;
-    require(high>=low&&high<=262144u&&profile.nature<=25u,"profile range");
+    require(high>=low&&high<=maxStarterHorizon&&profile.nature<=25u,"profile range");
     for(U i=0;i<6u;++i)require(profile.minimum[i]<=profile.maximum[i]&&profile.maximum[i]<=31u,"invalid IV range");
     std::cout<<"CUSTOM_PROFILE nature="<<profile.nature<<" horizon="<<high<<" order=HP,Atk,Def,SpA,SpD,Spe";
     for(U i=0;i<6u;++i)std::cout<<" iv"<<i<<"="<<profile.minimum[i]<<":"<<profile.maximum[i];
@@ -368,7 +370,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         }
         seed=next(seed);
     }
-    Pick fullEarliest{};
+    Pick fullEarliest{},nextExact{};
     if(!profile.shinyOnly){
         std::cout<<"COMPETITIVE_STARTER_SUMMARY bounded_exact="<<boundedExact<<" horizon="<<high<<" full_cycle_feasibility=not_tested"<<std::endl;
         if(!boundedEarliest.valid){std::cout<<"TARGET_SUMMARY status=SKIPPED reason=no_exact_profile_in_execution_window"<<std::endl;return 0;}
@@ -377,7 +379,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     uint64_t fullShiny=0,fullExact=0;
     Pick fullBest{};
     // Cost/quality frontier: earliest exact and best exact per practical delay budget.
-    constexpr std::array<U,7> budgets={8192u,16384u,65536u,262144u,1048576u,16777216u,0xffffffffu};
+    constexpr std::array<U,8> budgets={8192u,16384u,65536u,262144u,maxStarterHorizon,1048576u,16777216u,0xffffffffu};
     std::array<Pick,budgets.size()> frontier{};
     std::array<uint64_t,budgets.size()> frontierCount{};
     std::array<uint64_t,25> natureCounts{};
@@ -390,6 +392,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         if(better(candidate,fullBest,profile))fullBest=candidate;
         if(fits(p,profile)){
             ++fullExact;if(!fullEarliest.valid||d<fullEarliest.delay)fullEarliest=candidate;
+            if(d>high&&(!nextExact.valid||d<nextExact.delay))nextExact=candidate;
             for(size_t i=0;i<budgets.size();++i)if(d<=budgets[i]){
                 ++frontierCount[i];if(better(candidate,frontier[i],profile))frontier[i]=candidate;
             }
@@ -418,6 +421,15 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         }
         std::cout<<std::endl;
     }
+    }
+    // The GUI requires exact targets. Do not spend time replaying a closest
+    // shiny which cannot be exported. Standalone diagnostic probes still
+    // retain their original closest-shiny behavior.
+    if(!outputDir.empty()&&!boundedEarliest.valid){
+        std::cout<<"TARGET_SUMMARY status=SKIPPED reason=no_exact_starter_in_window horizon="<<high
+            <<" next_modeled_delay="<<(nextExact.valid?std::to_string(nextExact.delay):"none")
+            <<" (mathematical prediction only; distant reachability is not verified)"<<std::endl;
+        return 0;
     }
     // Measure native modes against the same deterministic checkpoint and inputs.
     // No raw RNG writes or assumed equivalence between video modes.

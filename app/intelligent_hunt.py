@@ -5,6 +5,7 @@ import zlib
 STATE_SIZE = 397312
 MAX_WILD_ATTEMPTS = 4194304
 MAX_WILD_HORIZON = 67108864
+MAX_STARTER_HORIZON = 524288
 FIRERED = 0x84EE4776
 FIRERED_V10 = 0xDD88761C
 LEAFGREEN = 0xDAFFECEC
@@ -65,7 +66,7 @@ def command(engine, rom, source, output, mode, nature="25", minimum="0,0,0,0,0,0
     if any(a>b for a,b in zip(lo,hi)):
         raise ValueError("An IV minimum exceeds its maximum.")
     n = integer(nature,0,25,"Nature")
-    h = integer(horizon,1024 if mode=="wild" else 257,MAX_WILD_HORIZON if mode=="wild" else 262144,"Horizon")
+    h = integer(horizon,1024 if mode=="wild" else 257,MAX_WILD_HORIZON if mode=="wild" else MAX_STARTER_HORIZON,"Horizon")
     args = [str(engine),"--rom",str(rom),"--state",str(source),"--target-output-dir",str(output)]
     prefix = "--wild-" if mode=="wild" else "--target-"
     total=integer(min_total,0,186,"Minimum total IVs")

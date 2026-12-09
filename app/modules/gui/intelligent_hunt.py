@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from responsive_ui import attach_scroll, touch_styles, place_window, design_palette, listbox_design, UIModeControl, ui_mode_variable
 
-from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, LEAFGREEN, STARTER_SPECIES, rom_hunt_modes, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
+from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, LEAFGREEN, STARTER_SPECIES, rom_hunt_modes, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, MAX_STARTER_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
 
 def search_metrics(line,horizon,attempt_limit):
     """Parse actual native counters; ETA is for the frame ceiling, not a catch."""
@@ -382,7 +382,7 @@ SEARCH_LIMIT_PRESETS={
     "Quick": (65536,8192,65536),
     "Extended": (1048576,65536,131072),
     "Deep": (8388608,524288,262144),
-    "Maximum": (MAX_WILD_HORIZON,MAX_WILD_ATTEMPTS,262144),
+    "Maximum": (MAX_WILD_HORIZON,MAX_WILD_ATTEMPTS,MAX_STARTER_HORIZON),
 }
 
 def search_limit_preset(name,mode):
@@ -561,7 +561,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             ("gender","Wild gender","Any"),
             ("ability","Wild ability","Any"),
             ("axis","Direction (0 horizontal / 1 vertical)","0"),
-            ("horizon","Maximum idle frames (wild: 67,108,864)","65536"),
+            ("horizon","Maximum idle frames (wild: 67,108,864; starter: 524,288)","65536"),
             ("attempts","Maximum wild attempts (4,194,304)","8192"),
             ("workers","Worker cap (0 = auto)","0"),
             ("replay","Known wild delay (optional)",""),
@@ -771,7 +771,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 except ValueError:sp=None;values["species"].set("Any")
                 if sp is not None and sp.index not in STARTER_SPECIES:values["species"].set("Any")
                 try:
-                    if int(values["horizon"].get())>262144:values["horizon"].set("262144")
+                    if int(values["horizon"].get())>MAX_STARTER_HORIZON:values["horizon"].set(str(MAX_STARTER_HORIZON))
                 except ValueError:pass
         values["mode"].trace_add("write",sync_starter_controls)
         sync_starter_controls()
@@ -966,6 +966,19 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 run.configure(state="normal")
                 status.set("The chosen starter does not match the in-game confirmation. Select the matching starter and try again. Original game unchanged.")
                 return
+            if "reason=no_exact_starter_in_window" in summary:
+                fields=dict(part.split("=",1) for part in summary.split() if "=" in part)
+                horizon=int(fields.get("horizon",result["settings"]["horizon"]))
+                next_delay=fields.get("next_modeled_delay","none")
+                if next_delay.isdigit():
+                    delay=int(next_delay)
+                    hint=(f"Next modeled exact match at {delay:,} frames (unverified). "+
+                          ("Choose a larger limit in Advanced limits and retry." if delay<=MAX_STARTER_HORIZON else "Beyond the supported maximum; try Relaxed IVs or a later in-game checkpoint."))
+                else:
+                    hint="No later exact match in the RNG model; try Relaxed IVs or another nature."
+                run.configure(state="normal")
+                status.set(f"No exact shiny starter within {horizon:,} frames. {hint} Original game unchanged.")
+                return
             if "reason=calibration_gate" in summary:
                 run.configure(state="normal")
                 status.set("Calibration could not be verified. No game changes or capture attempted. See hunt.log for failed schedule: "+str(result["log"]))
@@ -1081,6 +1094,13 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                     if not automatic and not messagebox.askyesno("Extended wild search",
                         "These limits can allow a hunt to run for hours or longer. It still stops when a verified match is found. Cancel / Close stops the search. Continue?",parent=win):
                         return
+                if mode=="starter" and int(opts["horizon"])>262144:
+                    check=subprocess.run([str(exe.resolve()),"--starter-limits-check","--target-horizon",opts["horizon"]],
+                                         stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=15,
+                                         creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+                    expected=f"STARTER_LIMITS_CHECK horizon={int(opts['horizon'])} status=PASS".encode()
+                    if check.returncode!=0 or expected not in check.stdout:
+                        raise ValueError("Extended starter search requires the updated B80 RC4 native engine.")
                 from turbo_common import managed_worker_cap
                 requested=int(opts["workers"])
                 effective=managed_worker_cap(requested)

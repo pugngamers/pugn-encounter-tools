@@ -65,6 +65,13 @@ class IntelligentHuntTests(unittest.TestCase):
         with self.assertRaises(ValueError):command("e","r","s","o","wild",attempts=str(MAX_WILD_ATTEMPTS+1))
         with self.assertRaises(ValueError):command("e","r","s","o","wild",horizon=str(MAX_WILD_HORIZON+1))
         with self.assertRaises(ValueError):command("e","r","s","o","starter",horizon=str(MAX_WILD_HORIZON))
+        from intelligent_hunt import MAX_STARTER_HORIZON
+        self.assertEqual(MAX_STARTER_HORIZON,524288)
+        for limit in (257,262144,262145,MAX_STARTER_HORIZON):
+            args=command("e","r","s","o","starter",horizon=str(limit))
+            self.assertEqual(args[args.index("--target-horizon")+1],str(limit))
+        for limit in (256,MAX_STARTER_HORIZON+1):
+            with self.assertRaises(ValueError):command("e","r","s","o","starter",horizon=str(limit))
     def test_competitive_identity(self):
         normal={"pid":"12345678","ot":"0","shiny":"0"}
         self.assertEqual(report_identity(normal,require_shiny=False),"7856341200000000")

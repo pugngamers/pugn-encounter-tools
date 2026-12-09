@@ -1469,7 +1469,7 @@ static unsigned number(const std::string& s,unsigned lo,unsigned hi){
     return (unsigned)n;
 }
 int main(int argc,char** argv) try{
-    bool wildLimitsCheck=false,self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false,wildProbe=false,staticProbe=false,fishProbe=false;unsigned fishRod=0,fishAttempts=0,staticSpecies=0,staticHorizon=32768,wildAxis=0;wild49::SearchOptions wildOptions;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult,biosPath,targetOutput;
+    bool starterLimitsCheck=false,wildLimitsCheck=false,self=false,traceOnly=false,hybridChain=false,chainCpu=false,chainWarp=false,starterProbe=false,wildProbe=false,staticProbe=false,fishProbe=false;unsigned fishRod=0,fishAttempts=0,staticSpecies=0,staticHorizon=32768,wildAxis=0;wild49::SearchOptions wildOptions;std::filesystem::path path,statePath,replayOutput,handoffInput,handoffResult,biosPath,targetOutput;
     unsigned frames=12000,warmup=600,trials=3,maxWorkers=24;
     std::string video="all";
     starter42::HuntProfile huntProfile;bool customProfile=false;
@@ -1489,6 +1489,7 @@ int main(int argc,char** argv) try{
         }
         if(a=="--wild-self-test"){wild49::competitive_window_test();return wild49::self_test();}
         if(a=="--wild-limits-check"){wildLimitsCheck=true;continue;}
+        if(a=="--starter-limits-check"){starterLimitsCheck=true;continue;}
         if(a=="--wild-probe"){wildProbe=true;continue;}
         if(a=="--wild-pool-benchmark"){wildProbe=true;wildOptions.benchmarkOnly=true;continue;}
         if(a=="--wild-balanced"){wildOptions.balanced=true;continue;}
@@ -1539,7 +1540,7 @@ int main(int argc,char** argv) try{
         }
         else if(a=="--target-nature"){huntProfile.nature=number(val,0,25);customProfile=true;}
         else if(a=="--target-species"){huntProfile.species=number(val,0,7);require(starter42::valid_starter_target(huntProfile.species),"Invalid starter species");customProfile=true;}
-        else if(a=="--target-horizon"){huntProfile.horizon=number(val,257,262144);customProfile=true;}
+        else if(a=="--target-horizon"){huntProfile.horizon=number(val,257,starter42::maxStarterHorizon);customProfile=true;}
         else if(a=="--target-min-ivs"||a=="--target-max-ivs"){
             auto& arr=a=="--target-min-ivs"?huntProfile.minimum:huntProfile.maximum;
             std::istringstream in(val);std::string part;
@@ -1554,6 +1555,11 @@ int main(int argc,char** argv) try{
         else if(a=="--max-workers")maxWorkers=number(val,1,32);
         else if(a=="--trials")trials=number(val,1,5);
         else throw std::runtime_error("unknown argument: "+a);
+    }
+    if(starterLimitsCheck){
+        require(huntProfile.horizon>=257u&&huntProfile.horizon<=starter42::maxStarterHorizon,"starter horizon out of range");
+        std::cout<<"STARTER_LIMITS_CHECK horizon="<<huntProfile.horizon<<" status=PASS"<<std::endl;
+        return 0;
     }
     if(wildLimitsCheck){
         wild49::check_limits(wildOptions);

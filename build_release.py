@@ -51,6 +51,7 @@ def checked_native(folder):
         for args,expected in (
             (['--bios-identity'],'version=01000007 bios='+bios),
             (['--wild-limits-check','--wild-attempts','4194304','--wild-horizon','67108864','--wild-shiny-only','0'],'WILD_LIMITS_CHECK attempts=4194304 horizon=67108864 shiny_required=0 status=PASS'),
+            (['--starter-limits-check','--target-horizon','524288'],'STARTER_LIMITS_CHECK horizon=524288 status=PASS'),
             (['--wild-self-test'],'status=PASS')):
             r=subprocess.run([str(p),*args],capture_output=True,timeout=90)
             if r.returncode or expected.encode() not in r.stdout:
