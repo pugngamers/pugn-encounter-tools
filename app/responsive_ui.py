@@ -60,6 +60,8 @@ def _wheel_router(top):
     if hasattr(top,"_wheel_route"):return top._wheel_route
     tag="PugNWheel:"+str(top)
     canvases=[]
+    native_widgets=[]
+    aqua=top.tk.call("tk","windowingsystem")=="aqua"
     def visible(w):
         try:return bool(w.winfo_exists() and w.winfo_ismapped())
         except tk.TclError:return False
@@ -71,24 +73,13 @@ def _wheel_router(top):
             def contains(w):
                 return visible(w) and w.winfo_rootx()<=x<w.winfo_rootx()+w.winfo_width() and w.winfo_rooty()<=y<w.winfo_rooty()+w.winfo_height()
             target=top.winfo_containing(x,y)
-            # Embedded canvas windows can be reported as the canvas itself by
-            # Tk, particularly with a modal grab. Walk the visible child
-            # geometry for native scrolling controls before routing the page.
-            # Usually Tk already returns the actual child. Only walk the
-            # embedded geometry when the target could conceal a native list.
-            if contains(top) and not isinstance(target,(tk.Listbox,tk.Text,ttk.Treeview)):
-                def nested(w):
-                    if not contains(w):return None
-                    if isinstance(w,(tk.Listbox,tk.Text,ttk.Treeview)):return w
-                    for child in reversed(w.winfo_children()):
-                        if child.winfo_toplevel()==top:
-                            hit=nested(child)
-                            if hit is not None:return hit
-                    return None
-                for canvas in canvases:
-                    if contains(canvas):
-                        hit=nested(canvas)
-                        if hit is not None:target=hit;break
+            # Modal grabs sometimes report the embedded canvas instead of
+            # the actual list. Inspect only registered native scroll widgets,
+            # not the hundreds of unrelated controls in the entire dialog.
+            if not isinstance(target,(tk.Listbox,tk.Text,ttk.Treeview)):
+                for widget,canvas in native_widgets:
+                    if contains(canvas) and contains(widget):
+                        target=widget;break
             if target is None or target.winfo_toplevel()!=top:
                 target=event.widget if isinstance(event.widget,tk.Misc) and event.widget.winfo_toplevel()==top else None
             if target is None:return None
@@ -108,7 +99,7 @@ def _wheel_router(top):
                 else:
                     delta=getattr(event,"delta",0)
                     if not delta:return "break"
-                    scale=1 if top.tk.call("tk","windowingsystem")=="aqua" else 3/120
+                    scale=1 if aqua else 3/120
                     amount=getattr(native,"_wheel_remainder",0.0)-delta*scale
                     units=int(amount);native._wheel_remainder=amount-units
                 if units:native.yview_scroll(units,"units")
@@ -130,6 +121,12 @@ def _wheel_router(top):
         if canvas not in canvases:canvases.append(canvas)
         def visit(w):
             if w.winfo_toplevel()!=top:return
+            if isinstance(w,(tk.Listbox,tk.Text,ttk.Treeview)):
+                parent=w.master
+                while parent is not None and parent!=canvas:
+                    parent=getattr(parent,"master",None)
+                if parent==canvas and (w,canvas) not in native_widgets:
+                    native_widgets.append((w,canvas))
             tags=w.bindtags()
             if tag not in tags:w.bindtags((tag,)+tags)
             for child in w.winfo_children():visit(child)
@@ -139,6 +136,7 @@ def _wheel_router(top):
         for sequence in ("<MouseWheel>","<Button-4>","<Button-5>"):
             top.unbind_class(tag,sequence)
         canvases.clear()
+        native_widgets.clear()
     top.bind("<Destroy>",cleanup,add="+")
     top._wheel_dispatch=route
     top._wheel_route=register

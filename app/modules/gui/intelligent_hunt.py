@@ -107,6 +107,10 @@ class IVRange(ttk.Frame):
         ttk.Label(self,textvariable=self.low_text,width=2,anchor="e",style="Intelligent.TLabel").grid(row=0,column=0,padx=(0,5))
         self.canvas=tk.Canvas(self,height=28,width=230,bg=bg,highlightthickness=1,highlightbackground=bg,highlightcolor="#65a8fa",takefocus=1,cursor="hand2")
         self.canvas.grid(row=0,column=1,sticky="ew")
+        self._track=self.canvas.create_line(0,14,1,14,fill="#9299a2",width=4,capstyle="round")
+        self._range=self.canvas.create_line(0,14,1,14,fill="#328be2",width=5,capstyle="round")
+        self._handles=tuple(self.canvas.create_oval(0,0,1,1,fill="#f4f6f8",outline="#2369af",width=1) for _ in range(2))
+        self._draw_key=None
         ttk.Label(self,textvariable=self.high_text,width=2,anchor="w",style="Intelligent.TLabel").grid(row=0,column=2,padx=(5,0))
         self.canvas.bind("<Configure>",lambda e:self.redraw())
         self.canvas.bind("<FocusIn>",lambda e:self.redraw())
@@ -126,25 +130,30 @@ class IVRange(ttk.Frame):
         return max(0,min(31,round((x-12)*31/(max(25,self.canvas.winfo_width())-24))))
     def redraw(self):
         c=self.canvas
-        c.delete("all")
-        self.low_text.set(str(self.lo))
-        self.high_text.set(str(self.hi))
-        x0,x1=self.x(self.lo),self.x(self.hi)
-        c.create_line(self.x(0),14,self.x(31),14,fill="#9299a2",width=4,capstyle="round")
-        c.create_line(x0,14,x1,14,fill="#328be2",width=5,capstyle="round")
-        # Draw the selected handle last; split handles vertically when equal
-        # so both endpoints remain visible and individually selectable.
-        for i in (1-self.handle,self.handle):
+        width=c.winfo_width()
+        active=self.dragging or c.focus_get()==c
+        key=(width,self.lo,self.hi,self.handle,active)
+        if key==self._draw_key:return
+        self._draw_key=key
+        set_if_changed(self.low_text,str(self.lo))
+        set_if_changed(self.high_text,str(self.hi))
+        def pos(value):return 12+(max(25,width)-24)*value/31
+        x0,x1=pos(self.lo),pos(self.hi)
+        c.coords(self._track,pos(0),14,pos(31),14)
+        c.coords(self._range,x0,14,x1,14)
+        for i,item in enumerate(self._handles):
             x=(x0,x1)[i]
             y=(9,19)[i] if self.lo==self.hi else 14
-            active=i==self.handle and (self.dragging or c.focus_get()==c)
-            c.create_oval(x-7,y-7,x+7,y+7,fill="#d7eaff" if active else "#f4f6f8",outline="#2369af",width=2 if active else 1)
-        c.create_text(self.x(0),26,text="",fill=self.fg)
+            selected=i==self.handle and active
+            c.coords(item,x-7,y-7,x+7,y+7)
+            c.itemconfigure(item,fill="#d7eaff" if selected else "#f4f6f8",width=2 if selected else 1)
+        c.tag_raise(self._handles[self.handle])
     def set_range(self,lo,hi,notify=True):
         if not 0<=lo<=hi<=31:raise ValueError("Invalid IV range")
+        changed=(self.lo,self.hi)!=(lo,hi)
         self.lo,self.hi=lo,hi
         self.redraw()
-        if notify:self.changed()
+        if changed and notify:self.changed()
     def set_active(self,value):
         lo,hi=set_bound(self.lo,self.hi,self.handle,value)
         self.set_range(lo,hi)
@@ -173,8 +182,11 @@ class IVRange(ttk.Frame):
 def species_suggestions(names,query):
     q=query.strip().casefold()
     if not q:return tuple(names)
-    prefix=[name for name in names if name.casefold().startswith(q)]
-    contains=[name for name in names if q in name.casefold() and name not in prefix]
+    prefix=[];contains=[]
+    for name in names:
+        folded=name.casefold()
+        if folded.startswith(q):prefix.append(name)
+        elif q in folded:contains.append(name)
     return tuple(prefix+contains)
 
 def resolve_species(query,by_name,by_index):
@@ -234,12 +246,13 @@ class SpeciesAutocomplete(ttk.Frame):
         super().__init__(parent)
         self.var,self.names=var,tuple(names)
         self.matches=()
+        self._items=tk.Variable(self,value=())
         self.columnconfigure(0,weight=1)
         self.entry=ttk.Entry(self,textvariable=var,width=22)
         self.entry.grid(row=0,column=0,sticky="ew")
         self.arrow=ttk.Button(self,text="▾",width=3,command=self.toggle)
         self.arrow.grid(row=0,column=1,sticky="ns")
-        self.list=tk.Listbox(self,height=6,bg=bg,fg=fg,selectbackground="#328be2",selectforeground="white",exportselection=False,activestyle="none",takefocus=True)
+        self.list=tk.Listbox(self,height=6,bg=bg,fg=fg,selectbackground="#328be2",selectforeground="white",exportselection=False,activestyle="none",takefocus=True,listvariable=self._items)
         self.list.grid(row=1,column=0,sticky="ew")
         self.list_bar=ttk.Scrollbar(self,orient="vertical",command=self.list.yview,style="Touch.Vertical.TScrollbar")
         self.list_bar.grid(row=1,column=1,sticky="ns")
@@ -265,15 +278,19 @@ class SpeciesAutocomplete(ttk.Frame):
         self.hide()
 
     def show(self,all_names=False):
-        self.matches=tuple(self.names) if all_names else species_suggestions(self.names,self.var.get())
-        self.list.delete(0,"end")
-        for name in self.matches:self.list.insert("end",name)
-        if not self.matches:
+        matches=self.names if all_names else species_suggestions(self.names,self.var.get())
+        if matches==self.matches and self.visible():return
+        self.matches=matches
+        self._items.set(matches)
+        if not matches:
             self.hide()
             return
-        self.list.configure(height=min(6,len(self.matches)))
-        self.list.grid()
-        self.list_bar.grid()
+        if int(self.list.cget("height"))!=min(6,len(matches)):
+            self.list.configure(height=min(6,len(matches)))
+        if not self.visible():
+            self.list.grid()
+            self.list_bar.grid()
+        self.list.selection_clear(0,"end")
         self.list.selection_set(0)
         self.list.activate(0)
         self.list.see(0)
@@ -326,6 +343,26 @@ class SpeciesAutocomplete(ttk.Frame):
         if self.matches:
             i=self.list.nearest(event.y)
             if 0<=i<len(self.matches):self.choose(self.matches[i])
+
+class HuntSections:
+    """One shared set of settings; only active section widgets are mapped."""
+    ROWS={"Hunt":frozenset(range(1,12)),
+          "Advanced":frozenset(range(12,18)),
+          "Team":frozenset((19,))}
+    def __init__(self,form,scroll,selected):
+        self.form=form;self.scroll=scroll;self.selected=selected
+        self.widgets=tuple((w,int(w.grid_info()["row"])) for w in form.grid_slaves())
+        self.current=None
+    def show(self,*_):
+        page=self.selected.get()
+        if page==self.current:return
+        allowed=self.ROWS[page]
+        for widget,row in self.widgets:
+            if row==0 or row in allowed:
+                if not widget.winfo_manager():widget.grid()
+            elif widget.winfo_manager():widget.grid_remove()
+        self.current=page
+        self.scroll.yview_moveto(0)
 
 def supported_hunt_modes(rom_path):
     """Exact ROM bytes, not filename or game title, decide routing."""
@@ -385,9 +422,15 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         style.configure("Intelligent.TLabel",background=bg,foreground=fg)
         style.configure("Intelligent.TCheckbutton",background=bg,foreground=fg)
         win.columnconfigure(0,weight=1)
-        win.rowconfigure(0,weight=1)
+        win.rowconfigure(1,weight=1)
+        navigation=ttk.Frame(win)
+        navigation.grid(row=0,column=0,sticky="ew",padx=8,pady=(6,2))
+        section=tk.StringVar(win,value="Hunt")
+        for i,(key,label) in enumerate((("Hunt","Hunt settings"),("Advanced","Advanced limits"),("Team","Competitive team"))):
+            navigation.columnconfigure(i,weight=1)
+            ttk.Radiobutton(navigation,text=label,value=key,variable=section,style="Toolbutton").grid(row=0,column=i,sticky="ew",padx=2)
         viewport=ttk.Frame(win)
-        viewport.grid(row=0,column=0,sticky="nsew")
+        viewport.grid(row=1,column=0,sticky="nsew")
         viewport.columnconfigure(0,weight=1)
         viewport.rowconfigure(0,weight=1)
         scroll=tk.Canvas(viewport,bg=bg,highlightthickness=0,width=600,height=530)
@@ -447,7 +490,11 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             ("replay","Known wild delay (optional)",""),
         ]
         ttk.Label(form,style="Intelligent.TLabel",text="Game pauses while this dialog is open. Stand in clear grass, or choose starter at its Yes confirmation.\nStatic and fishing intelligence remain disabled.",wraplength=550).grid(row=0,column=0,columnspan=2,padx=12,pady=8,sticky="w")
-        for row,(key,label,default) in enumerate(defaults,1):
+        row_by_key={"mode":1,"species":2,"shiny_only":3,"nature":5,"iv_panel":6,
+                    "min_total":7,"gender":8,"ability":9,"axis":12,"horizon":13,
+                    "attempts":14,"workers":15,"replay":16}
+        for key,label,default in defaults:
+            row=row_by_key[key]
             ttk.Label(form,style="Intelligent.TLabel",text=label).grid(row=row,column=0,padx=8,pady=3,sticky="nw" if key=="iv_panel" else "w")
             if key=="iv_panel":
                 lo=ivs(str(preset.get("minimum","0,0,0,0,0,0")))
@@ -460,8 +507,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 panel.columnconfigure(1,weight=1)
                 ranges=[]
                 def sync_ivs():
-                    values["minimum"].set(",".join(str(r.lo) for r in ranges))
-                    values["maximum"].set(",".join(str(r.hi) for r in ranges))
+                    set_if_changed(values["minimum"],",".join(str(r.lo) for r in ranges))
+                    set_if_changed(values["maximum"],",".join(str(r.hi) for r in ranges))
                 for i,stat in enumerate(IV_LABELS):
                     ttk.Label(panel,text=stat,style="Intelligent.TLabel").grid(row=i,column=0,sticky="w",padx=(0,6))
                     r=IVRange(panel,lo[i],hi[i],sync_ivs,bg,fg)
@@ -528,7 +575,9 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             try:sp=resolve_species(values["species"].get(),by_name,by_index)
             except ValueError:sp=None
             choices=species_abilities(sp) if values["mode"].get()=="wild" else ("Any",)
-            ability_widget.configure(values=choices,state="readonly" if len(choices)>1 else "disabled")
+            state="readonly" if len(choices)>1 else "disabled"
+            if tuple(ability_widget.cget("values"))!=choices or str(ability_widget.cget("state"))!=state:
+                ability_widget.configure(values=choices,state=state)
             current=values["ability"].get()
             canonical=next((name for name in choices if name.casefold()==current.strip().casefold()),"Any")
             if current!=canonical:values["ability"].set(canonical)
@@ -548,7 +597,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             if not route_ids:note+=". No land encounters here."
             elif chosen is not None and chosen.index not in route_ids:
                 note+=f". {chosen.name} unavailable here; move before hunting."
-            route_info.set(note)
+            set_if_changed(route_info,note)
         def refresh_route_choices(*_):
             species_widget.set_names(route_species_names(by_index,route_ids,values["mode"].get(),route_only.get()))
             update_route_note()
@@ -559,7 +608,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         from intelligent_hunt import competitive_preset,save_species_preset,load_species_preset,_ROLE_PRIORITIES
         custom_path=profile.path/"competitive-species-presets.json"
         competitive_panel=ttk.Labelframe(form,text="Competitive species presets (Gen III)")
-        competitive_panel.grid(row=14,column=0,columnspan=2,sticky="ew",padx=8,pady=6)
+        competitive_panel.grid(row=4,column=0,columnspan=2,sticky="ew",padx=8,pady=6)
         competitive_panel.columnconfigure(1,weight=1)
         role_var=tk.StringVar(win,value="Recommended")
         quality_var=tk.StringVar(win,value="Balanced")
@@ -604,16 +653,16 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         auto_catch=tk.BooleanVar(win,value=bool(preset.get("auto_catch",False)))
         repeat=tk.StringVar(win,value=str(preset.get("repeat","1")))
         performance=ttk.Frame(form)
-        performance.grid(row=15,column=0,columnspan=2,sticky="ew",padx=8)
+        performance.grid(row=17,column=0,columnspan=2,sticky="ew",padx=8)
         ttk.Checkbutton(performance,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).pack(anchor="w")
         presets=ttk.Frame(performance);presets.pack(anchor="w",pady=2)
         def performance_preset(cap,is_balanced):
             values["workers"].set(str(cap));balanced.set(is_balanced)
         for label,cap,is_balanced in (("Maximum",0,False),("Balanced",0,True),("Low power",2,True)):
             ttk.Button(presets,text=label,command=lambda c=cap,b=is_balanced:performance_preset(c,b)).pack(side="left",padx=(0,5))
-        ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Auto load, catch and save (wild; balls only)",variable=auto_catch).grid(row=16,column=0,columnspan=2,sticky="w",padx=8)
-        ttk.Label(form,style="Intelligent.TLabel",text="Maximum captures this session (1-10)").grid(row=17,column=0,sticky="w",padx=8)
-        ttk.Entry(form,textvariable=repeat,width=8).grid(row=17,column=1,sticky="w",padx=8)
+        ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Auto load, catch and save (wild; balls only)",variable=auto_catch).grid(row=10,column=0,columnspan=2,sticky="w",padx=8)
+        ttk.Label(form,style="Intelligent.TLabel",text="Maximum captures this session (1-10)").grid(row=11,column=0,sticky="w",padx=8)
+        ttk.Entry(form,textvariable=repeat,width=8).grid(row=11,column=1,sticky="w",padx=8)
         def queue_idle():
             if queue_job is not None or (process is not None and process.poll() is None):
                 raise ValueError("Finish or close this hunt before editing the queue.")
@@ -675,6 +724,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             for k in ("shiny_only","axis","horizon","attempts","workers","replay"):values[k].set(p[k])
             balanced.set(p["balanced"]);auto_catch.set(True);repeat.set("1")
             team_status.set("Loaded slot into hunt filters; edit and save it again if desired.")
+            section.set("Hunt")
         def team_enqueue():
             if not messagebox.askyesno("Queue six team members","Append all six saved builds to the hunt queue? This captures the specified wild forms, not evolutions, EV training or moves. Move to the correct habitat manually when a target is unavailable.",parent=win):return
             team.enqueue(queue,validated_queue_preset)
@@ -689,8 +739,14 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         ttk.Label(team_panel,textvariable=team_status,wraplength=500).grid(row=2,column=0,sticky="w",padx=4,pady=4)
         try:team_refresh()
         except (OSError,ValueError,KeyError,TypeError) as e:team_status.set("Team unavailable: "+str(e))
+        sections=HuntSections(form,scroll,section)
+        def switch_section(*_):
+            species_widget.hide()
+            sections.show()
+        section.trace_add("write",switch_section)
+        sections.show()
         footer=ttk.Frame(win)
-        footer.grid(row=1,column=0,sticky="ew")
+        footer.grid(row=2,column=0,sticky="ew")
         footer.columnconfigure(0,weight=1)
         status=tk.StringVar(win,value="Choose Start. Original game and battery save are not modified by searching.")
         ttk.Label(footer,style="Intelligent.TLabel",textvariable=status,wraplength=550).grid(row=1,column=0,padx=8,pady=8,sticky="w")

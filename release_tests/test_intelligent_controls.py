@@ -230,8 +230,14 @@ class Controls(unittest.TestCase):
             r=gui.IVRange(root,0,31,lambda:changes.append((r.lo,r.hi)),"#eeeeee","#222222")
             r.pack(fill="x")
             root.update()
+            item_ids=set(r.canvas.find_all())
+            self.assertEqual(len(item_ids),4)
             r.set_active(25)
             self.assertEqual((r.lo,r.hi),(25,31))
+            before=len(changes)
+            for _ in range(50):r.set_active(25)
+            self.assertEqual(len(changes),before)
+            self.assertEqual(set(r.canvas.find_all()),item_ids)
             r.swap()
             r.adjust(-15)
             self.assertEqual((r.lo,r.hi),(25,25))
@@ -246,6 +252,22 @@ class Controls(unittest.TestCase):
             r.set_range(0,31)
             self.assertEqual((r.low_text.get(),r.high_text.get()),("0","31"))
             self.assertGreater(len(changes),3)
+            self.assertEqual(set(r.canvas.find_all()),item_ids)
+        finally:root.destroy()
+    def test_hunt_sections_keep_values(self):
+        root=tk.Tk()
+        try:
+            c=tk.Canvas(root,width=300,height=200);c.pack()
+            form=ttk.Frame(c);c.create_window(0,0,window=form,anchor="nw")
+            vals=[tk.StringVar(root,value=str(i)) for i in (2,13,19)]
+            widgets=[ttk.Entry(form,textvariable=v) for v in vals]
+            for w,row in zip(widgets,(2,13,19)):w.grid(row=row,column=0)
+            page=tk.StringVar(root,value="Hunt")
+            sections=gui.HuntSections(form,c,page)
+            for key,index in (("Hunt",0),("Advanced",1),("Team",2),("Hunt",0)):
+                page.set(key);sections.show();root.update()
+                self.assertEqual([bool(w.winfo_manager()) for w in widgets],[i==index for i in range(3)])
+            self.assertEqual([v.get() for v in vals],["2","13","19"])
         finally:root.destroy()
 
 if __name__=="__main__":unittest.main()
