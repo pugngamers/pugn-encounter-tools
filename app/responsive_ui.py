@@ -108,42 +108,17 @@ def save_theme(value,path=None):
 
 UI_MODES=("Easy","Advanced")
 
-def ui_mode_path():
-    return theme_path().with_name("ui-mode.json")
-
-def load_ui_mode(path=None):
-    import json
-    from pathlib import Path
-    try:
-        value=json.loads(Path(path or ui_mode_path()).read_text(encoding="utf-8")).get("mode")
-        return value if value in UI_MODES else "Advanced"
-    except (OSError,ValueError,TypeError,AttributeError):return "Advanced"
-
-def save_ui_mode(value,path=None):
-    import json,os,tempfile
-    from pathlib import Path
-    if value not in UI_MODES:raise ValueError("Unknown UI mode.")
-    p=Path(path or ui_mode_path());p.parent.mkdir(parents=True,exist_ok=True)
-    fd,name=tempfile.mkstemp(prefix=".mode-",suffix=".tmp",dir=p.parent)
-    try:
-        with os.fdopen(fd,"w",encoding="utf-8") as f:json.dump({"mode":value},f)
-        os.replace(name,p)
-    finally:
-        try:os.unlink(name)
-        except FileNotFoundError:pass
-
 def ui_mode_variable(window):
     root=window._root()
     if not hasattr(root,"_pugn_ui_mode"):
-        root._pugn_ui_mode_saved=load_ui_mode()
-        root._pugn_ui_mode=tk.StringVar(root,value=root._pugn_ui_mode_saved)
+        root._pugn_ui_mode=tk.StringVar(root,value="Easy")
     return root._pugn_ui_mode
 
 def get_ui_mode(window):
     return ui_mode_variable(window).get()
 
 class UIModeControl(ttk.Frame):
-    """Shared, persisted UI preference; never changes hunt filters."""
+    """Shared session-only UI preference; every new launch starts in Easy."""
     def __init__(self,parent):
         super().__init__(parent)
         self.variable=ui_mode_variable(self)
@@ -152,15 +127,7 @@ class UIModeControl(ttk.Frame):
             ttk.Radiobutton(self,text=value,value=value,variable=self.variable,
                             style="Toolbutton",command=self.commit).pack(side="left",padx=2)
     def commit(self):
-        from tkinter import messagebox
-        root=self._root()
-        try:
-            save_ui_mode(self.variable.get())
-            root._pugn_ui_mode_saved=self.variable.get()
-        except (OSError,ValueError) as e:
-            self.variable.set(root._pugn_ui_mode_saved)
-            messagebox.showerror("UI mode",str(e),parent=self.winfo_toplevel())
-        root.event_generate("<<PugNUIModeChanged>>")
+        self._root().event_generate("<<PugNUIModeChanged>>")
 
 def system_dark():
     try:

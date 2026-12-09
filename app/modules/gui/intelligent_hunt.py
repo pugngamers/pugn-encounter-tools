@@ -376,12 +376,31 @@ class ShinyRequirement(ttk.Frame):
         if event.widget is self:
             self.variable.trace_remove("write",self._trace)
 
+# Presets change search depth only; competitive targets remain untouched.
+SEARCH_LIMIT_PRESETS={
+    "Quick": (65536,8192,65536),
+    "Extended": (1048576,65536,131072),
+    "Deep": (8388608,524288,262144),
+    "Maximum": (MAX_WILD_HORIZON,MAX_WILD_ATTEMPTS,262144),
+}
+
+def search_limit_preset(name,mode):
+    horizon,attempts,starter_horizon=SEARCH_LIMIT_PRESETS[name]
+    return {"horizon":str(horizon if mode=="wild" else starter_horizon),"attempts":str(attempts),"replay":""}
+
+def effective_hunt_settings(settings,ui_mode,automatic=False):
+    """Easy manual hunts use clean defaults, but never rewrite advanced or queued settings."""
+    if ui_mode!="Easy" or automatic:return settings.copy()
+    return {**settings,**search_limit_preset("Quick",settings["mode"]),
+            "nature":"Any","minimum":"0,0,0,0,0,0","maximum":"31,31,31,31,31,31",
+            "min_total":"0","gender":"Any","ability":"Any","axis":"0","workers":"0","balanced":True}
+
 class HuntSections:
     """One shared set of settings; only active section widgets are mapped."""
     ROWS={"Hunt":frozenset(range(1,12)),
-          "Advanced":frozenset(range(12,18)),
+          "Advanced":frozenset(range(12,19)),
           "Team":frozenset((19,))}
-    EASY_ROWS=frozenset((1,2,3,10,11,18))
+    EASY_ROWS=frozenset((1,2,3,10,11))
     def __init__(self,form,scroll,selected,ui_mode=None):
         self.form=form;self.scroll=scroll;self.selected=selected;self.ui_mode=ui_mode
         self.widgets=tuple((w,int(w.grid_info()["row"])) for w in form.grid_slaves())
@@ -460,7 +479,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         win.rowconfigure(1,weight=1)
         header=ttk.Frame(win,padding=(12,8,12,3));header.grid(row=0,column=0,sticky="ew")
         ttk.Label(header,text="Intelligent Hunt",style="Title.TLabel").pack(anchor="w")
-        ttk.Label(header,text="Choose a target, customize its build, then hunt or queue.",style="Muted.TLabel",wraplength=480).pack(anchor="w",pady=(2,6))
+        mode_hint=tk.StringVar(win)
+        ttk.Label(header,textvariable=mode_hint,style="Muted.TLabel",wraplength=480).pack(anchor="w",pady=(2,6))
         ui_mode=ui_mode_variable(win)
         UIModeControl(header).pack(anchor="w",pady=(0,5))
         navigation=ttk.Frame(header);navigation.pack(fill="x")
@@ -691,6 +711,18 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         balanced=tk.BooleanVar(win,value=bool(preset.get("balanced",True)))
         auto_catch=tk.BooleanVar(win,value=bool(preset.get("auto_catch",False)))
         repeat=tk.StringVar(win,value=str(preset.get("repeat","1")))
+        limit_presets=ttk.Labelframe(form,text="Search presets")
+        limit_presets.grid(row=18,column=0,columnspan=2,sticky="ew",padx=8,pady=6)
+        preset_label=tk.StringVar(win,value="Choose a search depth. Longer searches may take substantially more time.")
+        def apply_limits(name):
+            for key,val in search_limit_preset(name,values["mode"].get()).items():values[key].set(val)
+            preset_label.set(f"{name}: {int(values['horizon'].get()):,} frames"+(
+                f" · {int(values['attempts'].get()):,} attempts" if values["mode"].get()=="wild" else " · starter search"))
+        for i,name in enumerate(SEARCH_LIMIT_PRESETS):
+            limit_presets.columnconfigure(i%2,weight=1)
+            ttk.Button(limit_presets,text=name,command=lambda n=name:apply_limits(n)).grid(row=i//2,column=i%2,sticky="ew",padx=3,pady=3)
+        ttk.Label(limit_presets,textvariable=preset_label,wraplength=460,justify="left",style="Muted.TLabel").grid(row=2,column=0,columnspan=2,sticky="w",padx=4,pady=3)
+        values["mode"].trace_add("write",lambda *_:preset_label.set("Choose a search depth for the current encounter mode."))
         performance=ttk.Frame(form)
         performance.grid(row=17,column=0,columnspan=2,sticky="ew",padx=8)
         ttk.Checkbutton(performance,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).pack(anchor="w")
@@ -779,28 +811,17 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         ttk.Label(team_panel,textvariable=team_status,wraplength=500).grid(row=2,column=0,sticky="w",padx=4,pady=4)
         try:team_refresh()
         except (OSError,ValueError,KeyError,TypeError) as e:team_status.set("Team unavailable: "+str(e))
-        summary=tk.StringVar(win)
-        easy_panel=ttk.Labelframe(form,text="Current filters and search limits")
-        easy_panel.grid(row=18,column=0,columnspan=2,sticky="ew",padx=8,pady=6)
-        ttk.Label(easy_panel,textvariable=summary,wraplength=460,justify="left").pack(anchor="w")
-        ttk.Label(easy_panel,text="Switch to Advanced to edit these values or use competitive presets. Switching modes never resets your settings.",style="Muted.TLabel",wraplength=460,justify="left").pack(anchor="w",pady=(5,0))
-        def refresh_easy_summary(*_):
-            v={k:var.get() for k,var in values.items()}
-            summary.set(f"Nature: {v['nature']} | Gender: {v['gender']} | Ability: {v['ability']}\n"
-                f"IV minimum: {v['minimum']} | maximum: {v['maximum']} | total: {v['min_total']}\n"
-                f"Frames: {v['horizon']} | Attempts: {v['attempts']} | Workers: {v['workers']} (0 = auto)\n"
-                f"Direction: {v['axis']} | Balanced CPU: {'Yes' if balanced.get() else 'No'} | Fixed delay: {v['replay'] or 'None'}")
-        for var in (*values.values(),balanced):var.trace_add("write",refresh_easy_summary)
-        refresh_easy_summary()
         sections=HuntSections(form,scroll,section,ui_mode)
         def switch_section(*_):
             species_widget.hide()
             sections.show()
         def switch_mode(*_):
             if ui_mode.get()=="Easy":
+                mode_hint.set("Choose a Pokémon and start hunting." if not automatic else "Running a saved hunt.")
                 navigation.pack_forget()
                 section.set("Hunt")
             else:
+                mode_hint.set("Customize your target, search limits, and competitive team.")
                 if not navigation.winfo_manager():navigation.pack(fill="x")
             switch_section()
         section.trace_add("write",switch_section)
@@ -843,10 +864,12 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         win.bind("<Destroy>",remove_diagnostics_trace,add="+")
         refresh_diagnostics()
         result={}
-        def settings_snapshot():
+        def raw_settings_snapshot():
             return {**{k:v.get() for k,v in values.items()},"balanced":balanced.get(),"auto_catch":auto_catch.get(),"repeat":repeat.get()}
+        def settings_snapshot():
+            return effective_hunt_settings(raw_settings_snapshot(),ui_mode.get(),automatic)
         def save_preset():
-            atomic_json(preset_path,settings_snapshot())
+            atomic_json(preset_path,raw_settings_snapshot())
             status.set("Local hunt preset saved.")
         def close():
             if process is not None and process.poll() is None:
@@ -972,7 +995,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 # Preserve a separate battery snapshot, without changing the live save.
                 (folder/"source.sav").write_bytes(emulator.read_save_data())
                 out=folder/"target"
-                opts={k:v.get() for k,v in values.items() if k not in ("mode","nature","ability","gender","species")}
+                opts={k:v for k,v in settings_snapshot().items() if k not in ("mode","nature","ability","gender","species","balanced","auto_catch","repeat")}
                 wanted=values["species"].get().strip()
                 sp=resolve_species(wanted,by_name,by_index)
                 if sp is not None and mode=="starter":raise ValueError("For starters, choose Any species; the in-game confirmation determines species.")
@@ -980,9 +1003,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 if values["species"].get()!=canonical:values["species"].set(canonical)
                 species_widget.hide()
                 opts["species"]=str(sp.index if sp else 0)
-                opts["gender"]=str(("Any","Male","Female","Genderless").index(values["gender"].get()))
+                cfg=settings_snapshot()
+                opts["gender"]=str(("Any","Male","Female","Genderless").index(cfg["gender"]))
                 opts["gender_ratio"]=str(sp.gender_ratio if sp else 255)
-                ability=values["ability"].get().strip()
+                ability=cfg["ability"].strip()
                 opts["ability_slot"]="2"
                 if ability.lower() not in ("any",""):
                     if sp is None or mode!="wild":raise ValueError("Choose a wild species before filtering ability.")
@@ -1014,8 +1038,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 effective=managed_worker_cap(requested)
                 opts["workers"]=str(effective)
                 args=command(exe.resolve(),rom,backup.resolve(),out.resolve(),mode,
-                             nature=str(NATURES.index(values["nature"].get())),balanced=balanced.get(),**opts)
-                cfg=settings_snapshot()
+                             nature=str(NATURES.index(cfg["nature"])),balanced=cfg["balanced"],**opts)
                 # Only the first scheduled retry of an already approved session
                 # inherits authorization; a changed configuration or a manual
                 # retry must obtain fresh consent before any automatic load.

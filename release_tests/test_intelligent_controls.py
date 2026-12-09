@@ -314,42 +314,76 @@ class Controls(unittest.TestCase):
         finally:root.destroy()
 
     def test_easy_advanced_and_shiny_state(self):
-        import tempfile
-        from responsive_ui import load_ui_mode,save_ui_mode,apply_design
-        with tempfile.TemporaryDirectory() as d:
-            p=pathlib.Path(d)/"mode.json"
-            self.assertEqual(load_ui_mode(p),"Advanced")
-            save_ui_mode("Easy",p);self.assertEqual(load_ui_mode(p),"Easy")
-            save_ui_mode("Advanced",p);self.assertEqual(load_ui_mode(p),"Advanced")
+        from responsive_ui import ui_mode_variable,apply_design
         root=tk.Tk()
         try:
             apply_design(root,theme="gengar")
+            self.assertEqual(ui_mode_variable(root).get(),"Easy")
+            ui_mode_variable(root).set("Advanced")
+            self.assertEqual(ui_mode_variable(root).get(),"Advanced")
             c=tk.Canvas(root);c.pack()
             form=ttk.Frame(c);c.create_window(0,0,window=form,anchor="nw")
             v=tk.StringVar(root,value="1")
             shiny=gui.ShinyRequirement(form,v);shiny.grid(row=3,column=0)
             nature=tk.StringVar(root,value="Adamant")
             entry=ttk.Entry(form,textvariable=nature);entry.grid(row=5,column=0)
-            easy_summary=ttk.Label(form,text="Active filters");easy_summary.grid(row=18,column=0)
+            limit_presets=ttk.Label(form,text="Search presets");limit_presets.grid(row=18,column=0)
             section=tk.StringVar(root,value="Hunt")
             mode=tk.StringVar(root,value="Easy")
             sections=gui.HuntSections(form,c,section,mode)
             sections.show();root.update()
             self.assertTrue(shiny.winfo_manager())
             self.assertFalse(entry.winfo_manager())
-            self.assertTrue(easy_summary.winfo_manager())
+            self.assertFalse(limit_presets.winfo_manager())
             self.assertEqual(shiny.state_text.get(),"SHINY ON")
             shiny.off.invoke();self.assertEqual(v.get(),"0")
             self.assertEqual(shiny.state_text.get(),"SHINY OFF")
             mode.set("Advanced");sections.show();root.update()
             self.assertTrue(entry.winfo_manager())
-            self.assertFalse(easy_summary.winfo_manager())
+            self.assertFalse(limit_presets.winfo_manager())
+            section.set("Advanced");sections.show();root.update()
+            self.assertTrue(limit_presets.winfo_manager())
+            section.set("Hunt");sections.show();root.update()
             self.assertEqual(nature.get(),"Adamant")
             self.assertEqual(v.get(),"0")
             shiny.on.invoke();self.assertEqual(v.get(),"1")
             self.assertEqual(shiny.state_label.cget("style"),"ShinyOn.TLabel")
             shiny.destroy()
             v.set("0")
+        finally:root.destroy()
+
+    def test_easy_effective_settings_and_limit_presets(self):
+        from intelligent_hunt import command,NATURES,MAX_WILD_ATTEMPTS,MAX_WILD_HORIZON
+        raw={"mode":"wild","species":"Pikachu","shiny_only":"0","auto_catch":True,"repeat":"2",
+             "nature":"Timid","minimum":"25,25,25,25,25,25","maximum":"31,31,31,31,31,31",
+             "min_total":"150","gender":"Male","ability":"Static","axis":"1","workers":"8",
+             "balanced":False,"replay":"100","horizon":"1048576","attempts":"65536"}
+        original=raw.copy()
+        easy=gui.effective_hunt_settings(raw,"Easy")
+        self.assertEqual(raw,original)
+        for key in ("mode","species","shiny_only","auto_catch","repeat"):
+            self.assertEqual(easy[key],raw[key])
+        self.assertEqual(easy["nature"],"Any")
+        self.assertEqual(easy["minimum"],"0,0,0,0,0,0")
+        self.assertEqual(easy["ability"],"Any")
+        self.assertEqual(easy["gender"],"Any")
+        self.assertEqual(easy["replay"],"")
+        self.assertTrue(easy["balanced"])
+        self.assertEqual(gui.effective_hunt_settings(raw,"Advanced"),raw)
+        self.assertEqual(gui.effective_hunt_settings(raw,"Easy",True),raw)
+        self.assertEqual(gui.search_limit_preset("Maximum","wild")["attempts"],str(MAX_WILD_ATTEMPTS))
+        self.assertEqual(gui.search_limit_preset("Maximum","wild")["horizon"],str(MAX_WILD_HORIZON))
+        for mode in ("wild","starter"):
+            for name in gui.SEARCH_LIMIT_PRESETS:
+                limits=gui.search_limit_preset(name,mode)
+                command("engine","rom","state","out",mode,**limits)
+        root=tk.Tk()
+        try:
+            from responsive_ui import ui_mode_variable
+            ui_mode_variable(root).set("Advanced")
+        finally:root.destroy()
+        root=tk.Tk()
+        try:self.assertEqual(ui_mode_variable(root).get(),"Easy")
         finally:root.destroy()
 
 if __name__=="__main__":unittest.main()
