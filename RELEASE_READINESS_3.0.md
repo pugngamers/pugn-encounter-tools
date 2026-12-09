@@ -59,3 +59,6 @@ Maintainer reports the latest wild Direct RNG preview worked perfectly and reque
 
 ## Physical installation acceptance
 Maintainer reports the 3.0 staging installation runs correctly after the requested upgrade test. Record user-reported acceptance of the installed candidate, not proof of all save/cloud/queue cases. Run 48413703238 failed before jobs started: inspection found a malformed inline PowerShell regex caused by replacement-string interpolation. Restore the known passing workflow and invoke a separate validation script. No application or gameplay changes. Distribution clearance and offline signing remain open; stable feed unchanged.
+
+## Production preparation
+Maintainer explicitly confirms redistribution authorization. This is the maintainer's confirmation, not an independent legal determination. Final installer validation run 48414258449 passed all six jobs; maintainer also reports the update installed correctly. Package the identical tested EXE without changing app code, preserve external metadata exclusions, include exact corresponding source and notices, and generate an unsigned manifest bound to its SHA-256. Offline signing and public upload remain manual; do not publish unsigned manifest. Direct wild remains preview-only. Release tag should identify tested source commit 257c3e4206c6c365324e5c6c639ae37e3dd1ad83.

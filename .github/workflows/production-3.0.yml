@@ -1,0 +1,59 @@
+name: PugN 3.0 production unsigned package
+on:
+  push:
+    branches: [release/3.0.0]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: STAGING-3.0.0-RNG-batch-not-for-distribution
+          path: tested-staging
+          run-id: 48414258449
+          github-token: ${{ github.token }}
+      - uses: actions/checkout@v4
+        with:
+          repository: mgba-emu/mgba
+          ref: 26b7884bc25a5933960f3cdcd98bac1ae14d42e2
+          path: deps/mgba-modern
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mgba-emu/mgba
+          ref: 2fb55450610a4d10479a1eed1408f905d79318e3
+          path: deps/mgba-legacy
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kwsch/PKHeX
+          ref: cd20cbed02fb817663cd52ee711418a5d4563a4c
+          path: deps/pkhex
+          persist-credentials: false
+      - name: Retrieve runtime notices from recorded Microsoft runtime
+        run: |
+          mkdir -p deps/runtime-notices
+          curl --fail --location --retry 3 https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.16/dotnet-runtime-10.0.16-win-x64.zip -o /tmp/dotnet-runtime.zip
+          python - <<'PY'
+          import zipfile
+          from pathlib import Path
+          with zipfile.ZipFile('/tmp/dotnet-runtime.zip') as z:
+              for name in ('LICENSE.txt','ThirdPartyNotices.txt'):
+                  matches=[p for p in z.namelist() if Path(p).name.lower()==name.lower()]
+                  assert matches, name
+                  Path('deps/runtime-notices',name).write_bytes(z.read(matches[0]))
+          PY
+      - run: python -m pip install --disable-pip-version-check cryptography
+      - run: python engine3/prepare_production.py tested-staging PugN-Publish-3.0.0 deps
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PugN-Publish-3.0.0
+          path: PugN-Publish-3.0.0/
+          retention-days: 14
