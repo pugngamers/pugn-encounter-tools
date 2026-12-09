@@ -259,13 +259,23 @@ def touch_styles(window):
     style.configure('Section.TLabel',font=('Segoe UI',11,'bold'))
 
 
+def _wheel_pointer(top,event,windows):
+    """Windows may supply coordinates from the focused HWND, not the cursor."""
+    x,y=getattr(event,"x_root",None),getattr(event,"y_root",None)
+    if (windows and not getattr(event,"send_event",False)) or not isinstance(x,int) or not isinstance(y,int):
+        return top.winfo_pointerxy()
+    return x,y
+
+
 def _wheel_router(top):
     """One local pre-class wheel route per toplevel, including focus-delivered events."""
     if hasattr(top,"_wheel_route"):return top._wheel_route
     tag="PugNWheel:"+str(top)
     canvases=[]
     native_widgets=[]
-    aqua=top.tk.call("tk","windowingsystem")=="aqua"
+    platform=top.tk.call("tk","windowingsystem")
+    aqua=platform=="aqua"
+    windows=platform=="win32"
     root=top._root()
     # Root-only fallback: Windows can send wheel events to the main focus
     # window while a modal is grabbed. No bind_all or OS-wide input hooks.
@@ -281,8 +291,25 @@ def _wheel_router(top):
             except tk.TclError:pass
             return None
         root._pugn_root_wheel=root_wheel
+        root._pugn_root_wheel_tag="PugNModalWheel:"+str(root)
         for seq in ("<MouseWheel>","<Button-4>","<Button-5>"):
+            root.bind_class(root._pugn_root_wheel_tag,seq,root_wheel)
             root.bind(seq,root_wheel,add="+")
+    def tag_main_widgets(w):
+        # A focused Entry/Combobox/Canvas in the main window can consume a
+        # Windows wheel message before it reaches the root toplevel binding.
+        # Run the modal route before that class, but never on other dialogs.
+        if w.winfo_toplevel()!=root:return
+        tags=w.bindtags()
+        main_tag=root._pugn_root_wheel_tag
+        if main_tag not in tags:w.bindtags((main_tag,)+tags)
+        for child in w.winfo_children():tag_main_widgets(child)
+    def untag_main_widgets(w):
+        if w.winfo_toplevel()!=root:return
+        main_tag=root._pugn_root_wheel_tag
+        tags=w.bindtags()
+        if main_tag in tags:w.bindtags(tuple(t for t in tags if t!=main_tag))
+        for child in w.winfo_children():untag_main_widgets(child)
     def visible(w):
         try:return bool(w.winfo_exists() and w.winfo_viewable())
         except tk.TclError:return False
@@ -293,8 +320,7 @@ def _wheel_router(top):
             if not visible(top):return None
             grab=top.grab_current()
             if grab is not None and grab.winfo_toplevel()!=top:return None
-            x,y=getattr(event,"x_root",None),getattr(event,"y_root",None)
-            if not isinstance(x,int) or not isinstance(y,int):x,y=top.winfo_pointerxy()
+            x,y=_wheel_pointer(top,event,windows)
             def contains(w):
                 return visible(w) and w.winfo_rootx()<=x<w.winfo_rootx()+w.winfo_width() and w.winfo_rooty()<=y<w.winfo_rooty()+w.winfo_height()
             # Some focus-delivered events report coordinates relative to an
@@ -302,7 +328,8 @@ def _wheel_router(top):
             if not contains(top):
                 x,y=top.winfo_pointerxy()
             inside=contains(top)
-            target=top.winfo_containing(x,y) if inside else None
+            if not inside:return None
+            target=top.winfo_containing(x,y)
             # Modal grabs sometimes report the embedded canvas instead of
             # the actual list. Inspect only registered native scroll widgets,
             # not the hundreds of unrelated controls in the entire dialog.
@@ -311,10 +338,11 @@ def _wheel_router(top):
                     if contains(canvas) and contains(widget):
                         target=widget;break
             if target is None or target.winfo_toplevel()!=top:
-                target=event.widget if isinstance(event.widget,tk.Misc) and event.widget.winfo_toplevel()==top else None
-            if target is None:
-                if inside:target=top
-                else:return None
+                # The pointer is in the dialog, but grab/native hit-testing
+                # may report its owner. Never substitute the focused widget:
+                # it could be a list or combo far from the actual pointer.
+                choices=[c for c in canvases if contains(c)]
+                target=choices[0] if len(choices)==1 else top
             current=target
             native=None
             while current is not None and current!=top:
@@ -363,6 +391,7 @@ def _wheel_router(top):
             if tag not in tags:w.bindtags((tag,)+tags)
             for child in w.winfo_children():visit(child)
         visit(top)
+        if top is not root:tag_main_widgets(root)
     def cleanup(event):
         if event.widget!=top:return
         for sequence in ("<MouseWheel>","<Button-4>","<Button-5>"):
@@ -370,6 +399,9 @@ def _wheel_router(top):
         canvases.clear()
         native_widgets.clear()
         root._pugn_modal_wheel.pop(str(top),None)
+        if not root._pugn_modal_wheel:
+            try:untag_main_widgets(root)
+            except tk.TclError:pass
     top.bind("<Destroy>",cleanup,add="+")
     root._pugn_modal_wheel[str(top)]=route
     top._wheel_dispatch=route

@@ -45,3 +45,7 @@ Deep targets Balanced IVs with 536,870,912 frames; Maximum targets Strict IVs wi
 ## B80 RC6 — mode-correct starter search presets
 
 Maintainer screenshot showed a starter search at 8,388,608 (wild Deep), with a predicted exact Balanced match at 666,999,374. Deep starter is now 2,147,483,648; Maximum remains 4,294,000,000. Translate recognized preset values when switching encounter mode or restoring stale limits; preserve custom valid limits and automatic queue jobs. Applying a Balanced or Strict shiny starter recommendation raises the horizon without reducing a larger existing limit. Advanced launch displays actual starter horizon. Explain full-cycle infeasibility separately from execution-window misses. Private staging; native long-delay replay still unverified.
+
+## B80 RC7 — Windows pointer-based wheel routing
+
+Route real Windows wheel events using actual cursor position; pre-class modal forwarding on main-window widgets prevents focus-delivered events being consumed before reaching the hunt dialog. Empty margins and canvas space route to the visible scroll area, native lists retain their own scrolling. No application-wide bind_all or OS hooks. Main-window tags are removed after the last modal closes. Added synthetic margin, stale-coordinate, native-list and cleanup regressions; actual Windows mouse input still needs maintainer validation. No hunting algorithm or preset changes.

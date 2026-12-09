@@ -60,7 +60,7 @@ class Controls(unittest.TestCase):
             win.grab_set();win.focus_set()
             root.update()
             def wheel(delivery,pointer,delta=-120):
-                delivery.event_generate("<MouseWheel>",delta=delta,
+                delivery.event_generate("<MouseWheel>",delta=delta,sendevent=True,
                     rootx=pointer.winfo_rootx()+5,rooty=pointer.winfo_rooty()+5)
                 root.update()
             before=canvas.canvasy(0)
@@ -71,7 +71,7 @@ class Controls(unittest.TestCase):
             # Wheel delivered to the underlying root with the pointer over
             # a dialog button must still scroll the grabbed modal.
             root._pugn_root_wheel(SimpleNamespace(widget=root,x_root=child.winfo_rootx()+5,
-                y_root=child.winfo_rooty()+5,delta=-120,num=None))
+                y_root=child.winfo_rooty()+5,delta=-120,num=None,send_event=True))
             root.update()
             self.assertAlmostEqual(canvas.canvasy(0)-before,64,delta=2)
             canvas.yview_moveto(0);root.update()
@@ -86,12 +86,12 @@ class Controls(unittest.TestCase):
             # Verify the pointer router directly as well as actual Tk wheel
             # delivery; synthetic X11 focus events can rewrite root coordinates.
             win._wheel_dispatch(SimpleNamespace(widget=win,x_root=lst.winfo_rootx()+8,
-                y_root=lst.winfo_rooty()+8,delta=-120,num=None))
+                y_root=lst.winfo_rooty()+8,delta=-120,num=None,send_event=True))
             root.update()
             self.assertGreater(lst.yview()[0],old[0])
             self.assertAlmostEqual(canvas.canvasy(0),before,delta=2)
             self.assertIsNone(getattr(lst,"_scroll_owner",None))
-            child.event_generate("<Button-5>",rootx=child.winfo_rootx()+5,rooty=child.winfo_rooty()+5)
+            child.event_generate("<Button-5>",sendevent=True,rootx=child.winfo_rootx()+5,rooty=child.winfo_rooty()+5)
             root.update()
             self.assertAlmostEqual(canvas.canvasy(0)-before,64,delta=2)
             win.destroy()
@@ -99,6 +99,54 @@ class Controls(unittest.TestCase):
             # No global wheel binding or routing to a destroyed window.
             self.assertEqual(root.bind_all("<MouseWheel>"),global_wheel)
             self.assertEqual(root._pugn_modal_wheel,{})
+        finally:root.destroy()
+    def test_wheel_pointer_windows_and_margin_routing(self):
+        from responsive_ui import attach_scroll,_wheel_pointer
+        root=tk.Tk()
+        try:
+            root.geometry("260x180+10+10")
+            entry=ttk.Combobox(root,values=("A","B"),state="readonly")
+            entry.set("A");entry.pack()
+            original_tags=entry.bindtags()
+            win=tk.Toplevel(root);win.geometry("360x230+300+20")
+            viewport=ttk.Frame(win,padding=(16,0));viewport.pack(fill="both",expand=True)
+            canvas=tk.Canvas(viewport,width=250,height=180)
+            canvas.pack(side="left",fill="both",expand=True)
+            bar=ttk.Scrollbar(viewport,orient="vertical",command=canvas.yview)
+            bar.pack(side="right",fill="y")
+            canvas.configure(yscrollcommand=bar.set)
+            body=ttk.Frame(canvas);canvas.create_window(0,0,window=body,anchor="nw")
+            combo=ttk.Combobox(body,values=("A","B"),state="readonly")
+            combo.set("A");combo.pack()
+            for i in range(60):ttk.Label(body,text=str(i)).pack()
+            attach_scroll(canvas,body);root.update()
+            win.grab_set();root.update()
+            x=viewport.winfo_rootx()+4;y=viewport.winfo_rooty()+20
+            event=SimpleNamespace(widget=combo,x_root=combo.winfo_rootx()+5,
+                y_root=combo.winfo_rooty()+5,delta=-120,num=None)
+            with patch.object(win,"winfo_pointerxy",return_value=(x,y)):
+                self.assertEqual(_wheel_pointer(win,event,True),(x,y))
+                self.assertEqual(_wheel_pointer(win,event,False),(event.x_root,event.y_root))
+            event.x_root=x;event.y_root=y;event.send_event=True
+            before=canvas.canvasy(0)
+            self.assertEqual(win._wheel_dispatch(event),"break")
+            self.assertAlmostEqual(canvas.canvasy(0)-before,64,delta=2)
+            self.assertEqual(combo.get(),"A")
+            canvas.yview_moveto(0);root.update()
+            # Main-window class bindings cannot steal focus-delivered wheel input.
+            self.assertEqual(entry.bindtags()[0],root._pugn_root_wheel_tag)
+            event.widget=entry
+            self.assertEqual(root._pugn_root_wheel(event),"break")
+            self.assertAlmostEqual(canvas.canvasy(0)-before,64,delta=2)
+            self.assertEqual(entry.get(),"A")
+            # Blank canvas beyond the embedded frame also scrolls.
+            canvas.yview_moveto(0);root.update()
+            event.x_root=canvas.winfo_rootx()+canvas.winfo_width()-4
+            event.y_root=canvas.winfo_rooty()+20
+            self.assertEqual(win._wheel_dispatch(event),"break")
+            self.assertAlmostEqual(canvas.canvasy(0)-before,64,delta=2)
+            win.destroy();root.update()
+            self.assertEqual(entry.bindtags(),original_tags)
         finally:root.destroy()
     def test_incremental_hunt_log(self):
         import tempfile
