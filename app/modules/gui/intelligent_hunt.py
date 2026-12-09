@@ -804,6 +804,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         values["mode"].trace_add("write",refresh_limit_mode)
         performance=ttk.Frame(form)
         performance.grid(row=17,column=0,columnspan=2,sticky="ew",padx=8)
+        direct_rng=tk.BooleanVar(win,value=False)
+        if os.environ.get("PUGN_ISOLATED_PREVIEW")=="1" and not automatic:
+            ttk.Checkbutton(performance,text="Experimental Direct RNG (shiny starters only)",
+                            variable=direct_rng).pack(anchor="w")
         ttk.Checkbutton(performance,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).pack(anchor="w")
         presets=ttk.Frame(performance);presets.pack(anchor="w",pady=2)
         def performance_preset(cap,is_balanced):
@@ -819,6 +823,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             starter=values["mode"].get()=="starter"
             catch_control.configure(state="disabled" if starter else "normal")
             repeat_control.configure(state="disabled" if starter else "normal")
+            if not starter:direct_rng.set(False)
             if starter:
                 auto_catch.set(False);repeat.set("1")
                 values["gender"].set("Any");values["ability"].set("Any")
@@ -914,6 +919,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             sections.show()
         def switch_mode(*_):
             if ui_mode.get()=="Easy":
+                direct_rng.set(False)
                 mode_hint.set("Choose a Pokémon and start hunting." if not automatic else "Running a saved hunt.")
                 navigation.pack_forget()
                 section.set("Hunt")
@@ -1049,6 +1055,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 run.configure(state="normal")
                 status.set(f"No exact shiny starter within {horizon:,} frames. {hint} Original game unchanged.")
                 return
+            if "reason=direct_control_failed" in summary:
+                run.configure(state="normal")
+                status.set("Experimental Direct RNG control failed. Original game unchanged. Disable Direct RNG to use natural hunting.")
+                return
             if "reason=calibration_gate" in summary:
                 run.configure(state="normal")
                 status.set("Calibration could not be verified. No game changes or capture attempted. See hunt.log for failed schedule: "+str(result["log"]))
@@ -1073,12 +1083,15 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 return
             try:
                 data,report=verify_result(result["source"],result["rom_crc"],result["out"],result["mode"],result["args"])
+                if "--starter-direct" in result["args"]:
+                    from intelligent_hunt import verify_pkhex
+                    verify_pkhex(result["pkhex"],result["out"],report)
             except (OSError,ValueError,KeyError) as e:
                 run.configure(state="normal")
                 status.set(f"No verified exact target exported. Original game unchanged. {e}. Log: {result['log']}")
                 return
             result.update(data=data,report=report)
-            status.set(f"Verified {'shiny' if report['shiny']=='1' else 'competitive'} target! Species {report['species']}, {NATURES[int(report['nature'])]}, IV total {report['iv_total']}. "+("Automatically loading approved target." if result["auto_apply"] else "Choose Load to play or Close to keep the exported checkpoint."))
+            status.set(("PKHeX verified · Direct RNG (manipulated). " if report.get("acquisition")=="direct_rng" else "")+f"Verified {'shiny' if report['shiny']=='1' else 'competitive'} target! Species {report['species']}, {NATURES[int(report['nature'])]}, IV total {report['iv_total']}. "+("Automatically loading approved target." if result["auto_apply"] else "Choose Load to play or Close to keep the exported checkpoint."))
             load.configure(state="normal")
             dashboard.set(f"Finished in {time.monotonic()-result['started']:.1f}s")
             if result["auto_apply"]:apply()
@@ -1135,6 +1148,12 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 species_widget.hide()
                 opts["species"]=str(sp.index if sp else 0)
                 cfg=settings_snapshot()
+                direct=bool(direct_rng.get() and mode=="starter" and ui_mode.get()=="Advanced" and not automatic and os.environ.get("PUGN_ISOLATED_PREVIEW")=="1")
+                pkhex=exe.parent/"PugN.PKHeXCheck.exe"
+                if direct:
+                    if cfg["shiny_only"]!="1":raise ValueError("Experimental Direct RNG requires Shiny ON.")
+                    if not pkhex.is_file():raise ValueError("Experimental PKHeX companion is missing.")
+                    if not messagebox.askyesno("Experimental Direct RNG","This changes RNG in an isolated emulator copy; it is not natural acquisition. The result will be checked by PKHeX before manual loading. Continue?",parent=win):return
                 opts["gender"]="0" if mode=="starter" else str(("Any","Male","Female","Genderless").index(cfg["gender"]))
                 opts["gender_ratio"]=str(sp.gender_ratio if sp else 255)
                 ability="Any" if mode=="starter" else cfg["ability"].strip()
@@ -1171,7 +1190,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                     expected=f"STARTER_LIMITS_CHECK horizon={int(opts['horizon'])} status=PASS".encode()
                     if check.returncode!=0 or expected not in check.stdout:
                         raise ValueError("Extended starter search requires the updated B80 RC5 or newer native engine.")
-                    if int(opts["horizon"])>524288 and not automatic and not messagebox.askyesno("Extended starter search",
+                    if int(opts["horizon"])>524288 and not direct and not automatic and not messagebox.askyesno("Extended starter search",
                         "The engine predicts the earliest exact shiny match without replaying every candidate. Native verification still has to execute and repeat the actual delay, which can take hours or days. Exact shiny IVs and nature may not exist for this trainer ID. No filters will be relaxed. Cancel / Close stops the search. Continue?",parent=win):
                         return
                 from turbo_common import managed_worker_cap
@@ -1179,7 +1198,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 effective=managed_worker_cap(requested)
                 opts["workers"]=str(effective)
                 args=command(exe.resolve(),rom,backup.resolve(),out.resolve(),mode,
-                             nature=str(NATURES.index(cfg["nature"])),balanced=cfg["balanced"],**opts)
+                             nature=str(NATURES.index(cfg["nature"])),balanced=cfg["balanced"],direct=direct,**opts)
                 # Only the first scheduled retry of an already approved session
                 # inherits authorization; a changed configuration or a manual
                 # retry must obtain fresh consent before any automatic load.
@@ -1200,7 +1219,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                     if cfg!=preset or not approved or count!=1:raise ValueError("Queued settings changed; close and edit the queue.")
                     queue.begin(queue_job,folder,route_order=queue_run["order"] if queue_run is not None else None)
                     queue_started=True
-                result.update(source=source,rom_crc=rom_crc,mode=mode,args=args,out=out,log=folder/"hunt.log",log_cursor=HuntLogCursor(),frame=emulator.get_frame_count(),started=time.monotonic(),settings=cfg,count=count,auto_apply=approved)
+                result.update(source=source,rom_crc=rom_crc,mode=mode,args=args,out=out,pkhex=pkhex,log=folder/"hunt.log",log_cursor=HuntLogCursor(),frame=emulator.get_frame_count(),started=time.monotonic(),settings=cfg,count=count,auto_apply=approved)
                 log=open(result["log"],"wb")
                 process=subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT,cwd=exe.parent,
                                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))

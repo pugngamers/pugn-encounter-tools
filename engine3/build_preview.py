@@ -11,10 +11,10 @@ sys.path.insert(0,str(ROOT))
 from build_release import clean_files, metadata_files
 from build.generate_brand_assets import png, ico
 
-PREFIX="PugN-B79.16/"
+PREFIX="PugN-RNG-Integration/"
 ENGINES=("pugn_frame_bench.exe","pugn_frame_bench_0102.exe")
 
-def build(out, modern, legacy, modern_license, legacy_license):
+def build(out, modern, legacy, modern_license, legacy_license, pkhex=None, pkhex_license=None):
     expected=metadata_files()
     out=Path(out)
     out.parent.mkdir(parents=True,exist_ok=True)
@@ -34,9 +34,14 @@ def build(out, modern, legacy, modern_license, legacy_license):
             z.write(src,PREFIX+"intelligent_engine/"+name)
         for src,name in ((modern_license,"mGBA-0.10.5-LICENSE.txt"),(legacy_license,"mGBA-0.10.2-LICENSE.txt")):
             z.write(src,PREFIX+"intelligent_engine/"+name)
+        if pkhex is not None:
+            z.write(pkhex,PREFIX+"intelligent_engine/PugN.PKHeXCheck.exe")
+            z.write(pkhex_license,PREFIX+"intelligent_engine/PKHeX-LICENSE.txt")
+            z.write(ROOT/"engine3/vendor/pokefinder/LICENSE",PREFIX+"intelligent_engine/PokeFinder-LICENSE.txt")
+            z.write(ROOT/"integrations/README.md",PREFIX+"RNG-INTEGRATION.md")
         z.write(ROOT/"engine3"/"preview_start.py",PREFIX+"preview_start.py")
-        z.writestr(PREFIX+"Start-B79.16.cmd",'@echo off\r\ncd /d "%~dp0"\r\npy -X utf8 preview_start.py\r\nif errorlevel 1 pause\r\n')
-        z.writestr(PREFIX+"README-B79.16.txt","Private development preview. Extract into a NEW folder; do not overlay your installation. Run Start-B79.16.cmd. Requires the existing verified local mGBA Python runtime and compatibility metadata; no automatic dependency installs. Optional local test profile import copies a hunt source snapshot and ROM only. Cloud sync is disabled, no signed update feed. Not for distribution; existing third-party review gate remains.\n")
+        z.writestr(PREFIX+"Start-RNG-Integration.cmd",'@echo off\r\ncd /d "%~dp0"\r\npy -X utf8 preview_start.py\r\nif errorlevel 1 pause\r\n')
+        z.writestr(PREFIX+"README-RNG-Integration.txt","Private development preview. Extract into a NEW folder; do not overlay your installation. Run Start-RNG-Integration.cmd. Requires the existing verified local mGBA Python runtime and compatibility metadata; no automatic dependency installs. Optional local test profile import copies a hunt source snapshot and ROM only. Cloud sync is disabled, no signed update feed. Not for distribution; existing third-party review gate remains.\n")
     verify(out, expected, modern, legacy)
     print("PREVIEW_PACKAGE",out,hashlib.sha256(out.read_bytes()).hexdigest())
 
@@ -52,12 +57,14 @@ def verify(out,expected,modern,legacy):
         assert json.loads(z.read(PREFIX+"release.json"))["update_public_key"]==""
         for src,name in zip((modern,legacy),ENGINES):
             assert z.read(PREFIX+"intelligent_engine/"+name)==Path(src).read_bytes()
-        for n in ("pokebot.py","modules/gui/emulator_screen.py","modules/gui/intelligent_hunt.py","preview_start.py","Start-B79.16.cmd"):
+        for n in ("pokebot.py","modules/gui/emulator_screen.py","modules/gui/intelligent_hunt.py","preview_start.py","Start-RNG-Integration.cmd"):
             assert PREFIX+n in names
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     for name in ("out","modern","legacy","modern-license","legacy-license"):
         p.add_argument("--"+name,type=Path,required=True)
+    p.add_argument("--pkhex",type=Path)
+    p.add_argument("--pkhex-license",type=Path)
     a=p.parse_args()
-    build(a.out,a.modern,a.legacy,a.modern_license,a.legacy_license)
+    build(a.out,a.modern,a.legacy,a.modern_license,a.legacy_license,a.pkhex,a.pkhex_license)
