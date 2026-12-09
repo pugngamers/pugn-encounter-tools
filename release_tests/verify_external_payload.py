@@ -22,6 +22,19 @@ def check(setup):
         assert "PokeBot/compatibility_metadata.py" in names
         assert "PokeBot/turbo_icon.png" in names
         assert "PokeBot/modules/map_data.py" in names  # Remaining review gate, not cleared.
+        release=json.loads(z.read("PokeBot/release.json"))
+        if release["version"].startswith("3."):
+            import hashlib
+            prefix="PokeBot/intelligent_engine/"
+            manifest=json.loads(z.read(prefix+"engine-manifest.json"))
+            assert set(manifest)==set(build_release.NATIVE_ENGINES)
+            for name,sha in manifest.items():
+                raw=z.read(prefix+name)
+                assert raw[:2]==b"MZ" and hashlib.sha256(raw).hexdigest()==sha
+            for name in build_release.NATIVE_LICENSES:
+                assert z.read(prefix+name).strip()
+            assert "PokeBot/modules/modes/intelligent_capture.py" in names
+            assert "PokeBot/modules/gui/intelligent_hunt.py" in names
     assert not (setup.parent/"latest.unsigned.json").exists()
     assert not (setup.parent/"latest.json").exists()
     assert (setup.parent/"EXPERIMENTAL-NOT-FOR-DISTRIBUTION.txt").is_file()

@@ -35,10 +35,41 @@ def metadata_files():
     if not result:raise ValueError('No compatible metadata inventory')
     return result
 
-def build(repo,version,out,external_metadata=False):
+NATIVE_ENGINES={
+    'pugn_frame_bench.exe':'59fe2303',
+    'pugn_frame_bench_0102.exe':'5a262303',
+}
+NATIVE_LICENSES=('mGBA-0.10.5-LICENSE.txt','mGBA-0.10.2-LICENSE.txt')
+def checked_native(folder):
+    """Allowlist the two exact native executables and their notices; never scan arbitrary binaries."""
+    folder=Path(folder).resolve()
+    result={}
+    for name,bios in NATIVE_ENGINES.items():
+        p=folder/name
+        if not p.is_file() or p.is_symlink() or p.read_bytes()[:2]!=b'MZ':
+            raise ValueError('Missing or invalid Windows native engine: '+name)
+        for args,expected in (
+            (['--bios-identity'],'version=01000007 bios='+bios),
+            (['--wild-limits-check','--wild-attempts','4194304','--wild-horizon','67108864','--wild-shiny-only','0'],'WILD_LIMITS_CHECK attempts=4194304 horizon=67108864 shiny_required=0 status=PASS'),
+            (['--wild-self-test'],'status=PASS')):
+            r=subprocess.run([str(p),*args],capture_output=True,timeout=90)
+            if r.returncode or expected.encode() not in r.stdout:
+                raise ValueError('Native engine validation failed: '+name+' '+args[0])
+        result[name]=p
+    for name in NATIVE_LICENSES:
+        p=folder/name
+        if not p.is_file() or p.is_symlink() or not p.read_text(encoding='utf-8').strip():
+            raise ValueError('Missing native notice: '+name)
+        result[name]=p
+    return result
+
+def build(repo,version,out,external_metadata=False,native_folder=None):
     if not external_metadata or repo!='pugngamers/pugn-encounter-tools':
         raise ValueError('Private staging: use --external-metadata and the new repository identity.')
     validate_repo(repo)
+    if version.startswith('3.') and native_folder is None:
+        raise ValueError('3.x staging requires both validated native engines.')
+    native=checked_native(native_folder) if native_folder is not None else {}
     if not re.fullmatch(r'(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})',version):raise ValueError('Invalid version')
     key=(ROOT/'app'/'update_public_key.hex').read_text(encoding='ascii').strip()
     if key.startswith('#'): key=''
@@ -62,6 +93,10 @@ def build(repo,version,out,external_metadata=False):
             if external_metadata:
                 z.writestr('PokeBot/compatibility_requirements.json',json.dumps({'schema':1,'files':excluded},sort_keys=True,indent=2)+'\n')
             for p in sorted(brand.iterdir()):z.write(p,'PokeBot/'+p.name)
+            if native:
+                for name,p in native.items():z.write(p,'PokeBot/intelligent_engine/'+name)
+                z.writestr('PokeBot/intelligent_engine/engine-manifest.json',json.dumps(
+                    {name:hashlib.sha256(native[name].read_bytes()).hexdigest() for name in NATIVE_ENGINES},sort_keys=True,indent=2)+'\n')
             z.writestr('PokeBot/release.json',json.dumps({'name':'PokeBot Turbo','version':version,'github_repository':repo,'update_public_key':key},indent=2));z.write(launcher,'PokeBot/PokeBot Turbo.exe');z.write(engine,'PokeBot/Uninstall.exe')
         setup=out/f'PokeBot_Turbo_{version}_Setup.exe';payload=archive.read_bytes();setup.write_bytes(wrapper.read_bytes()+payload+MAGIC+struct.pack('<Q',len(payload))+hashlib.sha256(payload).digest())
     digest=hashlib.sha256(setup.read_bytes()).hexdigest()
@@ -78,4 +113,4 @@ def build(repo,version,out,external_metadata=False):
     print(setup,setup.stat().st_size)
     return setup
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--repo',default='');p.add_argument('--version',default='2.5.8');p.add_argument('--out',type=Path,default=ROOT/'dist');p.add_argument('--external-metadata',action='store_true');a=p.parse_args();build(a.repo,a.version,a.out.resolve(),a.external_metadata)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--repo',default='');p.add_argument('--version',default='2.5.8');p.add_argument('--out',type=Path,default=ROOT/'dist');p.add_argument('--external-metadata',action='store_true');p.add_argument('--native-folder',type=Path);a=p.parse_args();build(a.repo,a.version,a.out.resolve(),a.external_metadata,a.native_folder)

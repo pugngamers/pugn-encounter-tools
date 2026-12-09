@@ -182,6 +182,13 @@ func TestRealPayload(t *testing.T) {
 			t.Fatal("missing", n)
 		}
 	}
+	if strings.HasPrefix(p.rel.Version, "3.") {
+		for _, n := range []string{"pugn_frame_bench.exe", "pugn_frame_bench_0102.exe", "mGBA-0.10.5-LICENSE.txt", "mGBA-0.10.2-LICENSE.txt", "engine-manifest.json"} {
+			if !exists(filepath.Join(dest, "intelligent_engine", n)) {
+				t.Fatal("missing native release component", n)
+			}
+		}
+	}
 	if entries, e := os.ReadDir(filepath.Join(dest, "profiles")); e != nil || len(entries) != 0 {
 		t.Fatal("public installer seeded profiles", e)
 	}
