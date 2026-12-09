@@ -154,7 +154,7 @@ jobs:
         run: ./engine3/Stage-B80.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: STAGING-3.0.0-B80-RC1-installer-not-for-distribution
+          name: STAGING-3.0.0-B80-RC2-installer-not-for-distribution
           path: dist-rc/*
           retention-days: 7
   reference:

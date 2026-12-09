@@ -109,6 +109,58 @@ func TestConflictDoesNotOverwrite(t *testing.T) {
 	content(t, filepath.Join(dest, "custom.py"), "my custom")
 	content(t, filepath.Join(dest, "pokebot.py"), "code 2.1.0")
 }
+func TestUpgradeUntrackedPreviewComponents(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "PokeBotTurbo")
+	if _, e := install(buildTest(t, "2.5.91", nil), dest, "", noGame); e != nil {
+		t.Fatal(e)
+	}
+	files := []string{
+		"intelligent_engine/mGBA-0.10.2-LICENSE.txt",
+		"intelligent_engine/mGBA-0.10.5-LICENSE.txt",
+		"intelligent_engine/pugn_frame_bench.exe",
+		"intelligent_engine/pugn_frame_bench_0102.exe",
+		"intelligent_engine/engine-manifest.json",
+		"responsive_ui.py",
+		"intelligent_hunt.py",
+		"modules/gui/intelligent_hunt.py",
+		"modules/modes/intelligent_capture.py",
+	}
+	next := map[string]string{}
+	for _, rel := range files {
+		p := filepath.Join(dest, filepath.FromSlash(rel))
+		if e := writeNew(p, strings.NewReader("old overlay "+rel), 0644); e != nil {
+			t.Fatal(e)
+		}
+		next[rel] = "new release "+rel
+	}
+	save := filepath.Join(dest, "profiles", "TestProfile", "current_save.sav")
+	if e := os.WriteFile(save, []byte("REAL-SAVE-SENTINEL"), 0644); e != nil {
+		t.Fatal(e)
+	}
+	notes := filepath.Join(dest, "intelligent_engine", "my-notes.txt")
+	if e := os.WriteFile(notes, []byte("user notes"), 0644); e != nil {
+		t.Fatal(e)
+	}
+	backup, e := install(buildTest(t, "3.0.0", next), dest, "", noGame)
+	if e != nil || backup == "" {
+		t.Fatal("preview migration failed", e)
+	}
+	for _, rel := range files {
+		content(t, filepath.Join(dest, filepath.FromSlash(rel)), next[rel])
+		content(t, filepath.Join(backup, filepath.FromSlash(rel)), "old overlay "+rel)
+	}
+	content(t, save, "REAL-SAVE-SENTINEL")
+	content(t, filepath.Join(backup, "profiles", "TestProfile", "current_save.sav"), "REAL-SAVE-SENTINEL")
+	content(t, notes, "user notes")
+	// Another unknown file in the same directory must not be overwritten.
+	_, e = install(buildTest(t, "3.0.0", map[string]string{"intelligent_engine/my-notes.txt":"release conflict"}), dest, "", noGame)
+	if e == nil || !strings.Contains(e.Error(), "Existing custom file conflicts") {
+		t.Fatal("unknown native-directory collision not blocked", e)
+	}
+	content(t, notes, "user notes")
+	content(t, save, "REAL-SAVE-SENTINEL")
+}
+
 func TestGuardStopsBeforeSwap(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "PokeBotTurbo")
 	install(buildTest(t, "2.1.0", nil), dest, "", noGame)

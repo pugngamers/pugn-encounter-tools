@@ -5,6 +5,7 @@ package main
 import (
     "os"
     "path/filepath"
+    "strings"
     "testing"
 )
 
@@ -38,6 +39,13 @@ func TestWindowsProvisionOnDisposableRunner(t *testing.T) {
     if _, e := install(old, dest, "", noGame); e != nil { t.Fatal(e) }
     save := filepath.Join(dest, "profiles", "TestProfile", "current_save.sav")
     if e := os.WriteFile(save, []byte("SYNTHETIC-SAVE-PRESERVATION"), 0644); e != nil { t.Fatal(e) }
+    // Reproduce the real B79 overlay migration: these files were added after
+    // the older installer's managed inventory was written.
+    if strings.HasPrefix(p.rel.Version, "3.") {
+        for _, rel := range []string{"intelligent_engine/mGBA-0.10.2-LICENSE.txt", "intelligent_engine/pugn_frame_bench_0102.exe", "intelligent_hunt.py", "responsive_ui.py"} {
+            if e := writeNew(filepath.Join(dest, filepath.FromSlash(rel)), strings.NewReader("OLD-PREVIEW-"+rel), 0644); e != nil { t.Fatal(e) }
+        }
+    }
     // Exercise real staging, dependency provisioning, swap and recovery backup.
     prepareStage = provision
     backup, e := install(p, dest, "", noGame)
@@ -46,6 +54,13 @@ func TestWindowsProvisionOnDisposableRunner(t *testing.T) {
     content(t, save, "SYNTHETIC-SAVE-PRESERVATION")
     content(t, filepath.Join(backup, "profiles", "TestProfile", "current_save.sav"), "SYNTHETIC-SAVE-PRESERVATION")
     content(t, filepath.Join(dest, "roms", "game.gba"), "ROM")
+    if strings.HasPrefix(p.rel.Version, "3.") {
+        for _, rel := range []string{"intelligent_engine/mGBA-0.10.2-LICENSE.txt", "intelligent_engine/pugn_frame_bench_0102.exe", "intelligent_hunt.py", "responsive_ui.py"} {
+            content(t, filepath.Join(backup, filepath.FromSlash(rel)), "OLD-PREVIEW-"+rel)
+            data, e := os.ReadFile(filepath.Join(dest, filepath.FromSlash(rel)))
+            if e != nil || len(data)==0 || string(data)=="OLD-PREVIEW-"+rel { t.Fatal("new release replacement missing", rel, e) }
+        }
+    }
     installed, e := readInstalled(dest)
     if e != nil || installed.Version != p.rel.Version { t.Fatalf("installed version: %v %v", installed, e) }
     oldInstalled, e := readInstalled(backup)

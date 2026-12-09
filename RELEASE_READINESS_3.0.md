@@ -25,3 +25,7 @@ B80 RC1 staging only. No release, tag, signed feed or production update is autho
 - The first merged workflow (963c185, run 48287034795) failed before execution because the installer test regex suffix was corrupted by a string replacement. Restored the B79.11 workflow and inserted the installer steps literally, verifying the complete block and unchanged reference job. No gameplay changes.
 
 - Run 48287945720 was also rejected before jobs started despite restoring the complete installer block. Preserve the exact B79.11 workflow and add only a PowerShell script invocation plus private staging artifact upload. Script retains full regression, payload, provisioning and uninstall checks; uses hosted runner's Python and Go, reports their versions. Underlying reason for second rejection is not available from job logs.
+
+## B80 RC2 — physical migration finding
+
+RC1 CI passed (48288152227), but maintainer physical installation reported an untracked collision at intelligent_engine/mGBA-0.10.2-LICENSE.txt. Earlier preview overlays added exact application files without recording ownership in the old installer marker. RC2 recognizes only exact known preview component paths when the new verified payload supplies a regular replacement; full original directory retained in transactional backup, unrelated custom collisions remain blocked, and no user data path is added to the exception. Adds synthetic migration regression plus real Windows staging regression. No gameplay changes. Physical retry and signing/distribution gates remain outstanding.

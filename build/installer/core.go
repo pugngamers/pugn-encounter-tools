@@ -274,6 +274,39 @@ func unpack(z *zip.Reader, stage string, seedData bool) error {
 	}
 	return nil
 }
+// The isolated B69–B79.11 preview/overlay scripts predate installer ownership
+// tracking. Recognize only their exact application paths, and only if a new
+// release supplies a regular replacement. The entire old tree is retained as
+// the transactional upgrade backup. Never infer ownership from a directory,
+// extension, or a user-supplied manifest.
+func previewManagedPath(rel string) bool {
+	switch strings.ToLower(rel) {
+	case "intelligent_hunt.py",
+		"modules/gui/intelligent_hunt.py",
+		"modules/modes/intelligent_capture.py",
+		"responsive_ui.py",
+		"modules/gui/load_state_window.py",
+		"modules/gui/multi_select_window.py",
+		"modules/gui/debug_edit_item_bag.py",
+		"modules/gui/debug_edit_pokedex.py",
+		"turbo_common.py",
+		"pokebot.py",
+		"cloud_save.py",
+		"modules/gui/emulator_screen.py",
+		"modules/gui/emulator_controls.py",
+		"modules/gui/__init__.py",
+		"modules/gui/select_profile_screen.py",
+		"modules/gui/create_profile_screen.py",
+		"intelligent_engine/pugn_frame_bench.exe",
+		"intelligent_engine/pugn_frame_bench_0102.exe",
+		"intelligent_engine/mgba-0.10.5-license.txt",
+		"intelligent_engine/mgba-0.10.2-license.txt",
+		"intelligent_engine/engine-manifest.json":
+		return true
+	}
+	return false
+}
+
 func copyExisting(src, dst string, managed map[string]bool, importOnly bool) error {
 	if err := regularRoot(src); err != nil {
 		return err
@@ -312,8 +345,17 @@ func copyExisting(src, dst string, managed map[string]bool, importOnly bool) err
 		if info.IsDir() {
 			return os.MkdirAll(dest, 0755)
 		}
-		// Existing untracked file colliding with a new release file is not silently lost.
+		// An old development overlay can contain known application components
+		// absent from the old installer's managed manifest. Use the verified new
+		// payload for those exact paths, while retaining the original in backup.
+		// All other collisions, including user data, still fail closed.
 		if exists(dest) {
+			if !importOnly && previewManagedPath(rel) && !isData(rel) {
+				replacement, e := os.Lstat(dest)
+				if e == nil && replacement.Mode().IsRegular() {
+					return nil
+				}
+			}
 			return fmt.Errorf("Existing custom file conflicts with release: %s. Your original remains untouched.", rel)
 		}
 		f, err := os.Open(p)
