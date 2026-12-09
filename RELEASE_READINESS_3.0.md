@@ -2,7 +2,7 @@
 
 The B76 preset/queue build at 942d047fe96625da38c3dd749a8cc7984a4c6f40 passed GitHub CI and the maintainer reported that it works. B75 also passed CI and physical testing. This is staging only, not B80 completion.
 
-- B77 multi-instance manager, B78 resource allocation, B79 six-Pokémon team builder are not yet implemented or verified. Do not advertise them as shipped. If the maintainer elects to release the B76 feature set instead, explicitly revise the release scope.
+- B77–B79 have been implemented in the B79 development branch, but require successful CI and physical multi-instance/team validation. Do not advertise unverified features as shipped. Managed windows use independent local profiles and fixed screening-worker caps; team builder queues acquisition, not evolution, moves or EV training.
 - Staging installer adds the two allowlisted native executables, their license notices, and SHA-256 manifest, runs native identity/self-tests, full Python regression tests, and Windows installation/provisioning tests. Existing metadata exclusion and private-distribution warning remain in force.
 - Public publication requires documented third-party distribution review (including game-derived constants, compatible metadata retrieval, branding, source/notice obligations for upstream and mGBA). See app/THIRD_PARTY_REVIEW.md. A public repository does not establish those permissions.
 - Clean PC first launch and migration from v2.5.91 need physical verification. Keep backups and compare saved collection before and after. Confirm ordinary update check and actual signed installer migration; do not publish an untested feed.

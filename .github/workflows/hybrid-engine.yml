@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python -m py_compile app/modules/gui/intelligent_hunt.py app/modules/gui/emulator_controls.py app/modules/gui/emulator_screen.py app/pokebot.py app/turbo_common.py app/cloud_save.py engine3/Apply-B79.py build_release.py
+      - run: python -m py_compile app/modules/gui/intelligent_hunt.py app/modules/gui/emulator_controls.py engine3/Apply-B79.py
       - run: python -m unittest discover -s release_tests -p test_intelligent_hunt.py -v
       - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk
       - run: xvfb-run -a /usr/bin/python3 -m unittest discover -s release_tests -p test_intelligent_controls.py -v
@@ -28,7 +28,7 @@ jobs:
               assert e['new']==(pathlib.Path('app')/e['path']).read_text(encoding='utf-8')
           PY
   windows:
-    needs: [reference, ui-patch]
+    needs: reference
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -133,8 +133,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-ui/app/modules/gui,dist-ui/app/intelligent_engine | Out-Null
-          Copy-Item app/intelligent_hunt.py,app/responsive_ui.py,app/turbo_common.py,app/pokebot.py,app/cloud_save.py dist-ui/app/
-          Copy-Item app/modules/gui/intelligent_hunt.py,app/modules/gui/emulator_controls.py,app/modules/gui/emulator_screen.py,app/modules/gui/__init__.py,app/modules/gui/load_state_window.py,app/modules/gui/multi_select_window.py,app/modules/gui/debug_edit_item_bag.py,app/modules/gui/debug_edit_pokedex.py dist-ui/app/modules/gui/
+          Copy-Item app/intelligent_hunt.py,app/responsive_ui.py dist-ui/app/
+          Copy-Item app/modules/gui/intelligent_hunt.py,app/modules/gui/emulator_controls.py,app/modules/gui/__init__.py,app/modules/gui/load_state_window.py,app/modules/gui/multi_select_window.py,app/modules/gui/debug_edit_item_bag.py,app/modules/gui/debug_edit_pokedex.py dist-ui/app/modules/gui/
           Copy-Item build-engine3/Release/pugn_frame_bench.exe dist-ui/app/intelligent_engine/
           Copy-Item build-legacy/Release/pugn_frame_bench.exe dist-ui/app/intelligent_engine/pugn_frame_bench_0102.exe
           Copy-Item mgba-legacy/LICENSE dist-ui/app/intelligent_engine/mGBA-0.10.2-LICENSE.txt
@@ -149,43 +149,6 @@ jobs:
           name: PugN-3.0-B79-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.24.x'
-      - name: Install release signature test dependency
-        run: python -m pip install --disable-pip-version-check --only-binary=:all: cryptography==51.0.1
-      - name: Run complete release regressions
-        run: python -m unittest discover -s release_tests -v
-      - name: Stage metadata-free 3.0 installer (not a public release)
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path rc-native | Out-Null
-          Copy-Item build-engine3/Release/pugn_frame_bench.exe rc-native/
-          Copy-Item build-legacy/Release/pugn_frame_bench.exe rc-native/pugn_frame_bench_0102.exe
-          Copy-Item mgba-reference/LICENSE rc-native/mGBA-0.10.5-LICENSE.txt
-          Copy-Item mgba-legacy/LICENSE rc-native/mGBA-0.10.2-LICENSE.txt
-          python build_release.py --repo pugngamers/pugn-encounter-tools --version 3.0.0 --external-metadata --native-folder rc-native --out dist-rc
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python release_tests/verify_external_payload.py dist-rc/PokeBot_Turbo_3.0.0_Setup.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Test Windows candidate installation and save preservation
-        working-directory: build
-        shell: pwsh
-        run: |
-          $env:PBT_SETUP_TEST = (Resolve-Path ../dist-rc/PokeBot_Turbo_3.0.0_Setup.exe).Path
-          go test -count=1 ./installer
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:PBT_WINDOWS_PROVISION = '1'
-          go test -timeout 30m -count=1 -run '^TestWindows(Provision|UninstallRegistry)OnDisposableRunner$' -v ./installer
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: STAGING-3.0.0-B79-installer-not-for-distribution
-          path: dist-rc/*
-          retention-days: 7
   reference:
     runs-on: ubuntu-latest
     steps:

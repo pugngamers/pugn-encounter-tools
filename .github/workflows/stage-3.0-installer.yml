@@ -1,0 +1,109 @@
+name: 3.0 Windows installer staging
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mgba-emu/mgba
+          ref: 26b7884bc25a5933960f3cdcd98bac1ae14d42e2
+          path: mgba-reference
+          persist-credentials: false
+      - run: cmake -S engine3 -B build-engine3 -A x64 -DPUGN_WARP_TEST=ON "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DMGBA_SOURCE=${{ github.workspace }}/mgba-reference"
+      - run: cmake --build build-engine3 --config Release
+      - uses: actions/checkout@v4
+        with:
+          repository: mgba-emu/mgba
+          ref: 2fb55450610a4d10479a1eed1408f905d79318e3
+          path: mgba-legacy
+          persist-credentials: false
+      - name: Build compatible mGBA 0.10.2 engine
+        shell: pwsh
+        run: |
+          cmake -S engine3 -B build-legacy -A x64 "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DMGBA_SOURCE=${{ github.workspace }}/mgba-legacy"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-legacy --config Release --target pugn_frame_bench
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $legacy = & build-legacy/Release/pugn_frame_bench.exe --bios-identity
+          if ($LASTEXITCODE -ne 0 -or "$legacy" -notmatch 'version=01000007 bios=5a262303') { throw "Unexpected legacy identity: $legacy" }
+          $modern = & build-engine3/Release/pugn_frame_bench.exe --bios-identity
+          if ($LASTEXITCODE -ne 0 -or "$modern" -notmatch 'version=01000007 bios=59fe2303') { throw "Unexpected modern identity: $modern" }
+          Write-Host $legacy
+          Write-Host $modern
+          foreach ($exe in @('build-legacy/Release/pugn_frame_bench.exe','build-engine3/Release/pugn_frame_bench.exe')) {
+            & $exe --wild-limits-check --wild-attempts 4194304 --wild-horizon 67108864 --wild-shiny-only 0
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & build-legacy/Release/pugn_frame_bench.exe --wild-self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build-legacy/Release/pugn_frame_bench.exe --starter-self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile packaged mixed shader
+        shell: pwsh
+        run: |
+          & build-engine3/Release/pugn_compute_bench.exe --compile-mixed build-engine3/Release/mixed_main.cso
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - run: ctest --test-dir build-engine3 -C Release --output-on-failure
+      - run: build-engine3/Release/pugn_frame_bench.exe --wild-self-test
+      - run: build-engine3/Release/pugn_frame_bench.exe --fish-self-test
+      - name: Native fixture to WARP consecutive replay
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP 'pugn-b61-fixture.bin'
+          $out = Join-Path $env:RUNNER_TEMP 'pugn-b61-readback.bin'
+          try {
+            & build-engine3/Release/pugn_frame_bench.exe --self-test --capture-replay $tmp
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & build-engine3/Release/pugn_compute_bench.exe --warp --replay $tmp --handoff-output $out
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & build-engine3/Release/pugn_frame_bench.exe --self-test --verify-handoff $tmp --handoff-result $out --hybrid-chain --chain-warp
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Remove-Item -LiteralPath @($tmp,$out) -Force -ErrorAction SilentlyContinue }
+      - run: python -m py_compile engine3/baseline_mgba.py app/intelligent_hunt.py app/modules/gui/intelligent_hunt.py app/modules/gui/emulator_controls.py app/modules/gui/__init__.py
+      - run: python -m unittest discover -s release_tests -p test_intelligent_hunt.py -v
+      - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -v
+      - run: python -m py_compile app/modules/modes/intelligent_capture.py app/modules/modes/_listeners.py app/modules/modes/__init__.py app/modules/main.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+      - name: Install release signature test dependency
+        run: python -m pip install --disable-pip-version-check --only-binary=:all: cryptography==51.0.1
+      - name: Run complete release regressions
+        run: python -m unittest discover -s release_tests -v
+      - name: Stage metadata-free 3.0 installer (not a public release)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path rc-native | Out-Null
+          Copy-Item build-engine3/Release/pugn_frame_bench.exe rc-native/
+          Copy-Item build-legacy/Release/pugn_frame_bench.exe rc-native/pugn_frame_bench_0102.exe
+          Copy-Item mgba-reference/LICENSE rc-native/mGBA-0.10.5-LICENSE.txt
+          Copy-Item mgba-legacy/LICENSE rc-native/mGBA-0.10.2-LICENSE.txt
+          python build_release.py --repo pugngamers/pugn-encounter-tools --version 3.0.0 --external-metadata --native-folder rc-native --out dist-rc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python release_tests/verify_external_payload.py dist-rc/PokeBot_Turbo_3.0.0_Setup.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test Windows candidate installation and save preservation
+        working-directory: build
+        shell: pwsh
+        run: |
+          $env:PBT_SETUP_TEST = (Resolve-Path ../dist-rc/PokeBot_Turbo_3.0.0_Setup.exe).Path
+          go test -count=1 ./installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PBT_WINDOWS_PROVISION = '1'
+          go test -timeout 30m -count=1 -run '^TestWindows(Provision|UninstallRegistry)OnDisposableRunner$' -v ./installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: STAGING-3.0.0-B79-installer-not-for-distribution
+          path: dist-rc/*
+          retention-days: 7
