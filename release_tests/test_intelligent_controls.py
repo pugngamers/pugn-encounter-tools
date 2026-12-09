@@ -14,6 +14,24 @@ gui=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gui)
 
 class Controls(unittest.TestCase):
+    def test_mode_specific_limit_migration(self):
+        for name in gui.SEARCH_LIMIT_PRESETS:
+            for previous,current in (("wild","starter"),("starter","wild")):
+                old=gui.search_limit_preset(name,previous)
+                self.assertEqual(gui.migrate_search_limits({"mode":current,**old},previous),
+                                 gui.search_limit_preset(name,current))
+        stale={"mode":"starter","horizon":"8388608","attempts":"524288","replay":""}
+        self.assertEqual(gui.migrate_search_limits(stale)["horizon"],"2147483648")
+        self.assertEqual(gui.migrate_search_limits({**stale,"horizon":"536870912"})["horizon"],"2147483648")
+        self.assertEqual(gui.migrate_search_limits({**stale,"horizon":"666999374"}),{})
+        self.assertEqual(gui.migrate_search_limits({**stale,"attempts":"123"}),{})
+        self.assertEqual(gui.migrate_search_limits({**stale,"replay":"25"}),{})
+        for quality,name in (("Balanced","Deep"),("Strict","Maximum")):
+            self.assertEqual(gui.recommended_starter_limits({**stale,"shiny_only":"1"},quality),
+                             gui.search_limit_preset(name,"starter"))
+        self.assertEqual(gui.recommended_starter_limits({**stale,"shiny_only":"0"},"Strict"),{})
+        self.assertEqual(gui.recommended_starter_limits({**stale,"shiny_only":"1","mode":"wild"},"Strict"),{})
+        self.assertEqual(gui.recommended_starter_limits({**stale,"shiny_only":"1","horizon":"4294000000"},"Balanced"),{})
     def test_shared_scroll(self):
         from responsive_ui import attach_scroll
         root=tk.Tk()
@@ -397,7 +415,7 @@ class Controls(unittest.TestCase):
         self.assertEqual(gui.effective_hunt_settings(raw,"Easy",True),raw)
         self.assertEqual(gui.search_limit_preset("Maximum","wild")["attempts"],str(MAX_WILD_ATTEMPTS))
         self.assertEqual(gui.search_limit_preset("Maximum","wild")["horizon"],str(MAX_WILD_HORIZON))
-        self.assertEqual(gui.search_limit_preset("Deep","starter")["horizon"],"536870912")
+        self.assertEqual(gui.search_limit_preset("Deep","starter")["horizon"],"2147483648")
         self.assertEqual(gui.search_limit_preset("Maximum","starter")["horizon"],"4294000000")
         self.assertEqual(gui.search_limit_preset("Quick","starter")["horizon"],"65536")
         for mode in ("wild","starter"):

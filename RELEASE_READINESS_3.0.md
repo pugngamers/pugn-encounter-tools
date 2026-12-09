@@ -41,3 +41,7 @@ Raise the native and Python starter limit from 262144 to 524288 frames; Maximum 
 ## B80 RC5 — indexed competitive starter depth
 
 Deep targets Balanced IVs with 536,870,912 frames; Maximum targets Strict IVs with 4,294,000,000 frames (near full 32-bit cycle, with counter safety margin). Quick, Extended and wild presets unchanged. Exact nature and IV gates remain intact. Full-period shiny indexing selects the earliest candidate, independently cross-checked over up to 524,288 frames; actual native execution and second replay are still mandatory and may take hours or days. No strict match is guaranteed for a specific trainer ID. Adds bounded progress output, confirmation, native safety checks and regression coverage. Private staging only; physical long-delay validation remains outstanding.
+
+## B80 RC6 — mode-correct starter search presets
+
+Maintainer screenshot showed a starter search at 8,388,608 (wild Deep), with a predicted exact Balanced match at 666,999,374. Deep starter is now 2,147,483,648; Maximum remains 4,294,000,000. Translate recognized preset values when switching encounter mode or restoring stale limits; preserve custom valid limits and automatic queue jobs. Applying a Balanced or Strict shiny starter recommendation raises the horizon without reducing a larger existing limit. Advanced launch displays actual starter horizon. Explain full-cycle infeasibility separately from execution-window misses. Private staging; native long-delay replay still unverified.

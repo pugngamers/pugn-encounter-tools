@@ -123,7 +123,7 @@ template<class F>static void enumerate_low(U lo,U tx,F& visit){
 static constexpr bool valid_starter_target(U species){return species==0u||species==1u||species==4u||species==7u;}
 static constexpr bool starter_matches(U requested,U observed){return observed!=0u&&valid_starter_target(observed)&&(!requested||requested==observed);}
 static_assert(starter_matches(0u,1u)&&starter_matches(4u,4u)&&!starter_matches(4u,7u)&&!starter_matches(0u,25u),"Starter species gate");
-constexpr U starterReferenceHorizon=524288u,deepStarterHorizon=536870912u,maxStarterHorizon=4294000000u;
+constexpr U starterReferenceHorizon=524288u,deepStarterHorizon=2147483648u,maxStarterHorizon=4294000000u;
 static_assert(uint64_t(maxStarterHorizon)+240u<0xffffffffull,"starter frame counter safety margin");
 struct HuntProfile{
     U species=0u;

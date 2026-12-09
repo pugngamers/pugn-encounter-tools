@@ -389,6 +389,42 @@ def search_limit_preset(name,mode):
     horizon,attempts,starter_horizon=SEARCH_LIMIT_PRESETS[name]
     return {"horizon":str(horizon if mode=="wild" else starter_horizon),"attempts":str(attempts),"replay":""}
 
+def migrate_search_limits(settings,previous_mode=None):
+    """Translate recognizable named presets across encounter modes and old builds.
+    Preserve manually entered valid limits; never migrate an authorized queue job.
+    """
+    mode=settings["mode"]
+    other=previous_mode or ("wild" if mode=="starter" else "starter")
+    if other==mode:return {}
+    # Match both fields, so arbitrary manual frame limits are not mistaken for presets.
+    pair=(str(settings.get("horizon","")),str(settings.get("attempts","")))
+    if not str(settings.get("replay","")).strip():
+        for name in SEARCH_LIMIT_PRESETS:
+            source=search_limit_preset(name,other)
+            if pair==(source["horizon"],source["attempts"]):
+                return search_limit_preset(name,mode)
+        if mode=="starter" and previous_mode is None:
+            for name,old_horizon in (("Deep","262144"),("Deep","536870912"),("Maximum","524288")):
+                target=search_limit_preset(name,mode)
+                if pair==(old_horizon,target["attempts"]):return target
+        if mode=="wild" and other=="starter" and pair==("536870912","524288"):
+            return search_limit_preset("Deep",mode)
+    if previous_mode is not None:
+        try:
+            if int(pair[0])>(MAX_STARTER_HORIZON if mode=="starter" else MAX_WILD_HORIZON):
+                return search_limit_preset("Maximum",mode)
+        except ValueError:pass
+    return {}
+
+def recommended_starter_limits(settings,quality):
+    """Applying a shiny starter recommendation raises depth, never lowers it."""
+    if settings["mode"]!="starter" or settings["shiny_only"]!="1" or quality=="Relaxed":return {}
+    recommended=search_limit_preset("Deep" if quality=="Balanced" else "Maximum","starter")
+    try:
+        if int(settings["horizon"])>=int(recommended["horizon"]):return {}
+    except ValueError:pass
+    return recommended
+
 def effective_hunt_settings(settings,ui_mode,automatic=False):
     """Easy manual hunts use clean defaults, but never rewrite advanced or queued settings."""
     if ui_mode!="Easy" or automatic:return settings.copy()
@@ -693,7 +729,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         competitive_panel.columnconfigure(1,weight=1)
         role_var=tk.StringVar(win,value="Recommended")
         quality_var=tk.StringVar(win,value="Balanced")
-        preset_info=tk.StringVar(win,value="Choose a species, then apply a suggested or saved build. Shiny and search limits stay unchanged.")
+        preset_info=tk.StringVar(win,value="Choose a species and apply a build. Shiny starter recommendations also raise the search depth; you can edit limits afterward.")
         ttk.Label(competitive_panel,text="Role").grid(row=0,column=0,sticky="w",padx=4)
         ttk.Combobox(competitive_panel,textvariable=role_var,values=("Recommended",*tuple(_ROLE_PRIORITIES)),state="readonly").grid(row=0,column=1,sticky="ew",padx=4)
         ttk.Label(competitive_panel,text="IV strictness").grid(row=1,column=0,sticky="w",padx=4)
@@ -716,8 +752,11 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             sp=preset_species()
             p=competitive_preset(sp,by_index,role_var.get(),quality_var.get())
             fill_preset(p)
+            limits=recommended_starter_limits({k:v.get() for k,v in values.items()},quality_var.get())
+            for key,val in limits.items():values[key].set(val)
+            if limits:preset_label.set(f"Starter recommendation: {int(limits['horizon']):,} frames")
             preset_info.set(f"{sp.name}: {p['role']} — {p['nature']}. Based on {p['target']} ({p['source']} suggestion). Edit any slider or field."+(
-                " For a shiny starter, choose Deep for Balanced or Maximum for Strict." if values["mode"].get()=="starter" else ""))
+                f" Starter search: {int(values['horizon'].get()):,} frames." if limits else ""))
         def save_custom():
             sp=preset_species()
             save_species_preset(custom_path,sp,{k:v.get() for k,v in values.items()})
@@ -747,7 +786,22 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             limit_presets.columnconfigure(i%2,weight=1)
             ttk.Button(limit_presets,text=name,command=lambda n=name:apply_limits(n)).grid(row=i//2,column=i%2,sticky="ew",padx=3,pady=3)
         ttk.Label(limit_presets,textvariable=preset_label,wraplength=460,justify="left",style="Muted.TLabel").grid(row=2,column=0,columnspan=2,sticky="w",padx=4,pady=3)
-        values["mode"].trace_add("write",lambda *_:preset_label.set("Choose a search depth for the current encounter mode."))
+        last_encounter_mode=values["mode"].get()
+        def refresh_limit_mode(*_):
+            nonlocal last_encounter_mode
+            current=values["mode"].get()
+            if current==last_encounter_mode:return
+            previous=last_encounter_mode;last_encounter_mode=current
+            if automatic:return
+            migrated=migrate_search_limits({k:v.get() for k,v in values.items()},previous)
+            for key,val in migrated.items():values[key].set(val)
+            if current=="starter":values["replay"].set("")
+            preset_label.set(f"{current.title()} search: {values['horizon'].get()} frames. Choose a preset to adjust.")
+        if not automatic:
+            migrated=migrate_search_limits({k:v.get() for k,v in values.items()})
+            for key,val in migrated.items():values[key].set(val)
+            if migrated:preset_label.set(f"Restored {values['mode'].get()} search: {int(values['horizon'].get()):,} frames.")
+        values["mode"].trace_add("write",refresh_limit_mode)
         performance=ttk.Frame(form)
         performance.grid(row=17,column=0,columnspan=2,sticky="ew",padx=8)
         ttk.Checkbutton(performance,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).pack(anchor="w")
@@ -986,7 +1040,12 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                     hint=(f"Next modeled exact match at {delay:,} frames (unverified). "+
                           ("Choose a larger limit in Advanced limits and retry." if delay<=MAX_STARTER_HORIZON else "Beyond the supported maximum; try Relaxed IVs or a later in-game checkpoint."))
                 else:
-                    hint="No later exact match in the RNG model; try Relaxed IVs or another nature."
+                    cycle=next((line for line in reversed(tail) if line.startswith("CYCLE_SUMMARY ")), "")
+                    cycle_fields=dict(part.split("=",1) for part in cycle.split() if "=" in part)
+                    if cycle_fields.get("exact_profile_matches")=="0":
+                        hint="No exact shiny with these IVs and nature exists in the full Method 1 RNG cycle for this trainer ID. A larger limit cannot fix this."
+                    else:
+                        hint="No later exact match in the RNG model; inspect diagnostics or try a different checkpoint."
                 run.configure(state="normal")
                 status.set(f"No exact shiny starter within {horizon:,} frames. {hint} Original game unchanged.")
                 return
@@ -1111,7 +1170,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
                     expected=f"STARTER_LIMITS_CHECK horizon={int(opts['horizon'])} status=PASS".encode()
                     if check.returncode!=0 or expected not in check.stdout:
-                        raise ValueError("Extended starter search requires the updated B80 RC5 native engine.")
+                        raise ValueError("Extended starter search requires the updated B80 RC5 or newer native engine.")
                     if int(opts["horizon"])>524288 and not automatic and not messagebox.askyesno("Extended starter search",
                         "The engine predicts the earliest exact shiny match without replaying every candidate. Native verification still has to execute and repeat the actual delay, which can take hours or days. Exact shiny IVs and nature may not exist for this trainer ID. No filters will be relaxed. Cancel / Close stops the search. Continue?",parent=win):
                         return
@@ -1150,7 +1209,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                     result["meter"]=psutil.Process(process.pid)
                     result["meter"].cpu_percent(None)
                 except Exception:pass
-                active_requirement.set("Started hunt: "+shiny_requirement_text(cfg["shiny_only"]))
+                active_requirement.set("Started hunt: "+shiny_requirement_text(cfg["shiny_only"])+(f" | Starter limit: {int(opts['horizon']):,} frames" if mode=="starter" and ui_mode.get()=="Advanced" else ""))
                 run.configure(state="disabled")
                 status.set(f"Searching using {name}. Worker cap: {effective or 'automatic'}. Cancel stops the search.")
                 win.after(250,poll)
