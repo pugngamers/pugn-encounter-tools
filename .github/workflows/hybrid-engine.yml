@@ -1,4 +1,4 @@
-name: PugN 3.0 B79.16 FRLG development compatibility
+name: PugN 3.0 B79.17 FRLG development compatibility
 on:
   push:
     branches: [feature/3.0-hybrid-engine]
@@ -6,24 +6,31 @@ on:
 permissions:
   contents: read
 jobs:
+  windows-wheel:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -k native_windows_hunt_wheel -v
   ui-patch:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 3
-      - run: python engine3/generate_B79_16_upgrade.py
-      - run: python -m py_compile app/responsive_ui.py app/modules/gui/__init__.py app/modules/gui/select_profile_screen.py app/modules/gui/create_profile_screen.py app/modules/gui/intelligent_hunt.py app/modules/gui/emulator_controls.py engine3/Apply-B79.16.py
+          fetch-depth: 4
+      - run: python engine3/generate_B79_17_upgrade.py
+      - run: python -m py_compile app/responsive_ui.py app/modules/gui/__init__.py app/modules/gui/select_profile_screen.py app/modules/gui/create_profile_screen.py app/modules/gui/intelligent_hunt.py app/modules/gui/emulator_controls.py engine3/Apply-B79.17.py
       - run: python -m unittest discover -s release_tests -p test_intelligent_hunt.py -v
       - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk
       - run: xvfb-run -a /usr/bin/python3 -m unittest discover -s release_tests -p test_intelligent_controls.py -v
-      - run: python -m py_compile engine3/Apply-B79.16.py
+      - run: python -m py_compile engine3/Apply-B79.17.py
       - name: Check upgrade payload matches checked-in Python sources
         run: |
           python - <<'PY'
           import importlib.util,pathlib
-          p=pathlib.Path('engine3/Apply-B79.16.py')
+          p=pathlib.Path('engine3/Apply-B79.17.py')
           spec=importlib.util.spec_from_file_location('upgrade',p)
           m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
           for e in m.FILES:
@@ -36,7 +43,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - uses: actions/checkout@v4
         with:
           repository: mgba-emu/mgba
@@ -111,29 +118,29 @@ jobs:
         run: |
           python -m py_compile engine3/build_preview.py engine3/preview_start.py app/cloud_save.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python engine3/build_preview.py --out dist-preview/PugN-B79.16.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
+          python engine3/build_preview.py --out dist-preview/PugN-B79.17.zip --modern build-engine3/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B79.16-isolated-preview
-          path: dist-preview/PugN-B79.16.zip
+          name: PugN-3.0-B79.17-isolated-preview
+          path: dist-preview/PugN-B79.17.zip
           retention-days: 14
       - name: Package extended hunt upgrade for existing isolated previews
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-upgrade | Out-Null
-          python engine3/generate_B79_16_upgrade.py
+          python engine3/generate_B79_17_upgrade.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item engine3/Apply-B79.16.py dist-upgrade/
+          Copy-Item engine3/Apply-B79.17.py dist-upgrade/
           Copy-Item build-engine3/Release/pugn_frame_bench.exe dist-upgrade/
           Copy-Item build-legacy/Release/pugn_frame_bench.exe dist-upgrade/pugn_frame_bench_0102.exe
-          python engine3/Apply-B79.16.py --make-manifest dist-upgrade
+          python engine3/Apply-B79.17.py --make-manifest dist-upgrade
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python engine3/Apply-B79.16.py --test-package dist-upgrade
+          python engine3/Apply-B79.17.py --test-package dist-upgrade
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B79.16-extended-starter-search-upgrade
+          name: PugN-3.0-B79.17-extended-starter-search-upgrade
           path: dist-upgrade/*
           retention-days: 14
       - name: Package development UI overlay
@@ -148,12 +155,12 @@ jobs:
           Copy-Item mgba-reference/LICENSE dist-ui/app/intelligent_engine/mGBA-LICENSE.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B79.16-development-ui-overlay
+          name: PugN-3.0-B79.17-development-ui-overlay
           path: dist-ui/*
           retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
-          name: PugN-3.0-B79.16-Windows-ROM-replay
+          name: PugN-3.0-B79.17-Windows-ROM-replay
           path: dist-engine3/*
           retention-days: 14
       - name: Validate private B80 installer
@@ -161,7 +168,7 @@ jobs:
         run: ./engine3/Stage-B80.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: STAGING-3.0.0-B80-RC7-installer-not-for-distribution
+          name: STAGING-3.0.0-B80-RC8-installer-not-for-distribution
           path: dist-rc/*
           retention-days: 7
   reference:

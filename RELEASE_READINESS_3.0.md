@@ -49,3 +49,7 @@ Maintainer screenshot showed a starter search at 8,388,608 (wild Deep), with a p
 ## B80 RC7 — Windows pointer-based wheel routing
 
 Route real Windows wheel events using actual cursor position; pre-class modal forwarding on main-window widgets prevents focus-delivered events being consumed before reaching the hunt dialog. Empty margins and canvas space route to the visible scroll area, native lists retain their own scrolling. No application-wide bind_all or OS hooks. Main-window tags are removed after the last modal closes. Added synthetic margin, stale-coordinate, native-list and cleanup regressions; actual Windows mouse input still needs maintainer validation. No hunting algorithm or preset changes.
+
+## B80 RC8 — native hover wheel fallback
+
+RC7 failed on the maintainer's physical Windows mouse over settings. Scope a WH_GETMESSAGE hook to the current GUI thread and active hunt modal; capture only wheel messages over that modal, route through the existing Tk canvas/list router, and unhook on close. A native Windows posted-message test checks margin scrolling and unchanged dropdown selection; may skip when CI lacks an interactive desktop. Actual physical mouse validation required. Hunting logic unchanged.

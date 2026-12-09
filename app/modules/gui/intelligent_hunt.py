@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from responsive_ui import attach_scroll, touch_styles, place_window, design_palette, listbox_design, UIModeControl, ui_mode_variable
+from responsive_ui import attach_hunt_wheel, touch_styles, place_window, design_palette, listbox_design, UIModeControl, ui_mode_variable
 
 from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, LEAFGREEN, STARTER_SPECIES, rom_hunt_modes, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, DEEP_STARTER_HORIZON, MAX_STARTER_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
 
@@ -1296,12 +1296,12 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         win.deiconify()
         # Establish geometry and local pre-class wheel bindings before
         # Windows dispatches its first focus-delivered wheel message.
-        attach_scroll(scroll,form)
         win.update_idletasks()
         win.grab_set()
         # Take focus away from the emulator so Windows can deliver wheel
         # messages to this modal even before a field is clicked.
         win.focus_set()
+        attach_hunt_wheel(scroll,form)
         if automatic:win.after(100,start)
         parent.wait_window(win)
     finally:
