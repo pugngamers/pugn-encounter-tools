@@ -169,6 +169,7 @@ static void export_verified_checkpoint(const std::filesystem::path& dir,
     std::filesystem::rename(temporary,dir/"verified-target.ss0");
     std::cout<<"TARGET_EXPORT status=EXPORTED bytes="<<bytes.size()<<" directory="<<dir.string()<<std::endl;
 }
+#include "pokefinder_bridge.hpp"
 #include "starter_probe.hpp"
 #include "wild_probe.hpp"
 #include "static_probe.hpp"

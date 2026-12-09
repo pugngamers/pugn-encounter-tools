@@ -508,6 +508,14 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     if(!boundedBest.valid){std::cout<<"TARGET_SUMMARY status=SKIPPED reason=no_shiny_in_execution_window\n";return 0;}
     Pick chosen=boundedEarliest.valid?boundedEarliest:boundedBest;
     U target=chosen.delay;Pair wanted=chosen.value;
+    // Independently verify the chosen target against upstream reverse IV recovery.
+    U expectedOrigin=jump(origin,target);
+    auto upstreamOrigins=pfbridge::origins(wanted.ivs);
+    require(std::find(upstreamOrigins.begin(),upstreamOrigins.end(),expectedOrigin)!=upstreamOrigins.end(),
+        "PokéFinder reverse IV origin mismatch");
+    require(pfbridge::advance(origin,target)==expectedOrigin&&pfbridge::distance(origin,expectedOrigin)==target,
+        "PokéFinder jump/distance mismatch");
+    std::cout<<"POKEFINDER_TARGET_CHECK origin="<<expectedOrigin<<" delay="<<target<<" status=PASS"<<std::endl;
     std::cout<<"TARGET_PLAN kind="<<(boundedEarliest.valid?"exact_profile":"closest_shiny")
         <<" selected_delay="<<target<<" predicted_offset="<<baseOffset+target
         <<" predicted_shiny="<<is_shiny(wanted.pid,root.mon.ot)<<" predicted_nature="<<wanted.pid%25u<<" predicted_iv_total="<<iv_total(wanted.ivs)
@@ -541,6 +549,11 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
             report<<"pid="<<std::hex<<t.mon.pid<<"\not="<<t.mon.ot<<std::dec<<"\nability_slot="<<t.mon.abilitySlot<<"\n";
             for(U k=0;k<6u;++k)report<<"iv"<<k<<"="<<display_iv(t.mon.ivs,k)<<"\n";
             export_verified_checkpoint(outputDir,resultState,report.str());
+            // Read-only diagnostic copy of the actual, independently replayed party Pokémon.
+            // Never use this file to replace the game save.
+            std::ofstream pk(outputDir/"verified-starter.pk3",std::ios::binary|std::ios::out);
+            for(U i=0;i<100u;++i){auto b=uint8_t(c->rawRead8(c,partyAddr+i,0));pk.put(char(b));}
+            pk.close();require(bool(pk),"starter PK3 diagnostic export failed");
         }
     }
     return exact&&repeat?0:2;

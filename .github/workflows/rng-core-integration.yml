@@ -1,0 +1,56 @@
+name: PugN RNG core integration (development only)
+on:
+  push:
+    branches: [feature/3.0-rng-core-integration]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rng:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cmake -S engine3 -B build-rng -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build-rng --config Release --target pugn_pokefinder_test
+      - run: ctest --test-dir build-rng -C Release -R pokefinder_reverse_reference --output-on-failure
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mgba-emu/mgba
+          ref: 26b7884bc25a5933960f3cdcd98bac1ae14d42e2
+          path: mgba-reference
+          persist-credentials: false
+      - run: cmake -S engine3 -B build-native -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DMGBA_SOURCE="$PWD/mgba-reference"
+      - run: cmake --build build-native --parallel 2 --target pugn_frame_bench pugn_pokefinder_test
+      - run: ctest --test-dir build-native -R 'pokefinder_reverse_reference|starter_decoder_reference|native_frame_reference' --output-on-failure
+  pkhex:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kwsch/PKHeX
+          ref: cd20cbed02fb817663cd52ee711418a5d4563a4c
+          path: upstream-pkhex
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - shell: pwsh
+        run: |
+          dotnet build integrations/pkhex/PugN.PKHeXCheck.csproj -c Release "-p:PKHeXSource=$env:GITHUB_WORKSPACE/upstream-pkhex"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet integrations/pkhex/bin/Release/net10.0/PugN.PKHeXCheck.dll --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
