@@ -23,6 +23,7 @@ class EmulatorControls:
         self.window = window
         self.last_known_bot_mode = context.bot_mode
         self._next_status_refresh=0.0
+        self._next_queue_refresh=0.0
         self._intelligent_available=False
 
         self.frame: Union[ttk.Frame, None] = None
@@ -183,7 +184,7 @@ class EmulatorControls:
                 from modules.gui.intelligent_hunt import CompetitiveQueuePanel
                 self._competitive_panel=CompetitiveQueuePanel(self.frame,self.window)
                 self._competitive_panel.grid(row=1,column=0,columnspan=3,sticky="ew",pady=(4,0))
-                self.window.bind("<<CompetitiveQueueChanged>>",lambda e:self._competitive_panel.refresh() if self._competitive_panel is not None and self._competitive_panel.winfo_exists() else None)
+                self.window.bind("<<CompetitiveQueueChanged>>",lambda e:self._competitive_panel.refresh(force=True) if self._competitive_panel is not None and self._competitive_panel.winfo_exists() else None)
             self._control_groups=[self.bot_mode_button.master,self.speed_menu_button.master,self.toggle_video_button.master]
             self._other_groups=sorted([w for w in self.frame.grid_slaves() if w not in self._control_groups],key=lambda w:int(w.grid_info()["row"]))
             self._responsive_rows=None
@@ -399,10 +400,12 @@ class EmulatorControls:
         if now>=self._next_status_refresh:
             self._next_status_refresh=now+1.0
             self._update_stats()
-            panel=getattr(self,"_competitive_panel",None)
-            if panel is not None and panel.winfo_exists():panel.refresh()
             msg=context.message or ('Ready — play manually or choose a hunt.' if context.bot_mode=='Manual' else 'Automation active.')
             if self.bot_message.cget('text')!=msg: self.bot_message.configure(text=msg)
+        if now>=self._next_queue_refresh:
+            self._next_queue_refresh=now+1.0
+            panel=getattr(self,"_competitive_panel",None)
+            if panel is not None and panel.winfo_exists() and panel.winfo_viewable():panel.refresh()
         if context.bot_mode != self.last_known_bot_mode:
             self.last_known_bot_mode = context.bot_mode
             self.update()
@@ -635,14 +638,14 @@ class EmulatorControls:
         renderer_status=getattr(screen,'renderer_status',None)
         if callable(renderer_status):stats.append(renderer_status())
         current_fps = context.emulator.get_current_fps()
-        current_load = context.emulator.get_current_time_spent_in_bot_fraction()
         if current_fps:
             stats.append(f"{current_fps:,}fps ({current_fps / 59.727500569606:0.2f}x)")
         if context.profile:
             stats.append(f"{context.stats.encounter_rate:,}/h")
         if context.debug:
-            stats.append(f"{round(current_load * 100, 1)}%")
-        self.stats_label.config(text=" | ".join(stats))
+            stats.append(f"{round(context.emulator.get_current_time_spent_in_bot_fraction() * 100, 1)}%")
+        text=" | ".join(stats)
+        if self.stats_label.cget("text")!=text:self.stats_label.config(text=text)
 
     def _reset_shiny_phase_stats(self):
         is_the_user_sure = ask_for_confirmation(dedent("""

@@ -195,13 +195,13 @@ class EmulatorScreen:
                 label=fullscreen_speed_label(speed,skip,context.video,context.emulator.get_current_fps())
                 self._exit_fullscreen_button.configure(text='Exit fullscreen (Y) | '+label+' | '+self.renderer_status())
             self._update_window()
-            if draw_start is not None and self._fullscreen and speed!=1 and not (self._gpu_display is not None and self._gpu_display.active):
+            if draw_start is not None and speed!=1 and not (self._gpu_display is not None and self._gpu_display.active):
                 # Measure resize, Tk upload and the synchronous GUI redraw together.
                 # A long draw must not make the next draw immediately due.
                 finished=time.monotonic()
                 elapsed=finished-draw_start
                 interval=fullscreen_draw_interval(speed,skip,elapsed)
-                self._next_video_draw=max(draw_start+interval,finished+1/60)
+                self._next_video_draw=max(self._next_video_draw,draw_start+interval,finished+1/60)
             context.emulator._performance_tracker.track_render()
 
         previous_step = self._current_step
@@ -494,17 +494,15 @@ class EmulatorScreen:
                 return
         size=self._display_size()
         photo=self.current_canvas_image
-        if self._fullscreen and context.emulation_speed!=1:
-            pixels=(size,image.mode,image.size,image.tobytes())
-            if pixels==self._fullscreen_pixels and self._current_canvas_image_id:
-                self.canvas.coords(self._current_canvas_image_id,*self.center_of_canvas)
-                return
-            self._fullscreen_pixels=pixels
-        else:
-            self._fullscreen_pixels=None
+        # Source pixels are only GBA-sized; compare before expensive upscaling.
+        # Include target geometry and centre so resizing never reuses stale output.
+        pixels=(size,tuple(self.center_of_canvas),image.mode,image.size,image.tobytes())
+        if pixels==self._fullscreen_pixels and self._current_canvas_image_id and photo is not None:
+            return
+        self._fullscreen_pixels=pixels
         resized=image.resize(size, resample=PIL.Image.Resampling.NEAREST)
         same_size=photo is not None and (photo.width(),photo.height())==size
-        if same_size and not self._fullscreen:
+        if same_size and not self._fullscreen and size[0]*size[1]<=240*160*4:
             photo.paste(resized)
         else:
             # Pillow documents paste into a displayed PhotoImage as potentially
@@ -522,7 +520,7 @@ class EmulatorScreen:
         if self.scale > 1 and not self._fullscreen:
             self._controls.on_frame_render()
 
-        self.window.update_idletasks()
+        # update() already drains idle tasks; avoid a second synchronous Tk pass.
         self.window.update()
 
     def _add_canvas(self) -> None:

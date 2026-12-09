@@ -30,6 +30,31 @@ def search_metrics(line,horizon,attempt_limit):
                 "next_gap":int(fields["next_window_rng_gap"]) if fields.get("next_window_rng_gap","").isdigit() else None}
     except (KeyError,ValueError,OverflowError):return None
 
+def set_if_changed(var,value):
+    if var.get()!=value:var.set(value)
+
+class HuntLogCursor:
+    """Bounded incremental reads, preserving partial lines between polls."""
+    def __init__(self):
+        self.offset=0;self.partial=b""
+    def read(self,path,limit=65536):
+        with open(path,"rb") as f:
+            size=os.fstat(f.fileno()).st_size
+            if size<self.offset:self.offset=0;self.partial=b""
+            if size==self.offset:return []
+            # A very noisy producer must not monopolize the Tk event loop.
+            if size-self.offset>limit:
+                self.offset=size-limit;self.partial=b""
+                f.seek(self.offset)
+                f.readline(limit)
+                self.offset=f.tell()
+            f.seek(self.offset)
+            data=f.read(limit)
+            self.offset=f.tell()
+        parts=(self.partial+data).split(b"\n")
+        self.partial=parts.pop()[-limit:]
+        return [p.decode("utf-8",errors="replace").rstrip("\r") for p in parts]
+
 def duration_text(seconds):
     if seconds is None:return "—"
     seconds=max(0,int(seconds))
@@ -349,6 +374,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
     queue_deferred=False
     try:
         win = tk.Toplevel(parent)
+        win.withdraw()
         win.title("Intelligent Hunt — FireRed")
         win.transient(parent)
         touch_styles(win)
@@ -372,8 +398,12 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         form=ttk.Frame(scroll)
         form.columnconfigure(1,weight=1)
         embedded=scroll.create_window(0,0,window=form,anchor="nw")
-        form.bind("<Configure>",lambda e:scroll.configure(scrollregion=scroll.bbox("all")))
-        scroll.bind("<Configure>",lambda e:scroll.itemconfigure(embedded,width=e.width))
+        last_width=[None]
+        def fit_form(e):
+            if last_width[0]!=e.width:
+                last_width[0]=e.width
+                scroll.itemconfigure(embedded,width=e.width)
+        scroll.bind("<Configure>",fit_form)
  
         from modules.pokemon import get_species_by_national_dex
         from turbo_common import atomic_json, collection_ids
@@ -659,7 +689,6 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         ttk.Label(team_panel,textvariable=team_status,wraplength=500).grid(row=2,column=0,sticky="w",padx=4,pady=4)
         try:team_refresh()
         except (OSError,ValueError,KeyError,TypeError) as e:team_status.set("Team unavailable: "+str(e))
-        attach_scroll(scroll,form)
         footer=ttk.Frame(win)
         footer.grid(row=1,column=0,sticky="ew")
         footer.columnconfigure(0,weight=1)
@@ -695,10 +724,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             if process is None or not win.winfo_exists():return
             if process.poll() is None:
                 try:
-                    with open(result["log"],"rb") as f:
-                        f.seek(max(0,os.fstat(f.fileno()).st_size-4096))
-                        lines=f.read().decode("utf-8",errors="replace").splitlines()
-                    if lines:detail_text.set(lines[-1][:350])
+                    lines=result["log_cursor"].read(result["log"])
+                    if lines:
+                        result["last_line"]=lines[-1]
+                        set_if_changed(detail_text,lines[-1][:350])
                     for line in lines:
                         if line.startswith("WILD_POOL_SELECTED"):result["pool_line"]=line
                         if line.startswith("WILD_SEARCH_PROGRESS"):
@@ -706,23 +735,25 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                             m=search_metrics(line,int(result["settings"]["horizon"]),int(result["settings"]["attempts"]))
                             if m is not None:result["metrics"]=m
                         if line.startswith("WILD_LONG_REPLAY_PROGRESS"):result["replay_line"]=line
-                    last_line=lines[-1] if lines else ""
+                    last_line=result.get("last_line","")
                     if last_line.startswith(("WILD_TARGET_CANDIDATE","WILD_TARGET_TRACE","WILD_LONG_REPLAY_PROGRESS","WILD_VERIFY_TIMING","TARGET_RELOAD")):
-                        status.set("Verifying candidate with native replay; no capture until verification succeeds.")
-                    elif "metrics" in result:status.set("Searching for a qualifying encounter. Stops at first verified match.")
-                    else:status.set("Preparing search: calibration, indexing and worker selection.")
-                    usage=""
-                    try:
-                        meter=result.get("meter")
-                        if meter is not None:
-                            cpu=meter.cpu_percent(None)/max(1,os.cpu_count() or 1)
-                            usage=f" | CPU {cpu:.0f}% of host | {meter.memory_info().rss/1048576:.0f} MiB"
-                    except Exception:pass
-                    dashboard.set(f"Elapsed {duration_text(time.monotonic()-result['started'])}"+usage)
+                        set_if_changed(status,"Verifying candidate with native replay; no capture until verification succeeds.")
+                    elif "metrics" in result:set_if_changed(status,"Searching for a qualifying encounter. Stops at first verified match.")
+                    else:set_if_changed(status,"Preparing search: calibration, indexing and worker selection.")
+                    now=time.monotonic()
+                    if now>=result.get("next_meter",0):
+                        result["next_meter"]=now+1.0
+                        try:
+                            meter=result.get("meter")
+                            if meter is not None:
+                                cpu=meter.cpu_percent(None)/max(1,os.cpu_count() or 1)
+                                result["usage"]=f" | CPU {cpu:.0f}% of host | {meter.memory_info().rss/1048576:.0f} MiB"
+                        except Exception:pass
+                    set_if_changed(dashboard,f"Elapsed {duration_text(now-result['started'])}"+result.get("usage",""))
                     m=result.get("metrics")
                     if m:
-                        progress_value.set(m["percent"])
-                        metrics_text.set(f"{m['rate']:,.0f} idle FPS | {m['delay']:,} frames ({m['percent']:.2f}%) | {m['attempts']:,} attempts ({m['attempt_percent']:.2f}%)\n"
+                        set_if_changed(progress_value,m["percent"])
+                        set_if_changed(metrics_text,f"{m['rate']:,.0f} idle FPS | {m['delay']:,} frames ({m['percent']:.2f}%) | {m['attempts']:,} attempts ({m['attempt_percent']:.2f}%)\n"
                             f"Eligible {m['eligible']:,} | Rejected {m['filtered']:,} | Queued {m['queued']:,} | {m['mode']}\n"
                             f"Frame ceiling ETA: {duration_text(m['eta'])} (not catch ETA)"+
                             (f" | Next indexed window: {m['next_gap']:,} RNG draws away" if m["next_gap"] is not None else ""))
@@ -870,7 +901,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                     if cfg!=preset or not approved or count!=1:raise ValueError("Queued settings changed; close and edit the queue.")
                     queue.begin(queue_job,folder,route_order=queue_run["order"] if queue_run is not None else None)
                     queue_started=True
-                result.update(source=source,rom_crc=rom_crc,mode=mode,args=args,out=out,log=folder/"hunt.log",frame=emulator.get_frame_count(),started=time.monotonic(),settings=cfg,count=count,auto_apply=approved)
+                result.update(source=source,rom_crc=rom_crc,mode=mode,args=args,out=out,log=folder/"hunt.log",log_cursor=HuntLogCursor(),frame=emulator.get_frame_count(),started=time.monotonic(),settings=cfg,count=count,auto_apply=approved)
                 log=open(result["log"],"wb")
                 process=subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT,cwd=exe.parent,
                                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
@@ -955,6 +986,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         win.update_idletasks()
         width,height=place_window(win,(680,850),parent)
         win.minsize(min(520,width),min(340,height))
+        win.deiconify()
         win.grab_set()
         # Take focus away from the emulator so Windows can deliver wheel
         # messages to this modal even before a field is clicked.
@@ -979,6 +1011,32 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         try:parent.event_generate("<<CompetitiveQueueChanged>>")
         except tk.TclError:pass
 
+
+def route_display_key():
+    """Cheap display-only identity. Launch still uses an uncached route snapshot."""
+    from modules.context import context
+    from modules.memory import GameState,get_game_state
+    from modules.player import get_player_avatar
+    state=get_game_state()
+    if state!=GameState.OVERWORLD:return (id(context.emulator),state,None)
+    return (id(context.emulator),state,tuple(get_player_avatar().map_group_and_number))
+
+class QueueDisplayCache:
+    def __init__(self):
+        self.file_key=None;self.jobs=None;self.route_key=None;self.route=None
+    def read(self,queue,force=False):
+        try:
+            st=queue.path.stat()
+            key=(st.st_mtime_ns,st.st_size,st.st_ino)
+        except FileNotFoundError:key=("missing",)
+        if force or self.jobs is None or key!=self.file_key:
+            self.jobs=queue.read();self.file_key=key
+        return self.jobs
+    def location(self,force=False):
+        key=route_display_key()
+        if force or self.route is None or key!=self.route_key or self.route[1] is None:
+            self.route=route_context();self.route_key=key
+        return self.route
 
 def route_context():
     """Snapshot names and map identity for the queue manager."""
@@ -1034,6 +1092,7 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         from intelligent_hunt import HuntQueue
         self.window=window;self.queue=HuntQueue(context.profile.path)
         self.rows=[];self.last_render=None
+        self.cache=QueueDisplayCache()
         self.columnconfigure(0,weight=1)
         self.info=tk.StringVar(self,value="Reading current route…")
         ttk.Label(self,textvariable=self.info,wraplength=530).grid(row=0,column=0,columnspan=2,sticky="w",padx=4)
@@ -1056,7 +1115,7 @@ class CompetitiveQueuePanel(ttk.Labelframe):
             raise ValueError("Stop automation before editing or starting the queue.")
     def action(self,fn):
         try:
-            self.idle();fn();self.refresh()
+            self.idle();fn();self.refresh(force=True)
         except (OSError,ValueError,KeyError,TypeError,RuntimeError) as e:
             messagebox.showerror("Competitive queue",str(e),parent=self.window)
     def selected(self):
@@ -1072,29 +1131,31 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         if status.startswith("Skip"):text+=" — retained for another route."
         elif j.get("detail") and (status.startswith("Needs") or status.startswith("Ready — prior")):text+=" — "+j["detail"][:130]
         self.detail.set(text)
-    def refresh(self):
-        from modules.context import context
+    def refresh(self,force=False):
         from intelligent_hunt import route_queue_rows
         try:
-            jobs=self.queue.read()
-            label,names,_,_=route_context()
+            jobs=self.cache.read(self.queue,force)
+            label,names,_,_=self.cache.location(force)
             rows=route_queue_rows(jobs,names)
             ready=sum(status.startswith("Ready") for _,status in rows)
             skipped=sum(status.startswith("Skip") for _,status in rows)
             title=f"{label} | {ready} ready | {skipped} skipped here | {sum(j['state']=='done' for j,_ in rows)} saved"
-            render=(title,[(j["id"],status,j["preset"].get("species"),j["preset"].get("nature"),j["preset"].get("shiny_only"),j.get("detail","")) for j,status in rows])
+            render=(title,[(j["id"],status,j["preset"].get("species"),j["preset"].get("nature"),j["preset"].get("shiny_only"),j["preset"].get("ability"),j["preset"].get("minimum"),j.get("detail","")) for j,status in rows])
             if render==self.last_render:return
             selected=self.list.curselection()
             old_id=self.rows[selected[0]][0]["id"] if selected and selected[0]<len(self.rows) else None
-            self.rows=rows;self.last_render=render;self.info.set(title)
+            self.rows=rows;self.last_render=render;set_if_changed(self.info,title)
+            scroll_fraction=self.list.yview()[0]
             self.list.delete(0,"end")
             for i,(j,status) in enumerate(rows):
                 p=j["preset"]
                 self.list.insert("end",f"{status} | {p.get('species','Any')} | {p.get('nature','Any')}"+(" | Shiny" if p.get("shiny_only")=="1" else ""))
                 if j["id"]==old_id:self.list.selection_set(i)
+            self.list.yview_moveto(scroll_fraction)
             self.show_detail()
         except Exception as e:
-            self.info.set("Queue unavailable: "+str(e)[:160])
+            self.last_render=None
+            set_if_changed(self.info,"Queue unavailable: "+str(e)[:160])
     def remove(self):
         j=self.selected()
         if j["state"]=="interrupted":

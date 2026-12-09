@@ -74,7 +74,9 @@ def _wheel_router(top):
             # Embedded canvas windows can be reported as the canvas itself by
             # Tk, particularly with a modal grab. Walk the visible child
             # geometry for native scrolling controls before routing the page.
-            if contains(top):
+            # Usually Tk already returns the actual child. Only walk the
+            # embedded geometry when the target could conceal a native list.
+            if contains(top) and not isinstance(target,(tk.Listbox,tk.Text,ttk.Treeview)):
                 def nested(w):
                     if not contains(w):return None
                     if isinstance(w,(tk.Listbox,tk.Text,ttk.Treeview)):return w
@@ -149,12 +151,22 @@ def attach_scroll(canvas, body):
     if not getattr(canvas, "_scroll_ready", False):
         canvas._scroll_ready=True
         canvas._wheel_remainder=0.0
-        def region(_=None):
+        pending=[False]
+        last_region=[None]
+        def region():
+            pending[0]=False
             if canvas.winfo_exists():
-                canvas.configure(scrollregion=canvas.bbox("all") or (0,0,0,0))
-        body.bind("<Configure>",region,add="+")
-        canvas.bind("<Configure>",region,add="+")
-        canvas.after_idle(region)
+                bounds=canvas.bbox("all") or (0,0,0,0)
+                if bounds!=last_region[0]:
+                    last_region[0]=bounds
+                    canvas.configure(scrollregion=bounds)
+        def schedule_region(_=None):
+            if not pending[0]:
+                pending[0]=True
+                canvas.after_idle(region)
+        body.bind("<Configure>",schedule_region,add="+")
+        canvas.bind("<Configure>",schedule_region,add="+")
+        schedule_region()
         def wheel(event):
             button=getattr(event,"num",None)
             if button in (4,5):

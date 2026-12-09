@@ -74,6 +74,20 @@ class Controls(unittest.TestCase):
             # No global wheel binding or routing to a destroyed window.
             self.assertEqual(root.bind_all("<MouseWheel>"),global_wheel)
         finally:root.destroy()
+    def test_incremental_hunt_log(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            p=pathlib.Path(tmp)/"hunt.log"
+            p.write_bytes(b"first\npart")
+            cursor=gui.HuntLogCursor()
+            self.assertEqual(cursor.read(p),["first"])
+            self.assertEqual(cursor.read(p),[])
+            with p.open("ab") as f:f.write(b"ial\r\nnext\n")
+            self.assertEqual(cursor.read(p),["partial","next"])
+            p.write_bytes(b"reset\n")
+            self.assertEqual(cursor.read(p),["reset"])
+            p.write_bytes(b"x\n"*40000+b"latest\n")
+            self.assertEqual(cursor.read(p)[-1],"latest")
     def test_dashboard_metrics(self):
         line="WILD_SEARCH_PROGRESS idle_delay=3000 eligible_delays=2 filtered_delays=2999 native_attempts=4 queued=1 idle_mode=headless seconds=1.5 next_window_rng_gap=800"
         m=gui.search_metrics(line,12000,8192)
@@ -120,13 +134,18 @@ class Controls(unittest.TestCase):
                 q=HuntQueue(profile.path)
                 cfg={"mode":"wild","auto_catch":True,"repeat":"1","nature":"Timid"}
                 q.add_many([{**cfg,"species":"Abra"},{**cfg,"species":"Pidgey"}])
-                with patch.dict(sys.modules,{"modules.context":module}),patch.object(gui,"route_context",return_value=("Route 1",{"Pidgey"},(1,1),{})):
+                with patch.dict(sys.modules,{"modules.context":module}),patch.object(gui,"route_display_key",return_value=(1,"overworld",(1,1))),patch.object(gui,"route_context",return_value=("Route 1",{"Pidgey"},(1,1),{})) as route:
+
                     panel=gui.CompetitiveQueuePanel(root,root)
                     panel.pack();root.update()
                     self.assertIn("1 ready",panel.info.get())
                     self.assertIn("1 skipped",panel.info.get())
                     self.assertIn("Skip",panel.list.get(0))
                     self.assertIn("Ready",panel.list.get(1))
+                    with patch.object(panel.queue,"read",wraps=panel.queue.read) as read:
+                        for _ in range(10):panel.refresh()
+                        self.assertEqual(read.call_count,0)
+                    self.assertEqual(route.call_count,1)
                     panel.list.selection_set(0)
                     panel.show_detail()
                     self.assertIn("retained for another route",panel.detail.get())
