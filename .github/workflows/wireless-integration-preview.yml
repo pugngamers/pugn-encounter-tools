@@ -54,6 +54,7 @@ jobs:
       - run: python -m unittest discover -s release_tests -p test_ally_ldn_preflight.py -v
       - run: python -m unittest discover -s release_tests -p test_mtk_radio_link.py -v
       - run: python -m unittest discover -s release_tests -p test_mtk_pipe_probe.py -v
+      - run: python -m unittest discover -s release_tests -p test_ally_radio_manager.py -v
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
