@@ -122,7 +122,7 @@ def open_dialog(parent):
     from trade_save_guard import ensure_no_trade
     from responsive_ui import Sheet
     from turbo_worker import ACTIVE
-    from intelligent_hunt import rom_hunt_modes
+    from intelligent_hunt import rom_hunt_modes,crc32,LEAFGREEN
     try:
         if ACTIVE or context.bot_mode!="Manual" or get_game_state()!=GameState.OVERWORLD:
             raise ValueError("Use one local profile in Manual mode in the overworld.")
@@ -141,10 +141,15 @@ def open_dialog(parent):
     gui=context.gui
     old=gui.inputs_enabled
     sheet=Sheet(parent,"PugN Link preview","Wireless trading",
-        "External reference app · copy-only preview · no automatic profile changes",preferred=(760,720))
+        "Integrated wireless session · copy-only preview · no automatic profile changes",preferred=(760,760))
     gui.inputs_enabled=False
     gui._celio_session_active=True
-    state={"folder":None,"proc":None}
+    from wireless_backend import TradeProcess,configured_keys,detected_ports
+    state={"folder":None,"proc":None,"keys":configured_keys()}
+    ports=detected_ports()
+    port=tk.StringVar(sheet.box,value=ports[0] if len(ports)==1 else "")
+    if not ports and os.name=="nt":port.set("COM5")
+    game=tk.StringVar(sheet.box,value="leafgreen" if crc32(Path(profile.rom.file).read_bytes())==LEAFGREEN else "firered")
     try:
         emulator.set_inputs(0)
         sheet.label("Saved collection",section=True)
@@ -177,40 +182,89 @@ def open_dialog(parent):
                 if not q or q in " ".join(map(str,row)).casefold():
                     tree.insert("", "end",iid=str(i),values=row)
         query.trace_add("write",refresh);refresh()
-        status=sheet.label("Select one Pokémon to prepare a verified file.",section=True,pady=5)
+        sheet.label("Wireless adapter and console",section=True,pady=(5,0))
+        adapter=ttk.Frame(sheet.body);adapter.pack(fill="x",pady=2)
+        ttk.Label(adapter,text="USB port").pack(side="left")
+        ttk.Combobox(adapter,textvariable=port,values=ports,width=10).pack(side="left",padx=6)
+        ttk.Label(adapter,text="Game").pack(side="left")
+        ttk.Combobox(adapter,textvariable=game,values=("firered","leafgreen"),state="readonly",width=12).pack(side="left",padx=6)
+        key_label=sheet.label("Local keys configured" if state["keys"] else "Choose your local Switch keys file.")
+        def choose_keys():
+            chosen=filedialog.askopenfilename(parent=sheet.box,title="Select your own local prod.keys",filetypes=[("Switch keys","*.keys"),("All files","*.*")])
+            if chosen:
+                state["keys"]=Path(chosen)
+                key_label.configure(text="Local keys configured")
+        ttk.Button(sheet.body,text="Choose local keys",command=choose_keys).pack(anchor="w")
+        status=ttk.Label(sheet.footer,text="Select one Pokémon to prepare a verified file.",wraplength=670,justify="left")
+        status.pack(fill="x",pady=3)
         def prepare():
             try:
-                if running():raise ValueError("Close the reference app before preparing another offer.")
+                if running():raise ValueError("Finish or stop the active wireless session first.")
                 selected=tree.selection()
                 if len(selected)!=1:raise ValueError("Select exactly one Pokémon.")
                 if context.profile is not profile or context.emulator is not emulator or snapshot(profile,emulator)!=before:
                     raise ValueError("Active save changed; close and reopen the dialog.")
                 if not messagebox.askyesno("Export copy","Export a copy for the reference app? The original remains in your save.",parent=sheet.box):return
                 state["folder"]=prepare_export(profile.path,before,entries[int(selected[0])],checker)
-                status.configure(text="Verified offer.pk3 prepared. Open folder, then select this file in the reference trade tool.")
+                status.configure(text="Verified offer prepared. Select Become Leader on your own Switch and start wireless trade.")
             except Exception as exc:messagebox.showerror("Export stopped",str(exc),parent=sheet.box)
         def running():
             return state["proc"] is not None and state["proc"].poll() is None
+        def poll_trade():
+            proc=state["proc"]
+            if proc is None:return
+            if proc.poll() is None:
+                status.configure(text=("Stopping; wait for console to exit. " if proc.stopping else "Wireless session active. ")+proc.tail())
+                if proc.stopping and proc.stop_at is not None and __import__("time").monotonic()-proc.stop_at>=15:
+                    status.configure(text="Stop requested; radio still busy. Exit the trading room on Switch. Stop again to request a forced exit.")
+                sheet.box.after(400,poll_trade)
+                return
+            code=proc.finish()
+            state["proc"]=None
+            incoming=proc.folder/"backend-received.pk3"
+            if code==0 and incoming.is_file() and not proc.stopping:
+                try:
+                    obj=archive_received(proc.folder,incoming,checker)
+                    status.configure(text=f"Trade backend finished; received species #{obj['species']} independently verified and archived. Save on Switch. Original PokeBot Pokémon retained.")
+                except Exception as exc:
+                    status.configure(text="Received file needs review: "+str(exc))
+            else:
+                status.configure(text=f"Wireless session ended (exit {code}). Check console and session folder before retrying. Received data, if any, is retained for manual review.")
         def launch():
             try:
                 if running():return
                 if state["folder"] is None:raise ValueError("Prepare a verified offer first.")
+                if snapshot(profile,emulator)!=before:raise ValueError("Save changed; reopen the trading dialog.")
+                folder=state["folder"]
+                manifest=json.loads((folder/"session.json").read_text(encoding="utf-8"))
+                if manifest["status"]!="export_copy_verified" or digest((folder/"offer.pk3").read_bytes())!=manifest["offer_sha256"]:
+                    raise ValueError("Offer integrity or session state changed.")
                 exe=REFERENCE_DEFAULT
                 if not exe.is_file():
-                    chosen=filedialog.askopenfilename(parent=sheet.box,title="Select your trusted PokeLDN desktop application",filetypes=[("PokeLDN executable","pokeldn.exe")])
+                    chosen=filedialog.askopenfilename(parent=sheet.box,title="Select your trusted PokeLDN executable",filetypes=[("PokeLDN executable","pokeldn.exe")])
                     if not chosen:return
                     exe=Path(chosen)
-                if exe.name.lower()!="pokeldn.exe":raise ValueError("Choose pokeldn.exe.")
-                if not messagebox.askyesno("External app","Launch your separately installed PokeLDN? Use FireRed/LeafGreen Trade (Join), select offer.pk3, and choose your own console. This preview does not remove the original.",parent=sheet.box):return
-                state["proc"]=subprocess.Popen([str(exe.resolve())],cwd=str(exe.parent.resolve()))
-                status.configure(text="Reference app launched. Close it after the console has saved; then select the received .pk3 file.")
-            except Exception as exc:messagebox.showerror("Launch stopped",str(exc),parent=sheet.box)
+                if state["keys"] is None:raise ValueError("Choose your own local keys first.")
+                if not messagebox.askyesno("Start wireless trade","Close any separate PokeLDN window. Only your own Switch should be hosting nearby. This offers a verified copy; upstream may normalize the record, and the original stays in PokeBot. Confirm the intended Pokémon on the Switch before accepting. Continue?",parent=sheet.box):return
+                state["proc"]=TradeProcess(exe,folder,state["keys"],port.get().strip(),game.get())
+                status.configure(text="Connecting to your Switch. Accept POKELDN, sit, select and confirm on the console.")
+                sheet.box.after(400,poll_trade)
+            except Exception as exc:messagebox.showerror("Trade stopped",str(exc),parent=sheet.box)
+        def stop_trade():
+            proc=state["proc"]
+            if proc is None or proc.poll() is not None:return
+            if proc.stopping:
+                if __import__("time").monotonic()-proc.stop_at>=15 and messagebox.askyesno("Force exit","Only force exit after the console is out of the trade or the link is stuck. A completed trade may still have occurred; check both sides before retrying. Force exit?",parent=sheet.box):
+                    proc.force_stop()
+            elif messagebox.askyesno("Stop wireless session","If a trade is completing, let the console finish and save first. Stop the wireless session?",parent=sheet.box):
+                proc.stop()
+                status.configure(text="Graceful stop requested.")
         def show_folder():
             if state["folder"] is not None:
                 os.startfile(str(state["folder"]))
         def receive():
             try:
-                if running():raise ValueError("Close the reference app after completing the trade and normal console save.")
+                if running():raise ValueError("Finish the wireless session and normal console save first.")
                 if state["folder"] is None:raise ValueError("Prepare a session first.")
                 chosen=filedialog.askopenfilename(parent=sheet.box,title="Choose the received Pokémon file",filetypes=[("Gen III Pokémon","*.pk3")])
                 if not chosen:return
@@ -219,12 +273,13 @@ def open_dialog(parent):
             except Exception as exc:messagebox.showerror("Review stopped",str(exc),parent=sheet.box)
         def close():
             if running():
-                messagebox.showinfo("Reference trade active","Finish and close the reference application first.",parent=sheet.box);return
+                messagebox.showinfo("Wireless trade active","Finish the trade or use Stop wireless session first.",parent=sheet.box);return
             sheet.box.destroy()
         sheet.button("Prepare verified offer copy",prepare,True)
         sheet.button("Open session folder",show_folder)
-        sheet.button("Open PokeLDN reference app",launch)
-        sheet.button("Validate and archive received file",receive)
+        sheet.button("Start wireless trade",launch)
+        sheet.button("Stop wireless session",stop_trade)
+        sheet.button("Review received file manually",receive)
         sheet.button("Close",close)
         sheet.box.protocol("WM_DELETE_WINDOW",close)
         sheet.box.bind("<Escape>",lambda _: (close(),"break")[1])

@@ -100,6 +100,8 @@ jobs:
       - run: build-modern/Release/pugn_frame_bench.exe --wild-self-test
       - run: build-legacy/Release/pugn_frame_bench.exe --wild-self-test
       - run: python -m unittest discover -s release_tests -p test_wireless_trade.py -v
+      - run: python -m unittest discover -s release_tests -p test_wireless_backend.py -v
+      - run: python -m py_compile app/wireless_backend.py
       - run: python -m unittest discover -s release_tests -p test_trade_save_guard.py -v
       - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -k installed_direct_rng_policy -v
       - run: python -m py_compile app/wireless_trade.py app/modules/gui/emulator_controls.py

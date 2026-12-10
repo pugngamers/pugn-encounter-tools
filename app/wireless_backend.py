@@ -1,0 +1,100 @@
+"""Headless adapter to the user-installed PokeLDN v0.69.24 desktop executable.
+
+Use its own documented --run child entry point. No imported upstream code,
+no copied keys, no distributed upstream binaries, no save writes.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+
+def configured_keys():
+    """Read only the reference application's saved path, never the key file."""
+    settings=Path(os.environ.get("APPDATA",str(Path.home())))/"pokeldn"/"settings.json"
+    try:
+        value=json.loads(settings.read_text(encoding="utf-8")).get("keys")
+        if isinstance(value,str) and Path(value).expanduser().is_file():
+            return Path(value).expanduser()
+    except (OSError,ValueError,TypeError,AttributeError):
+        pass
+    path=Path.home()/".switch"/"prod.keys"
+    return path if path.is_file() else None
+
+def detected_ports():
+    try:
+        from local_radio import list_ports
+        return [p["port"] for p in list_ports() if p["vid"]=="303a" and p["pid"]=="1001"]
+    except (ImportError,OSError):
+        return []
+
+def command(exe, folder, keys, port, version):
+    exe,folder,keys=map(Path,(exe,folder,keys))
+    if exe.name.lower()!="pokeldn.exe" or not exe.is_file():
+        raise ValueError("Select your installed PokeLDN executable.")
+    if not keys.is_file():
+        raise ValueError("Select your own local prod.keys file.")
+    if not re.fullmatch(r"COM[1-9][0-9]{0,3}",port.upper()):
+        raise ValueError("Select an explicit USB COM port.")
+    if version not in ("firered","leafgreen"):
+        raise ValueError("Unsupported game.")
+    offer=folder/"offer.pk3"
+    if not offer.is_file():
+        raise ValueError("Prepare a verified offer first.")
+    incoming=folder/"backend-received.pk3"
+    if incoming.exists():
+        raise ValueError("This session already has a received record; review it.")
+    args=[str(exe.resolve()),"--run","bin/frlg_trade_join.py","--live",
+          "--phy","auto","--slot","0","--trades","1",
+          "--version",version,"--language","english","--keys",str(keys.resolve()),
+          "--out",str(incoming.resolve()),"--out-size","100","--out-format","pk3",
+          "--hold-after-trade","120",str(offer.resolve())]
+    # Inherited PokeLDN options can enable unexpected plugins, logs or offer edits.
+    env={k:v for k,v in os.environ.items() if not k.upper().startswith("POKELDN_")}
+    env.update(POKELDN_RADIO="esp32:"+port.upper(),POKELDN_MANAGED_RUN="1",
+        POKELDN_ALLOW_ILLEGAL="0",POKELDN_DATA=str((folder/"backend-data").resolve()),
+        PYTHONUNBUFFERED="1")
+    return args,env
+
+class TradeProcess:
+    def __init__(self,exe,folder,keys,port,version):
+        self.folder=Path(folder)
+        args,env=command(exe,folder,keys,port,version)
+        self.log_path=self.folder/"backend.log"
+        self.stopping=False
+        self.started=time.monotonic()
+        self.stop_at=None
+        # A session may only be transmitted once, even if the child fails.
+        with (self.folder/"backend-started").open("x",encoding="ascii") as marker:
+            marker.write("Single attempt; reconcile console and files before retrying.\n")
+        with self.log_path.open("xb") as log:
+            self.proc=subprocess.Popen(args,cwd=str(Path(exe).resolve().parent),env=env,
+                stdin=subprocess.PIPE,stdout=log,stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+    def poll(self):
+        return self.proc.poll()
+    def stop(self):
+        if self.poll() is None and not self.stopping:
+            self.stopping=True
+            self.stop_at=time.monotonic()
+            # The upstream managed child treats stdin EOF as Ctrl+C.
+            try:self.proc.stdin.close()
+            except OSError:pass
+    def force_stop(self):
+        if self.poll() is None:
+            self.proc.terminate()
+    def tail(self):
+        try:
+            with self.log_path.open("rb") as log:
+                log.seek(0,2)
+                log.seek(max(0,log.tell()-8192))
+                return "\n".join(log.read().decode("utf-8",errors="replace").splitlines()[-5:])[-1100:]
+        except OSError:
+            return ""
+    def finish(self):
+        code=self.poll()
+        if code is None:raise ValueError("Trade still running.")
+        if self.proc.stdin and not self.proc.stdin.closed:
+            self.proc.stdin.close()
+        return code
