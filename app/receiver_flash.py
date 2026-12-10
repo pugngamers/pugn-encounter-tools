@@ -12,7 +12,9 @@ import time
 VERSION="v0.69.24"
 COMMIT="46fb5e4be5f7f925fcbd0448690b23bc1daa627a"
 ARCHIVE_SHA="504540f589d7f140ee212882cc1176d9980e674bd8a603ba9611dc9d1b49042d"
-TOOL_VERSION="5.4.0"
+TOOL_VERSION="5.1.0"
+BACKUP_CHUNK=256*1024
+BACKUP_RETRIES=4
 
 def sha(path):
     with Path(path).open("rb") as stream:return hashlib.file_digest(stream,"sha256").hexdigest()
@@ -44,9 +46,9 @@ def flash_identity(output):
     if mac.group(1).lower()=="00:00:00:00:00:00":raise ValueError("Invalid board identity.")
     return int(size.group(1))*1024*1024,mac.group(1).lower()
 
-def command(python,port,*args,after="no-reset"):
+def command(python,port,*args,after="no-reset",before="default-reset"):
     if not re.fullmatch(r"COM[1-9][0-9]{0,3}",port):raise ValueError("Choose a valid USB COM port.")
-    return [str(python),"-m","esptool","--chip","esp32s3","--port",port,"--baud","460800","--before","default-reset","--after",after,*map(str,args)]
+    return [str(python),"-m","esptool","--chip","esp32s3","--port",port,"--baud","115200","--before",before,"--after",after,*map(str,args)]
 
 def run(args,log,timeout=600):
     env=os.environ.copy()
@@ -67,12 +69,56 @@ def tool_python(root,log,notify):
         run([sys.executable,"-m","venv",str(envdir)],log)
     if not python.is_file():raise RuntimeError("Private receiver tools environment is incomplete.")
     try:
-        run([str(python),"-c","import importlib.metadata as m; assert m.version('esptool')=='5.4.0'; import serial"],log,30)
+        run([str(python),"-c","import importlib.metadata as m; assert m.version('esptool')=='5.1.0'; import serial"],log,30)
     except RuntimeError:
         notify("Installing pinned receiver tools…")
         run([str(python),"-m","pip","--disable-pip-version-check","--no-input","install","esptool=="+TOOL_VERSION,"pyserial==3.5"],log)
-        run([str(python),"-c","import importlib.metadata as m; assert m.version('esptool')=='5.4.0'; import serial"],log,30)
+        run([str(python),"-c","import importlib.metadata as m; assert m.version('esptool')=='5.1.0'; import serial"],log,30)
     return python
+
+def segmented_backup(folder,size,call,check_board,notify=lambda message:None,chunk=BACKUP_CHUNK,retries=BACKUP_RETRIES):
+    """Read and verify fixed-size sections, retry only failed sections.
+    Never produce a completed backup until all sections have passed.
+    """
+    if size<=0 or chunk<=0 or retries<1:raise ValueError("Invalid backup parameters.")
+    folder=Path(folder)
+    parts=folder/"parts";parts.mkdir()
+    count=(size+chunk-1)//chunk
+    records=[]
+    for i,offset in enumerate(range(0,size,chunk)):
+        length=min(chunk,size-offset)
+        final=parts/f"part-{i:03d}.bin"
+        partial=parts/f"part-{i:03d}.bin.partial"
+        for attempt in range(1,retries+1):
+            partial.unlink(missing_ok=True)
+            # Identity checks fail closed; no retry on board changes.
+            check_board()
+            notify(f"Backing up section {i+1}/{count} (attempt {attempt}/{retries}) — do not unplug.")
+            try:
+                call("read-flash",hex(offset),hex(length),partial)
+                if not partial.is_file() or partial.stat().st_size!=length:
+                    raise RuntimeError("Incomplete section read.")
+                call("verify-flash",hex(offset),partial)
+            except (RuntimeError,OSError,subprocess.TimeoutExpired) as exc:
+                partial.unlink(missing_ok=True)
+                if attempt==retries:
+                    raise RuntimeError(f"Section {i+1}/{count} failed after {retries} attempts. No firmware written. Existing verified sections: {parts}") from exc
+                continue
+            partial.replace(final)
+            records.append({"offset":offset,"size":length,"sha256":sha(final)})
+            break
+    backup=folder/"original-flash.bin"
+    pending=folder/"original-flash.bin.partial"
+    with pending.open("xb") as out:
+        for i,record in enumerate(records):
+            part=parts/f"part-{i:03d}.bin"
+            if part.stat().st_size!=record["size"] or sha(part)!=record["sha256"]:
+                raise ValueError("Backup section changed during assembly; no firmware written.")
+            out.write(part.read_bytes())
+        out.flush();os.fsync(out.fileno())
+    if pending.stat().st_size!=size:raise ValueError("Assembled backup length incorrect; no firmware written.")
+    pending.replace(backup)
+    return backup,records
 
 def flash(root,port,notify=lambda message:None):
     if os.name!="nt":raise ValueError("Receiver setup currently supports Windows native USB.")
@@ -96,18 +142,17 @@ def flash(root,port,notify=lambda message:None):
     notify("Identifying ESP32-S3 and flash capacity…")
     size,mac=flash_identity(call("flash-id"))
     if image.stat().st_size>size:raise ValueError("Firmware exceeds detected flash capacity.")
-    backup=folder/"original-flash.bin"
-    notify("Backing up the entire original board flash. Do not unplug.")
-    call("read-flash","0x0",hex(size),backup)
-    if not backup.is_file() or backup.stat().st_size!=size:raise ValueError("Full backup incomplete; nothing written.")
-    call("verify-flash","0x0",backup)
-    (folder/"backup.json").write_text(json.dumps({"chip":"esp32s3","size":size,"sha256":sha(backup),"firmware_sha256":sha(image)},indent=2),encoding="utf-8")
-    check_port()
-    if flash_identity(call("flash-id"))!=(size,mac):raise ValueError("Board changed after backup; nothing written.")
+    def check_board():
+        check_port()
+        if flash_identity(call("flash-id"))!=(size,mac):raise ValueError("Board changed during backup; no firmware written.")
+    backup,parts=segmented_backup(folder,size,call,check_board,notify)
+    (folder/"backup.json").write_text(json.dumps({"chip":"esp32s3","size":size,"sha256":sha(backup),"firmware_sha256":sha(image),"sections":parts,"baud":115200,"esptool":TOOL_VERSION},indent=2),encoding="utf-8")
+    check_board()
     # Keep image header settings. Never force, erase entire flash, or modify eFuses.
     notify("Writing receiver firmware. Keep the board connected and powered.")
-    call("write-flash","0x0",image)
+    call("write-flash","0x0",image,after="hard-reset")
     notify("Verifying programmed firmware and restarting receiver…")
+    if flash_identity(call("flash-id"))!=(size,mac):raise ValueError("Board identity changed after write; review backup.")
     call("verify-flash","0x0",image,after="hard-reset")
     notify("Checking receiver HELLO/INFO response…")
     time.sleep(3)

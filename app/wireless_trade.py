@@ -211,6 +211,8 @@ def open_dialog(parent):
                 chip=", ".join(c["chipset"] for c in info["internal_wifi"]) or "chipset not verified"
                 detail="ROG Ally X detected · "+chip+". "+info["internal_status"]+". "
                 detail+=("Using ESP32 fallback." if available else "Connect an ESP32 to trade in this build.")
+                from ally_ldn_preflight import evaluate
+                state["internal_preflight"]=evaluate(info)
             else:
                 detail="USB radio: "+(", ".join(available) if available else "No compatible port automatically detected; choose the actual COM port.")
             if info["device_query_error"]:detail+=" "+info["device_query_error"]
@@ -221,6 +223,14 @@ def open_dialog(parent):
             threading.Thread(target=hardware_worker,daemon=True).start()
             sheet.box.after(150,finish_hardware)
         ttk.Button(sheet.body,text="Refresh adapters",command=refresh_hardware).pack(anchor="w",pady=2)
+        def internal_report():
+            report=state.get("internal_preflight")
+            if report is None:
+                messagebox.showinfo("Internal radio","Refresh adapters first on the Ally X.",parent=sheet.box);return
+            text=json.dumps(report,indent=2)
+            sheet.box.clipboard_clear();sheet.box.clipboard_append(text)
+            messagebox.showinfo("Ally X radio diagnostics","Read-only compatibility report copied to clipboard. Internal trading is not yet enabled. Paste the report for development diagnostics.",parent=sheet.box)
+        ttk.Button(sheet.body,text="Copy Ally X radio diagnostics",command=internal_report).pack(anchor="w",pady=2)
         threading.Thread(target=hardware_worker,daemon=True).start()
         sheet.box.after(150,finish_hardware)
         key_label=sheet.label("Local keys configured" if state["keys"] else "Choose your local Switch keys file.")
