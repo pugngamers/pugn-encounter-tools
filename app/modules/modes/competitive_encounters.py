@@ -18,7 +18,7 @@ from modules.memory import GameState,get_game_state
 from modules.tasks import get_global_script_context
 from modules.player import player_avatar_is_standing_still
 from modules.modes.intelligent_capture import finish_capture,record
-from special_hunt import MODES,decision
+from special_hunt import MODES,decision,egg_result
 from turbo_common import collection_ids
 
 def live_ids():
@@ -90,7 +90,7 @@ class CompetitiveEncounter:
     def capture_session(self,s,p):
         identity=p.data[:8].hex()
         # The source save and all existing Pokémon must still be intact.
-        gift=s["kind"]=="Gift Pokémon"
+        gift=s["kind"] in ("Gift Pokémon","Togepi egg","Egg hatching")
         verify_baseline(s,new_identity=identity if gift else None)
         if collection_ids(s["before"])[1][identity]:
             raise ValueError("Target identity is already in the baseline; review manually.")
@@ -163,8 +163,11 @@ class CompetitiveGifts(CompetitiveEncounter,StaticGiftResetsMode):
             s=self.active()
             identity=mon.data[:8].hex()
             verify_baseline(s,new_identity=identity)
-            encounter=EncounterInfo.create(mon,EncounterType.Gift)
+            encounter=EncounterInfo.create(mon,EncounterType.Hatched if s["kind"]=="Togepi egg" else EncounterType.Gift)
             s,outcome=self.classify(encounter)
+            if s["kind"]=="Togepi egg" and outcome=="reject":
+                blocked=mon.species.name in context.config.catch_block.block_list or mon.species_name_for_stats in context.config.catch_block.block_list
+                outcome="review" if blocked else egg_result(s["target"],mon,repeatable=True)
             # A different fossil/choice must never be silently reset.
             if mon.species.index!=s["target"].species:outcome="review"
             if outcome=="reject":
@@ -189,3 +192,119 @@ class CompetitiveGifts(CompetitiveEncounter,StaticGiftResetsMode):
             from modules.modes.intelligent_capture import stop
             if getattr(context,"_intelligent_capture",None) is not None:stop("Gift collection stopped: "+str(exc))
             else:self.stop("Gift collection stopped: "+str(exc))
+
+class CompetitiveTogepi(CompetitiveGifts):
+    managed_egg_hatch=True
+
+    @staticmethod
+    def name():return MODES["Togepi egg"]
+
+    def on_egg_hatched(self,encounter,party_index):
+        from modules.pokemon_party import get_party_size
+        if party_index!=get_party_size()-1:
+            self.stop("Unexpected egg hatched; no further resets.")
+        else:self._egg_has_hatched=True
+        return True
+
+
+class CompetitiveEggs(CompetitiveGifts):
+    """One owned or daycare egg, never release, never reset."""
+    managed_egg_hatch=True
+
+    @staticmethod
+    def name():return MODES["Egg hatching"]
+
+    def on_egg_hatched(self,encounter,party_index):
+        self.hatched_index=party_index
+        return True
+
+    def run(self):
+        from modules.pokemon_party import get_party
+        from modules.player import get_player_avatar,get_player
+        from modules.map_data import MapFRLG
+        from modules.memory import get_event_flag
+        from modules.daycare import get_daycare_data,DaycareCompatibility
+        from modules.modes.util import (navigate_to,talk_to_npc,wait_for_task_to_start_and_finish,
+            wait_for_n_frames,wait_for_player_avatar_to_be_controllable)
+        s=self.active()
+        self.hatched_index=None
+        try:
+            verify_baseline(s)
+            if get_player_avatar().map_group_and_number!=MapFRLG.FOUR_ISLAND:
+                raise ValueError("Start outside on Four Island.")
+            party=get_party()
+            existing=s.get("existing_egg")
+            initial_count=len(party)
+            eggs=list(party.eggs)
+            if existing:
+                if len(eggs)!=1 or eggs[0].data[:8].hex()!=existing:raise ValueError("Party egg changed.")
+                expected_pid=existing[:8]
+                expected_index=next(i for i,p in enumerate(party) if p.is_egg)
+            else:
+                if eggs or initial_count>=6:raise ValueError("Use an empty party slot and no other eggs.")
+                data=get_daycare_data()
+                if data is None or data.compatibility[0]==DaycareCompatibility.Incompatible:
+                    raise ValueError("Daycare parents are not compatible.")
+                expected_pid=None
+                expected_index=initial_count
+            bike=get_player().registered_item
+            use_bike=bike is not None and bike.name=="Bicycle"
+            def guarded(steps):
+                for _ in steps:
+                    self.active()
+                    if get_player_avatar().map_group_and_number!=MapFRLG.FOUR_ISLAND:
+                        raise ValueError("Left Four Island; stopped.")
+                    yield
+            def lap():
+                if use_bike and not get_player_avatar().is_on_bike:
+                    context.emulator.press_button("Select")
+                    yield
+                    yield
+                for point in ((12,15),(12,16),(16,16),(16,15)):
+                    yield from navigate_to(MapFRLG.FOUR_ISLAND,point)
+                    if self.hatched_index is not None:return
+                    if expected_pid is None and get_event_flag("PENDING_DAYCARE_EGG"):return
+            if not existing:
+                context.message="Waiting for a daycare egg..."
+                while not get_event_flag("PENDING_DAYCARE_EGG"):
+                    yield from guarded(lap())
+                if get_player_avatar().is_on_bike:
+                    context.emulator.press_button("Select")
+                    yield from guarded(wait_for_n_frames(2))
+                yield from guarded(talk_to_npc(1))
+                yield from guarded(wait_for_task_to_start_and_finish("Task_DrawFieldMessageBox","A"))
+                yield from guarded(wait_for_task_to_start_and_finish("Task_YesNoMenu_HandleInput","A"))
+                yield from guarded(wait_for_task_to_start_and_finish("Task_Fanfare"))
+                yield from guarded(wait_for_task_to_start_and_finish("Task_DrawFieldMessageBox","B"))
+                while get_event_flag("PENDING_DAYCARE_EGG"):
+                    context.emulator.press_button("B")
+                    yield from guarded(wait_for_n_frames(5))
+                party=get_party()
+                if len(party)!=initial_count+1 or len(party.eggs)!=1 or not party[-1].is_egg or not party[-1].is_valid:
+                    raise ValueError("Unexpected daycare collection; review manually.")
+                expected_pid=party[-1].data[:4].hex()
+                verify_baseline(s,new_identity=party[-1].data[:8].hex())
+            context.message="Hatching one egg — no Pokémon will be released."
+            while self.hatched_index is None:
+                yield from guarded(lap())
+            yield from guarded(wait_for_player_avatar_to_be_controllable())
+            party=get_party()
+            if self.hatched_index!=expected_index or len(party)!=initial_count+(0 if existing else 1):
+                raise ValueError("Unexpected hatch or party count; review manually.")
+            mon=party[expected_index]
+            if not mon.is_valid or mon.is_egg or mon.data[:4].hex()!=expected_pid:
+                raise ValueError("Hatched Pokémon identity could not be verified.")
+            encounter=EncounterInfo.create(mon,EncounterType.Hatched)
+            context.config.reload_file("catch_block")
+            blocked=mon.species.name in context.config.catch_block.block_list or mon.species_name_for_stats in context.config.catch_block.block_list
+            outcome="review" if blocked else egg_result(s["target"],mon)
+            if not existing:verify_baseline(s,new_identity=mon.data[:8].hex())
+            if not self.preserve(encounter,s,outcome) or existing:
+                self.stop("Egg hatched: "+mon.species.name+" ("+outcome+"). Retained in party; save manually.")
+                return
+            self.capture_session(s,mon)
+            yield from finish_capture(None)
+        except Exception as exc:
+            from modules.modes.intelligent_capture import stop
+            if getattr(context,"_intelligent_capture",None) is not None:stop("Egg hatch stopped: "+str(exc))
+            else:self.stop("Egg hatch stopped: "+str(exc))

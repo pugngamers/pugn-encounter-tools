@@ -397,7 +397,7 @@ class EggHatchListener(BotListener):
             self._hatching_party_index = unpack_uint16(read_symbol("gSpecialVar_0x8004"))
             self._encounter_info = EncounterInfo.create(get_party()[self._hatching_party_index], EncounterType.Hatched)
             if context.bot_mode != "Manual":
-                context.controller_stack.append(self.handle_hatching_egg())
+                context.controller_stack.append(self.handle_hatching_egg(getattr(bot_mode,"managed_egg_hatch",False)))
             else:
                 _ensure_plugin_hook_will_run(plugin_egg_starting_to_hatch(self._encounter_info))
         elif is_handling_hatch and not frame.script_is_active(self._script_name):
@@ -411,6 +411,10 @@ class EggHatchListener(BotListener):
                 egg_data = context.emulator.read_bytes(egg_data_pointer, length=16)
                 if 4 <= egg_data[2] <= 12:
                     self._encounter_info.pokemon = get_party()[self._hatching_party_index]
+                    if getattr(bot_mode,"managed_egg_hatch",False):
+                        self._reported_hatched_egg = True
+                        bot_mode.on_egg_hatched(self._encounter_info, self._hatching_party_index)
+                        return
                     do_not_switch_to_manual = False
                     if bot_mode.on_egg_hatched(self._encounter_info, self._hatching_party_index) is True:
                         do_not_switch_to_manual = True
@@ -427,9 +431,11 @@ class EggHatchListener(BotListener):
 
     @isolate_inputs
     @debug.track
-    def handle_hatching_egg(self):
-        yield from plugin_egg_starting_to_hatch(self._encounter_info)
-        nickname_choice = plugin_should_nickname_pokemon(self._encounter_info)
+    def handle_hatching_egg(self, managed=False):
+        nickname_choice = None
+        if not managed:
+            yield from plugin_egg_starting_to_hatch(self._encounter_info)
+            nickname_choice = plugin_should_nickname_pokemon(self._encounter_info)
         while self._script_name in get_global_script_context().stack:
             if nickname_choice is not None:
                 egg_data_pointer = unpack_uint32(read_symbol(self._symbol_name))

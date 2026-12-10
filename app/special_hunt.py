@@ -1,11 +1,11 @@
-"""Natural encounter filters for FRLG fishing, fixed battles and non-egg gifts.
+"""Natural encounter filters for FRLG fishing, fixed battles and gifts and egg hatching.
 
 No emulator imports: strict filter policy can be tested without a ROM.
 """
 from dataclasses import dataclass
 from intelligent_hunt import validate_species_preset, ivs
 
-MODES={"Fishing":"Competitive fishing","Static / legendary":"Competitive static","Gift Pokémon":"Competitive gifts"}
+MODES={"Fishing":"Competitive fishing","Static / legendary":"Competitive static","Gift Pokémon":"Competitive gifts","Egg hatching":"Competitive eggs","Togepi egg":"Competitive Togepi"}
 GIFT_SPECIES={"Kanto Fossils":("Omanyte","Kabuto","Aerodactyl"),
               "Lapras":("Lapras",),"Hitmonlee":("Hitmonlee",),"Hitmonchan":("Hitmonchan",),
               "Eevee":("Eevee",),"Magikarp":("Magikarp",)}
@@ -51,3 +51,11 @@ def fish_species(table,rod):
 
 def valid_mode(kind,name):
     return MODES.get(kind)==name
+
+
+def egg_result(target,pokemon,blocked=False,repeatable=False):
+    """Retain all nonmatching daycare/owned eggs; only gift reset can retry."""
+    outcome=decision(target,pokemon,blocked)
+    if pokemon.species.index!=target.species:
+        return "review"
+    return "review" if outcome=="reject" and not repeatable else outcome

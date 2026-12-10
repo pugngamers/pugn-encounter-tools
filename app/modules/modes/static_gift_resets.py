@@ -176,6 +176,8 @@ class StaticGiftResetsMode(BotMode):
         )
 
         saved_party_count=len(save_data.get_party())
+        if getattr(self,"managed_egg_hatch",False) and (save_data.get_party().eggs or get_party().eggs):
+            raise BotModeError("Remove other party eggs and save before the gift egg hunt.")
         while context.bot_mode != "Manual":
             yield from soft_reset()
             yield from _coordinated_rng_wait()
@@ -263,6 +265,13 @@ class StaticGiftResetsMode(BotMode):
                     yield from wait_for_player_avatar_to_be_controllable()
                     self._egg_has_hatched = False
                     yield from hatch_egg()
+                review=getattr(self,"review_gift",None)
+                if review is not None:
+                    yield from wait_for_player_avatar_to_be_controllable()
+                    party=get_party()
+                    if len(party)!=saved_party_count+1 or not self._egg_has_hatched:
+                        raise BotModeError("Unexpected gift hatch; stopped before resetting.")
+                    yield from review(party[-1])
             else:
                 review=getattr(self,"review_gift",None)
                 if review is not None:

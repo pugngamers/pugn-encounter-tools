@@ -561,7 +561,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 nonlocal special_requested
                 if process is not None and process.poll() is None:return
                 special_requested=True;win.destroy()
-            ttk.Button(header,text="Fishing / static / gift encounters…",command=open_special).pack(anchor="w",pady=(0,4))
+            ttk.Button(header,text="Fishing / static / gifts / eggs…",command=open_special).pack(anchor="w",pady=(0,4))
         navigation=ttk.Frame(header);navigation.pack(fill="x")
         section=tk.StringVar(win,value="Hunt")
         for i,(key,label) in enumerate((("Hunt","Hunt settings"),("Advanced","Advanced limits"),("Team","Competitive team"))):

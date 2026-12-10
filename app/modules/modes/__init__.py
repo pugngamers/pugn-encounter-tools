@@ -16,7 +16,7 @@ def get_bot_modes() -> list[Type[BotMode]]:
 
     if len(_bot_modes) == 0:
         from .intelligent_capture import IntelligentCaptureMode
-        from .competitive_encounters import CompetitiveFishing, CompetitiveStatic, CompetitiveGifts
+        from .competitive_encounters import CompetitiveFishing, CompetitiveStatic, CompetitiveGifts, CompetitiveEggs, CompetitiveTogepi
         from .berry_blend import BerryBlendMode
         from .bunny_hop import BunnyHopMode
         from .daycare import DaycareMode
@@ -43,7 +43,7 @@ def get_bot_modes() -> list[Type[BotMode]]:
 
         _bot_modes = [
             IntelligentCaptureMode,
-            CompetitiveFishing, CompetitiveStatic, CompetitiveGifts,
+            CompetitiveFishing, CompetitiveStatic, CompetitiveGifts, CompetitiveEggs, CompetitiveTogepi,
             BerryBlendMode,
             BunnyHopMode,
             DaycareMode,

@@ -140,7 +140,7 @@ class EmulatorControls:
         self.menu_bar.add_cascade(label="Emulator", menu=self.emulator_menu)
         hunt_menu=Menu(self.window,tearoff=0)
         hunt_menu.add_command(label="Intelligent Hunt (recommended)…",command=self._open_intelligent_hunt,state="normal" if self._intelligent_available else "disabled")
-        hunt_menu.add_command(label="Intelligent fishing / static / gifts…",command=lambda:__import__("modules.gui.special_hunt",fromlist=["open_dialog"]).open_dialog(self.window),state="normal" if self._intelligent_available else "disabled")
+        hunt_menu.add_command(label="Intelligent fishing / static / gifts / eggs…",command=lambda:__import__("modules.gui.special_hunt",fromlist=["open_dialog"]).open_dialog(self.window),state="normal" if self._intelligent_available else "disabled")
         hunt_menu.add_command(label="Legacy hunting and tools…",command=lambda:self._open_legacy_modes())
         hunt_menu.add_separator()
         hunt_menu.add_command(label="Manual play / Stop automation",command=lambda:context.set_manual_mode())

@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
-from special_hunt import Target,decision,fish_species,GIFT_SPECIES,MODES
+from special_hunt import Target,decision,fish_species,GIFT_SPECIES,MODES,egg_result
 
 class SpecialTests(unittest.TestCase):
     def setUp(self):
@@ -40,6 +40,18 @@ class SpecialTests(unittest.TestCase):
         self.assertEqual(fish_species(table,"Good Rod"),("Poliwag",))
         self.assertEqual(fish_species(None,"Old Rod"),())
         self.assertNotIn("Togepi",GIFT_SPECIES)
-        self.assertEqual(len(set(MODES.values())),3)
+        self.assertEqual(len(set(MODES.values())),5)
+
+    def test_egg_policy(self):
+        self.assertEqual(egg_result(self.target,self.mon),"match")
+        self.mon.is_shiny=False
+        self.assertEqual(egg_result(self.target,self.mon),"review")
+        self.assertEqual(egg_result(self.target,self.mon,repeatable=True),"reject")
+        self.mon.is_shiny=True
+        self.assertEqual(egg_result(self.target,self.mon,blocked=True),"review")
+        self.mon.is_egg=True
+        self.assertEqual(egg_result(self.target,self.mon,repeatable=True),"review")
+        self.mon.is_egg=False;self.mon.species=NS(index=25)
+        self.assertEqual(egg_result(self.target,self.mon,repeatable=True),"review")
 
 if __name__=="__main__":unittest.main()

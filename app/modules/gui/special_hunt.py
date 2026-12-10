@@ -32,6 +32,22 @@ def available():
     item=gift()
     if item is not None and item[2] in GIFT_SPECIES:
         result["Gift Pokémon"]=(GIFT_SPECIES[item[2]],item[2])
+    from modules.pokemon_party import get_party
+    from modules.daycare import get_daycare_data,DaycareCompatibility
+    from modules.map_data import MapFRLG
+    from modules.pokemon import get_species_by_national_dex
+    party=get_party()
+    if item is not None and item[2]=="Togepi" and not party.eggs and len(party)<6:
+        result["Togepi egg"]=(("Togepi",),"Water Labyrinth gift egg")
+    if get_player_avatar().map_group_and_number==MapFRLG.FOUR_ISLAND:
+        eggs=list(party.eggs)
+        if len(eggs)==1 and eggs[0].is_valid:
+            result["Egg hatching"]=((eggs[0].species.name,),"One existing party egg; manual save")
+        elif not eggs and len(party)<6:
+            data=get_daycare_data()
+            if data is not None and data.compatibility[0]!=DaycareCompatibility.Incompatible:
+                result["Egg hatching"]=(tuple(sorted(get_species_by_national_dex(i).name for i in range(1,387))),
+                                        "Daycare: select expected offspring; collect and hatch one egg")
     return result
 
 def open_dialog(parent):
@@ -59,14 +75,14 @@ def open_dialog(parent):
         ensure_no_trade()
         choices=available()
         if not choices:
-            raise ValueError("Face fishable water with your desired rod registered to Select, a supported static Pokémon, or a non-egg gift NPC. Save normally first.")
+            raise ValueError("Face fishable water with your desired rod registered to Select, a supported static Pokémon or gift NPC, or visit Four Island with one egg or compatible daycare parents and an empty party slot. Save normally first.")
         profile,emulator=context.profile,context.emulator
         before=snapshot(profile,emulator)
         species=[get_species_by_national_dex(i) for i in range(1,387)]
         by_name={sp.name:sp for sp in species};by_index={sp.index:sp for sp in species}
     except Exception as exc:
         messagebox.showinfo("Competitive encounters",str(exc),parent=parent);return
-    sheet=Sheet(parent,"Intelligent Hunt — other encounters","Fishing, static and gifts",
+    sheet=Sheet(parent,"Intelligent Hunt — other encounters","Fishing, static, gifts and eggs",
         "Natural encounter filtering · no Direct RNG · one target per session",preferred=(620,740))
     gui=context.gui;old=gui.inputs_enabled
     gui.inputs_enabled=False;gui._intelligent_hunt_active=True
@@ -87,7 +103,8 @@ def open_dialog(parent):
         ttk.Checkbutton(sheet.body,text="Shiny required",variable=shiny).pack(anchor="w",pady=3)
         sheet.label("Competitive preset")
         ttk.Combobox(sheet.body,textvariable=quality,values=("Any stats","Relaxed","Balanced","Strict"),state="readonly").pack(fill="x")
-        ttk.Checkbutton(sheet.body,text="Automatically catch / collect and save a match (experimental)",variable=auto).pack(anchor="w",pady=4)
+        auto_box=ttk.Checkbutton(sheet.body,text="Automatically catch / collect and save a match (experimental)",variable=auto)
+        auto_box.pack(anchor="w",pady=4)
         fields={k:tk.StringVar(sheet.box,value=v) for k,v in
             {"nature":"Any","ability":"Any","gender":"Any","minimum":"0,0,0,0,0,0","maximum":"31,31,31,31,31,31","min_total":"0"}.items()}
         advanced=tk.BooleanVar(sheet.box,value=False)
@@ -117,10 +134,13 @@ def open_dialog(parent):
         def change(*_):
             names,detail=choices[kind.get()]
             species_box.configure(values=names)
-            selected.set(names[0]);info.configure(text="Detected: "+detail)
+            selected.set("" if kind.get()=="Egg hatching" and len(names)>1 else names[0]);info.configure(text="Detected: "+detail)
+            if kind.get()=="Egg hatching" and len(names)==1:
+                auto.set(False);auto_box.configure(state="disabled")
+            else:auto_box.configure(state="normal")
             apply()
         kind.trace_add("write",change);selected.trace_add("write",apply);quality.trace_add("write",apply);change()
-        sheet.label("Save normally before starting. Reset modes reload your saved game. Unmatched shinies and unexpected encounters are preserved for manual review. Togepi egg and Direct RNG remain legacy/research only.")
+        sheet.label("Save normally before starting. Reset modes reload your saved game. Unmatched shinies and unexpected encounters are preserved for manual review. Egg hatching retains every hatch; only the Togepi gift retries nonmatches. Existing eggs require manual saving. Direct RNG is not used.")
         def start():
             nonlocal pending
             try:
@@ -128,11 +148,12 @@ def open_dialog(parent):
                     raise ValueError("Profile changed; reopen the hunt.")
                 if snapshot(profile,emulator)!=before or available()!=choices:
                     raise ValueError("Location, rod or save changed; reopen the hunt.")
-                if kind.get()!="Fishing":
+                if kind.get() not in ("Fishing","Egg hatching"):
                     if context.config.cheats.random_soft_reset_rng:raise ValueError("Disable random soft-reset RNG memory edits in settings before this natural hunt.")
                     fixed=static() if kind.get()=="Static / legendary" else gift()
                     location,coords=(fixed.map,fixed.coordinates) if kind.get()=="Static / legendary" else fixed[:2]
                     assert_saved_on_map(SavedMapLocation(location,coords,facing=True),"Save while facing the target before starting.")
+                if selected.get() not in by_name:raise ValueError("Select the expected offspring species.")
                 sp=by_name[selected.get()]
                 target=Target.make(sp,{k:v.get() for k,v in fields.items()},shiny.get())
                 if auto.get() and not (Path(get_base_path())/"intelligent_engine"/"PugN.PKHeXCheck.exe").is_file():
@@ -140,8 +161,13 @@ def open_dialog(parent):
                 session={"kind":kind.get(),"mode":MODES[kind.get()],"target":target,"profile":profile,
                          "emulator":emulator,"before":before,"auto":auto.get(),"limit":100000,
                          "deadline":time.monotonic()+24*60*60}
+                if kind.get()=="Egg hatching":
+                    from modules.pokemon_party import get_party
+                    eggs=list(get_party().eggs)
+                    session["existing_egg"]=eggs[0].data[:8].hex() if eggs else None
+                    if eggs:session["auto"]=False
                 verify_baseline(session)
-                if not messagebox.askyesno("Start competitive hunt","Start one natural hunt? "+("Matched Pokémon will be caught using balls only, or collected from the gift NPC, then saved and independently checked. " if auto.get() else "A match pauses for manual play. ")+"Reset modes reload your last in-game save. A baseline backup will be retained.",parent=sheet.box):return
+                if not messagebox.askyesno("Start competitive hunt","Start one natural hunt? "+("Matched Pokémon will be caught using balls only, or collected from the gift NPC, then saved and independently checked. " if auto.get() else "A match pauses for manual play. ")+"Reset modes reload your last in-game save. Daycare hatches one egg and never releases Pokémon; nonmatches are retained. A baseline backup will be retained.",parent=sheet.box):return
                 root=profile.path/"competitive_encounters";root.mkdir(exist_ok=True)
                 folder=Path(tempfile.mkdtemp(prefix="hunt-",dir=root))
                 (folder/"before.sav").write_bytes(before)
