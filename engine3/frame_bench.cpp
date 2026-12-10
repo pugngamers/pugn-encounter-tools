@@ -1488,7 +1488,7 @@ int main(int argc,char** argv) try{
             }
             mLogSetDefaultLogger(nullptr);return 0;
         }
-        if(a=="--wild-self-test"){wild49::competitive_window_test();return wild49::self_test();}
+        if(a=="--wild-self-test"){wild49::competitive_window_test();wild49::calibration_policy_test();return wild49::self_test();}
         if(a=="--wild-limits-check"){wildLimitsCheck=true;continue;}
         if(a=="--starter-limits-check"){starterLimitsCheck=true;continue;}
         if(a=="--wild-probe"){wildProbe=true;continue;}

@@ -599,6 +599,32 @@ static bool strict_trace(const InstructionForecast& f){
     return f.entry&&f.args&&f.returned&&f.nativeMatch&&f.identity&&f.entryRngKnown&&f.returnRngKnown&&f.expandedMatch
         &&(!f.aligned||(f.boundaryChecks>0u&&f.boundaryMismatches==0u));
 }
+// Direct RNG uses the bounded expanded forecast frozen at function entry.
+// Unlike baseline-only calibration, it permits a modeled extra RNG draw,
+// but only with exact native identity and event-aligned frame oracle parity.
+static bool calibration_trace(const InstructionForecast& f,bool direct){
+    return f.aligned&&f.entryPcSeen>0u&&f.wrongPointer==0u&&strict_trace(f)
+        &&(direct||f.baselineMatch);
+}
+static void calibration_policy_test(){
+    InstructionForecast f{};
+    f.entry=f.args=f.returned=f.nativeMatch=f.identity=f.entryRngKnown=f.returnRngKnown=f.expandedMatch=f.aligned=true;
+    f.entryPcSeen=1u;f.boundaryChecks=5u;
+    // Route 1 trace: exact expanded match, baseline miss, zero boundary mismatches.
+    require(calibration_trace(f,true)&&!calibration_trace(f,false),"direct expanded-only calibration");
+    f.baselineMatch=true;
+    require(calibration_trace(f,true)&&calibration_trace(f,false),"baseline calibration");
+    f.baselineMatch=false;
+    f.expandedMatch=false;require(!calibration_trace(f,true),"reject unmodeled PID/IV");f.expandedMatch=true;
+    f.nativeMatch=false;require(!calibration_trace(f,true),"reject native mismatch");f.nativeMatch=true;
+    f.identity=false;require(!calibration_trace(f,true),"reject identity mismatch");f.identity=true;
+    f.returnRngKnown=false;require(!calibration_trace(f,true),"reject RNG discontinuity");f.returnRngKnown=true;
+    f.boundaryMismatches=1u;require(!calibration_trace(f,true),"reject frame boundary mismatch");f.boundaryMismatches=0u;
+    f.boundaryChecks=0u;require(!calibration_trace(f,true),"reject absent boundary oracle");f.boundaryChecks=5u;
+    f.aligned=false;require(!calibration_trace(f,true),"reject legacy unaligned trace");f.aligned=true;
+    f.wrongPointer=1u;require(!calibration_trace(f,true),"reject wrong enemy pointer");
+    std::cout<<"WILD_DIRECT_CALIBRATION_POLICY_TEST status=PASS"<<std::endl;
+}
 // B70: opt into headless idle only after exact serialized checkpoints and
 // per-frame game/RNG parity against the original rendered path. Existing
 // independent full replay and target verification remain mandatory.
@@ -1045,7 +1071,7 @@ static int direct_wild_search(const std::vector<uint8_t>& rom,const std::vector<
         if(seeds[nature].empty())continue;
         DirectEntry entry;entry.delay=delay;entry.cadence=cadence;
         auto f=trace_forecast(rom,state,bios,delay,axis,cadence,natural,6u,true,&entry.state);
-        if(!strict_trace(f)||!f.baselineMatch||entry.state.empty())continue;
+        if(!calibration_trace(f,true)||entry.state.empty())continue;
         entry.species=f.species;entry.level=f.level;entry.nature=f.nature;
         if(entry.nature!=nature||entry.species!=natural.mon.species)continue;
         // A seed-preserving control checks that the instruction checkpoint can
@@ -1134,12 +1160,13 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
             // cross a native frame boundary before returning to the caller.
             // Require event-aligned oracle parity for EVERY schedule, retrying
             // with a longer independent prefix when a trace fails. Preserve
-            // baseline (not just expanded candidate) acceptance for calibration.
+            // baseline acceptance for natural search. Direct uses the bounded
+            // expanded model only when native/event-aligned verification agrees.
             InstructionForecast f{};bool ok=false;
             ++alignedTests;
             for(U lead:{6u,12u,24u}){
                 f=trace_forecast(rom,state,bios,delay,axis,cadence,t,lead,true);
-                ok=strict_trace(f)&&f.baselineMatch;
+                ok=calibration_trace(f,options.directRng);
                 std::cout<<"WILD_CALIBRATION_TRACE cadence="<<cadence<<" delay="<<delay<<" lead="<<lead<<" status="<<(ok?"PASS":"FAIL")<<std::endl;
                 log_target_trace(f,lead);
                 if(ok)break;
@@ -1153,7 +1180,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
             if(f.entry)++entries;
             if(f.returned)++returned;
             if(f.nativeMatch&&f.identity)++referenceMatches;
-            if(ok)++baseMatches;
+            if(strict_trace(f)&&f.baselineMatch)++baseMatches;
             if(ok&&f.expandedMatch){++expandedMatches;if(heldout)++newMatches;}
             std::cout<<"WILD_FORECAST cadence="<<cadence<<" idle_delay="<<delay<<" heldout_schedule="<<heldout
                 <<" first_valid_frame="<<t.firstValid<<" entry_frame="<<f.entryFrame<<" entry="<<f.entry
@@ -1165,6 +1192,7 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
     }
     std::cout<<"FORECAST_SUMMARY entries="<<entries<<" returned="<<returned<<" native_identity_matches="<<referenceMatches
         <<" baseline_matches="<<baseMatches<<" expanded_matches="<<expandedMatches
+        <<" calibration_model="<<(options.directRng?"expanded_aligned":"baseline_aligned")
         <<" new_schedules="<<newTests<<" new_schedule_matches="<<newMatches
         <<" status="<<(observed&&expandedMatches==observed&&newMatches==newTests?"CANDIDATE_MODEL_VERIFIED":"PARTIAL")
         <<" (candidate sets frozen before PID generation; species/level/nature supplied by native routine; replay-assisted)"<<std::endl;
@@ -1175,7 +1203,9 @@ static int probe(const std::vector<uint8_t>& rom,const std::vector<uint8_t>& sta
         <<" (retrospective, no save writes, no shiny target execution)"<<std::endl;
     std::cout<<"WILD_ALIGNED_SUMMARY controls="<<alignedTests<<" passed="<<alignedPass<<std::endl;
     // All schedules must pass the independent native-frame oracle. No legacy bypass.
-    if(observed==16u&&repeated==16u&&correlated==16u&&encContinuous==16u&&baseMatches==16u&&alignedTests==16u&&alignedPass==16u&&newMatches==8u&&trainerConsistent&&trainerSet)
+    if(observed==16u&&repeated==16u&&correlated==16u&&encContinuous==16u
+        &&(options.directRng||baseMatches==16u)&&expandedMatches==16u
+        &&alignedTests==16u&&alignedPass==16u&&newMatches==8u&&trainerConsistent&&trainerSet)
         return options.directRng?direct_wild_search(rom,state,bios,axis,trainerOt,options):targeted_search(rom,state,bios,axis,trainerOt,options);
     std::cout<<"WILD_TARGET_SUMMARY status=SKIPPED reason=calibration_gate\n";
     return 2;
