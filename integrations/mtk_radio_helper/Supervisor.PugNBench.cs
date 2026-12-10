@@ -75,7 +75,20 @@ public sealed partial class Supervisor
         var latch = Path.Combine(ServiceConfig.Folder, "pugn-mt7922-recovery-required");
         ServiceConfig.RejectReparsePoint(latch);
         if (File.Exists(latch)) throw new InvalidOperationException("Previous radio lease requires review");
-        ServiceConfig.WriteSecureAtomic(latch, System.Text.Encoding.UTF8.GetBytes("PugN MT7922 lease pending recovery\n"));
+        var session = Guid.NewGuid();
+        void Record(string stage, int? radioPid = null)
+        {
+            var entry = new
+            {
+                schema = 1, session, stage,
+                timeUtc = DateTimeOffset.UtcNow,
+                ownerPid = Environment.ProcessId,
+                expectedInf = Path.GetFileName(expectedInf),
+                radioPid
+            };
+            ServiceConfig.WriteSecureAtomic(latch, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(entry));
+        }
+        Record("acquisition_pending");
         bool hello = false, clean = true, restored = false, connected = false;
         bool launchAttempted = false;
         Process? child = null;
@@ -86,6 +99,7 @@ public sealed partial class Supervisor
             TakeCard(); // Upstream saves original INF/WLAN state before binding.
             if (Card.Find(card.InstanceId) is not { Started: true } taken || !Card.TakenByProxy(taken))
                 throw new InvalidOperationException("Register proxy did not start");
+            Record("proxy_bound");
             // No AWDL process or concurrent station is started. This is the
             // physical HELLO prototype, not a Nintendo frame transmitter.
             // Register the Process object before starting it, so an exception
@@ -100,13 +114,16 @@ public sealed partial class Supervisor
                 "--firmware", firmware, "--no-block-ack", "--run-for", "15" })
                 startInfo.ArgumentList.Add(arg);
             child = _radio = new Process { StartInfo = startInfo };
+            Record("launch_pending");
             launchAttempted = true;
             if (!child.Start()) throw new InvalidOperationException("Radio launch not confirmed");
+            Record("radio_started", child.Id);
             child.OutputDataReceived += (_, e) => { if (e.Data is not null) Say("PugN bench radio: " + e.Data); };
             child.ErrorDataReceived += (_, e) => { if (e.Data is not null) Say("PugN bench radio: " + e.Data); };
             child.BeginOutputReadLine();
             child.BeginErrorReadLine();
             hello = PugNReadHello(child);
+            if (hello) Record("hello_verified", child.Id);
         }
         finally
         {
@@ -130,9 +147,11 @@ public sealed partial class Supervisor
             // Never force kill an MT7922 radio or rebind while DMA shutdown is uncertain.
             if (clean && Card.PendingBind(card.HardwareId) is null)
             {
+                Record("restore_pending");
                 _radio = null;
                 restored = EnsureVendorDriver(reconnect: true, resetCard: false) &&
                     Card.VendorDriverStarted(Card.Find(card.InstanceId), card.InstanceId, expectedInf);
+                if (restored) Record("driver_restored");
                 var timer = Stopwatch.StartNew();
                 while (restored && timer.Elapsed < TimeSpan.FromSeconds(30))
                 {
@@ -142,7 +161,11 @@ public sealed partial class Supervisor
                     Thread.Sleep(250);
                 }
             }
-            if (clean && restored && connected) File.Delete(latch);
+            if (clean && restored && connected)
+            {
+                Record("wifi_restored");
+                File.Delete(latch);
+            }
             // On uncertain launch or exit leave the durable marker; do not invoke
             // upstream Dispose or a recovery command automatically.
             FlushLogs();
