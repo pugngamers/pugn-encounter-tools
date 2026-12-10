@@ -101,6 +101,8 @@ jobs:
       - run: build-legacy/Release/pugn_frame_bench.exe --wild-self-test
       - run: python -m unittest discover -s release_tests -p test_wireless_trade.py -v
       - run: python -m unittest discover -s release_tests -p test_wireless_backend.py -v
+      - run: python -m unittest discover -s release_tests -p test_radio_platform.py -v
+      - run: python -m py_compile app/radio_platform.py
       - run: python -m unittest discover -s release_tests -p test_pokeldn_bundle.py -v
       - run: python -m py_compile app/wireless_backend.py
       - run: python -m unittest discover -s release_tests -p test_trade_save_guard.py -v

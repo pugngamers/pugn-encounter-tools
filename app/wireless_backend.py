@@ -33,12 +33,14 @@ def configured_keys():
     path=Path.home()/".switch"/"prod.keys"
     return path if path.is_file() else None
 
-def detected_ports():
+def detected_ports(info=None):
+    ports=set((info or {}).get('esp32_ports',[]))
     try:
         from local_radio import list_ports
-        return [p["port"] for p in list_ports() if p["vid"]=="303a" and p["pid"]=="1001"]
+        ports.update(p["port"] for p in list_ports() if p["vid"]=="303a" and p["pid"]=="1001")
     except (ImportError,OSError):
-        return []
+        pass
+    return sorted(ports)
 
 def command(exe, folder, keys, port, version):
     exe,folder,keys=map(Path,(exe,folder,keys))

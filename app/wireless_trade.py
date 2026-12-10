@@ -146,9 +146,11 @@ def open_dialog(parent):
     gui._celio_session_active=True
     from wireless_backend import TradeProcess,configured_keys,detected_ports,locate_backend
     state={"folder":None,"proc":None,"keys":configured_keys()}
+    from radio_platform import inspect,route
+    # Query only when trading opens, never on the emulator frame loop.
+    # Start with a responsive window and fill hardware details via a worker.
     ports=detected_ports()
     port=tk.StringVar(sheet.box,value=ports[0] if len(ports)==1 else "")
-    if not ports and os.name=="nt":port.set("COM5")
     game=tk.StringVar(sheet.box,value="leafgreen" if crc32(Path(profile.rom.file).read_bytes())==LEAFGREEN else "firered")
     try:
         emulator.set_inputs(0)
@@ -185,9 +187,34 @@ def open_dialog(parent):
         sheet.label("Wireless adapter and console",section=True,pady=(5,0))
         adapter=ttk.Frame(sheet.body);adapter.pack(fill="x",pady=2)
         ttk.Label(adapter,text="USB port").pack(side="left")
-        ttk.Combobox(adapter,textvariable=port,values=ports,width=10).pack(side="left",padx=6)
+        port_box=ttk.Combobox(adapter,textvariable=port,values=ports,width=10)
+        port_box.pack(side="left",padx=6)
         ttk.Label(adapter,text="Game").pack(side="left")
         ttk.Combobox(adapter,textvariable=game,values=("firered","leafgreen"),state="readonly",width=12).pack(side="left",padx=6)
+        hardware_label=sheet.label("Checking computer model and available radios…")
+        import threading,queue
+        results=queue.Queue()
+        def hardware_worker():
+            info=inspect()
+            results.put(info)
+        def finish_hardware():
+            try:info=results.get_nowait()
+            except queue.Empty:
+                sheet.box.after(150,finish_hardware);return
+            available=detected_ports(info)
+            choice=route(info,available)
+            port_box.configure(values=available)
+            if not port.get() and choice["port"]:port.set(choice["port"])
+            if info["ally_x"]:
+                chip=", ".join(c["chipset"] for c in info["internal_wifi"]) or "chipset not verified"
+                detail="ROG Ally X detected · "+chip+". Internal Windows LDN is not supported yet. "
+                detail+=("Using ESP32 fallback." if available else "Connect an ESP32 to trade in this build.")
+            else:
+                detail="USB radio: "+(", ".join(available) if available else "No compatible port automatically detected; choose the actual COM port.")
+            if info["device_query_error"]:detail+=" "+info["device_query_error"]
+            hardware_label.configure(text=detail)
+        threading.Thread(target=hardware_worker,daemon=True).start()
+        sheet.box.after(150,finish_hardware)
         key_label=sheet.label("Local keys configured" if state["keys"] else "Choose your local Switch keys file.")
         def choose_keys():
             chosen=filedialog.askopenfilename(parent=sheet.box,title="Select your own local prod.keys",filetypes=[("Switch keys","*.keys"),("All files","*.*")])
@@ -244,6 +271,7 @@ def open_dialog(parent):
                     chosen=filedialog.askopenfilename(parent=sheet.box,title="Select your trusted PokeLDN executable",filetypes=[("PokeLDN executable","pokeldn.exe")])
                     if not chosen:return
                     exe=Path(chosen)
+                if not port.get().strip():raise ValueError("No USB radio selected. Internal Windows Wi-Fi trading is not available in this build.")
                 if state["keys"] is None:raise ValueError("Choose your own local keys first.")
                 if not messagebox.askyesno("Start wireless trade","Close any separate PokeLDN window. Only your own Switch should be hosting nearby. This offers a verified copy; upstream may normalize the record, and the original stays in PokeBot. Confirm the intended Pokémon on the Switch before accepting. Continue?",parent=sheet.box):return
                 state["proc"]=TradeProcess(exe,folder,state["keys"],port.get().strip(),game.get())
