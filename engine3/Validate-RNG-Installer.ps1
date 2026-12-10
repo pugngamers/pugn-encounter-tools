@@ -1,4 +1,5 @@
 # Validate the existing staged package; no rebuild or publishing.
+param([string]$Version = '3.0.0')
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 function Check-Exit([string]$Task) {
@@ -8,7 +9,7 @@ python -m pip install --disable-pip-version-check --only-binary=:all: cryptograp
 Check-Exit 'Signature dependency'
 python -m unittest discover -s release_tests -v
 Check-Exit 'Release regressions'
-$env:PBT_SETUP_TEST = (Resolve-Path dist-rc/PokeBot_Turbo_3.0.0_Setup.exe).Path
+$env:PBT_SETUP_TEST = (Resolve-Path "dist-rc/PokeBot_Turbo_${Version}_Setup.exe").Path
 Push-Location build
 try {
     go test -count=1 ./installer

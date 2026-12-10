@@ -11,6 +11,20 @@ from responsive_ui import attach_hunt_wheel, touch_styles, place_window, design_
 
 from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, LEAFGREEN, STARTER_SPECIES, rom_hunt_modes, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, DEEP_STARTER_HORIZON, MAX_STARTER_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
 
+def validate_direct_request(mode, *, shiny_only, auto_catch, automatic, queued, replay, checker_available):
+    """Opt-in manual Direct RNG policy, identical in installed and preview builds."""
+    if mode not in ("starter","wild"):
+        raise ValueError("Direct RNG is supported only for starters and wild encounters.")
+    if automatic or queued or auto_catch:
+        raise ValueError("Direct RNG requires manual loading and capture; disable auto capture and use a manual hunt.")
+    if mode=="wild" and replay.strip():
+        raise ValueError("Direct wild requires no fixed replay delay.")
+    if shiny_only!="1":
+        raise ValueError("Direct RNG requires Shiny ON.")
+    if not checker_available:
+        raise ValueError("Independent PKHeX companion is missing.")
+
+
 def search_metrics(line,horizon,attempt_limit):
     """Parse actual native counters; ETA is for the frame ceiling, not a catch."""
     fields=dict(part.split("=",1) for part in line.split()[1:] if "=" in part)
@@ -807,8 +821,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         direct_rng=tk.BooleanVar(win,value=False)
         preview=os.environ.get("PUGN_ISOLATED_PREVIEW")=="1"
         bundled_checker=(Path(get_base_path())/"intelligent_engine"/"PugN.PKHeXCheck.exe").is_file()
-        if (preview or bundled_checker) and not automatic:
-            ttk.Checkbutton(performance,text="Direct RNG (shiny starters; wild preview only)" if not preview else "Experimental Direct RNG (shiny starters / wild)",
+        if (preview or bundled_checker) and not automatic and queue_job is None:
+            ttk.Checkbutton(performance,text="Direct RNG (shiny starters / wild — experimental)",
                             variable=direct_rng).pack(anchor="w")
         ttk.Checkbutton(performance,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).pack(anchor="w")
         presets=ttk.Frame(performance);presets.pack(anchor="w",pady=2)
@@ -858,6 +872,9 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 gender_ratio=str(sp.gender_ratio if sp else 255),ability_slot=slot,shiny_only=p["shiny_only"])
             return p
         def add_queue():
+            if direct_rng.get():
+                messagebox.showerror("Competitive queue","Direct RNG is manual-only. Disable it before adding a natural hunt to the queue.",parent=win)
+                return
             try:
                 queue_idle()
                 p=validated_queue_preset(settings_snapshot())
@@ -1152,14 +1169,13 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 species_widget.hide()
                 opts["species"]=str(sp.index if sp else 0)
                 cfg=settings_snapshot()
-                direct=bool(direct_rng.get() and ui_mode.get()=="Advanced" and not automatic and (preview or bundled_checker))
+                direct=bool(direct_rng.get() and ui_mode.get()=="Advanced")
                 pkhex=exe.parent/"PugN.PKHeXCheck.exe"
                 if os.environ.get("PUGN_ISOLATED_PREVIEW")=="1" and not pkhex.is_file():raise ValueError("Independent PKHeX companion missing from preview.")
                 if direct:
-                    if mode=="wild" and not preview:raise ValueError("Direct wild is limited to the isolated preview until validated. Disable Direct RNG for normal wild hunting.")
-                    if mode=="wild" and (cfg["auto_catch"] or automatic or opts["replay"].strip()):raise ValueError("Experimental direct wild requires manual capture and no fixed replay delay.")
-                    if cfg["shiny_only"]!="1":raise ValueError("Experimental Direct RNG requires Shiny ON.")
-                    if not pkhex.is_file():raise ValueError("Experimental PKHeX companion is missing.")
+                    validate_direct_request(mode,shiny_only=cfg["shiny_only"],auto_catch=cfg["auto_catch"],
+                                            automatic=automatic,queued=queue_job is not None,replay=opts["replay"],
+                                            checker_available=pkhex.is_file())
                     if not messagebox.askyesno("Experimental Direct RNG","This changes RNG in an isolated emulator copy; it is not natural acquisition. The result will be checked by PKHeX before manual loading. Continue?",parent=win):return
                 opts["gender"]="0" if mode=="starter" else str(("Any","Male","Female","Genderless").index(cfg["gender"]))
                 opts["gender_ratio"]=str(sp.gender_ratio if sp else 255)
