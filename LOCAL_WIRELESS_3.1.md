@@ -20,3 +20,6 @@ Maintainer confirmed ESP32-S3 revision v0.2, 16 MiB flash, 8 MiB PSRAM, COM5 nat
 
 ## Physical reference trade result (2026-12-09)
 Maintainer reports a completed FireRed/LeafGreen trade with a physical Nintendo Switch using separately installed PokeLDN v0.69.24 desktop and radio 1.13.0 on ESP32-S3 COM5. Hosting scan: 56 advertisements on channel 1, best RSSI -39 dBm; non-hosting scan: 0. Reference log confirms network join (2.1 s), connection (2.5 s), RFU handshake (10.8 s), trainer cards (18.8 s), trade room entry (19.9 s), seating (21.7 s). The maintainer confirmed trade completion; final trade log and persistence after save/restart have not been reviewed. This is a reference implementation test, not a PokeBot-native trade. No keys, trainer IDs, MAC addresses, saves or external executables are stored in this repository. Next: verify received Pokémon after normal save/reopen, review upstream interfaces/license, and test isolated trade handoff with explicit approval before any active profile writes.
+
+## Persistence confirmation
+Maintainer confirmed the received Pokémon remained present after normal save, game closure and reopening on the physical Switch. Reference trade end-to-end persistence gate passed by maintainer report. Native PokeBot profile integration and bidirectional collection accounting remain untested.
