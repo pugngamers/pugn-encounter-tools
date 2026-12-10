@@ -17,6 +17,22 @@ def check_location(location, known_maps, link_floors, remote_players, link_callb
         raise CloudError(TRADE_WARNING)
 
 
+def read_link_status(read_symbol):
+    """FRLG bool8/u8 flags are single bytes, not adjacent words.
+    gLinkCallback is a 32-bit function pointer.
+    Reference: pret/pokefirered src/link.c and src/main.c.
+    """
+    widths={"gReceivedRemoteLinkPlayers":1,"gLinkCallback":4,
+            "sLinkOpen":1,"gLinkTransferringData":1}
+    active={}
+    for name,width in widths.items():
+        raw=read_symbol(name,size=width)
+        if len(raw)!=width:
+            raise ValueError("Incomplete link status: "+name)
+        active[name]=any(raw)
+    return active
+
+
 def ensure_no_trade(*, allow_title=False):
     from modules.context import context
     if getattr(context.gui, '_celio_session_active', False):
@@ -29,15 +45,18 @@ def ensure_no_trade(*, allow_title=False):
         # Read fresh live memory, rather than cached avatar data. The first
         # two location bytes in SaveBlock1 are map group and map number.
         raw=get_save_block(1,4,2)
-        remote=read_symbol('gReceivedRemoteLinkPlayers')
-        callback=read_symbol('gLinkCallback')
-        cable_open=read_symbol('sLinkOpen')
-        transferring=read_symbol('gLinkTransferringData')
-        if len(raw)!=2 or len(remote)!=4 or len(callback)!=4 or len(cable_open)!=1 or len(transferring)!=4:
-            raise ValueError('Incomplete location/link status')
+        if len(raw)!=2:
+            raise ValueError('Incomplete location status')
+        active=read_link_status(read_symbol)
         known={m.value for m in MapFRLG}
         floors={m.value for m in MapFRLG if m.name.endswith('POKEMON_CENTER_2F')}
-        check_location(tuple(raw),known,floors,any(remote) or any(cable_open) or any(transferring),any(callback))
+        try:
+            check_location(tuple(raw),known,floors,
+                           any(active[k] for k in active if k!="gLinkCallback"),
+                           active["gLinkCallback"])
+        except CloudError as exc:
+            names=", ".join(k for k,v in active.items() if v) or "none"
+            raise CloudError(f"{exc}\n\nMap: {tuple(raw)}. Active link indicators: {names}.") from exc
     except CloudError:
         raise
     except Exception as e:
