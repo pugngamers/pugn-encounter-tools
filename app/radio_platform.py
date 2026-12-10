@@ -89,6 +89,10 @@ def route(info,ports):
     between radios during a live trade.
     """
     ports=sorted(set(ports))
+    # Future internal backend must provide a successful real runtime capability probe.
+    # summarize() deliberately remains false on all Windows hosts until one exists.
+    if info.get("ally_x") and info.get("internal_ldn_ready") is True:
+        return {"kind":"internal","port":"","reason":"Verified internal radio available"}
     if len(ports)==1:return {"kind":"esp32","port":ports[0],"reason":"Verified-compatible USB device type detected"}
     if len(ports)>1:return {"kind":"select_usb","port":"","reason":"Multiple ESP32 ports; choose one"}
     return {"kind":"unavailable","port":"","reason":info["internal_status"] if info["ally_x"] else "Connect a supported ESP32 or specify its COM port"}

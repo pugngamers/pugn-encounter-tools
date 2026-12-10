@@ -50,6 +50,8 @@ jobs:
           persist-credentials: false
       - run: python -m unittest discover -s release_tests -p test_special_hunt.py -v
       - run: python -m unittest discover -s release_tests -p test_preview_dependency_repair.py -v
+      - run: python -m unittest discover -s release_tests -p test_receiver_flash.py -v
+      - run: python -m py_compile app/receiver_flash.py app/wireless_trade.py
       - run: python -m py_compile engine3/preview_start.py
       - run: python -m unittest discover -s release_tests -p test_handheld_ui.py -v
       - run: python -m py_compile app/handheld_ui.py app/responsive_ui.py app/modules/gui/__init__.py app/modules/gui/emulator_screen.py app/modules/gui/emulator_controls.py app/modules/gui/iv_inspector.py app/modules/gui/intelligent_hunt.py app/modules/gui/select_profile_screen.py app/modules/gui/create_profile_screen.py

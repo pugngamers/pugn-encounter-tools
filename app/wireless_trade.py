@@ -145,7 +145,7 @@ def open_dialog(parent):
     gui.inputs_enabled=False
     gui._celio_session_active=True
     from wireless_backend import TradeProcess,configured_keys,detected_ports,locate_backend
-    state={"folder":None,"proc":None,"keys":configured_keys()}
+    state={"folder":None,"proc":None,"keys":configured_keys(),"flashing":False}
     from radio_platform import inspect,route
     # Query only when trading opens, never on the emulator frame loop.
     # Start with a responsive window and fill hardware details via a worker.
@@ -201,18 +201,26 @@ def open_dialog(parent):
             try:info=results.get_nowait()
             except queue.Empty:
                 sheet.box.after(150,finish_hardware);return
+            state["hardware"]=info
             available=detected_ports(info)
             choice=route(info,available)
             port_box.configure(values=available)
             if not port.get() and choice["port"]:port.set(choice["port"])
+            if choice["kind"]=="internal":port.set("")
             if info["ally_x"]:
                 chip=", ".join(c["chipset"] for c in info["internal_wifi"]) or "chipset not verified"
-                detail="ROG Ally X detected · "+chip+". Internal Windows LDN is not supported yet. "
+                detail="ROG Ally X detected · "+chip+". "+info["internal_status"]+". "
                 detail+=("Using ESP32 fallback." if available else "Connect an ESP32 to trade in this build.")
             else:
                 detail="USB radio: "+(", ".join(available) if available else "No compatible port automatically detected; choose the actual COM port.")
             if info["device_query_error"]:detail+=" "+info["device_query_error"]
             hardware_label.configure(text=detail)
+        def refresh_hardware():
+            if state["flashing"] or running():return
+            hardware_label.configure(text="Checking computer model and available radios…")
+            threading.Thread(target=hardware_worker,daemon=True).start()
+            sheet.box.after(150,finish_hardware)
+        ttk.Button(sheet.body,text="Refresh adapters",command=refresh_hardware).pack(anchor="w",pady=2)
         threading.Thread(target=hardware_worker,daemon=True).start()
         sheet.box.after(150,finish_hardware)
         key_label=sheet.label("Local keys configured" if state["keys"] else "Choose your local Switch keys file.")
@@ -237,6 +245,39 @@ def open_dialog(parent):
             except Exception as exc:messagebox.showerror("Export stopped",str(exc),parent=sheet.box)
         def running():
             return state["proc"] is not None and state["proc"].poll() is None
+        def flash_receiver():
+            if running() or state["flashing"]:return
+            selected=port.get().strip().upper()
+            if not selected:
+                messagebox.showerror("Flash receiver","Connect one ESP32-S3 using its native USB port, refresh adapters, and select the COM port.",parent=sheet.box);return
+            if not messagebox.askyesno("Flash ESP32-S3 receiver","This replaces the board firmware after a full verified backup. Close other radio apps, connect only the intended ESP32-S3, keep it powered and do not unplug until complete. Internet may be needed for the private flash tools. Continue?",parent=sheet.box):return
+            state["flashing"]=True
+            events=queue.Queue()
+            flash_button.configure(state="disabled")
+            def worker():
+                try:
+                    from receiver_flash import flash
+                    events.put(("done",flash(get_base_path(),selected,lambda s:events.put(("progress",s)))))
+                except Exception as exc:events.put(("error",str(exc)))
+            def poll_flash():
+                try:
+                    while True:
+                        kind,value=events.get_nowait()
+                        if kind=="progress":status.configure(text=value);continue
+                        state["flashing"]=False;flash_button.configure(state="normal")
+                        if kind=="done":
+                            port.set(value["port"])
+                            status.configure(text="Receiver ready · firmware "+value["firmware"]+" · backup: "+value["backup"])
+                            refresh_hardware()
+                        else:
+                            status.configure(text="Receiver setup stopped: "+value)
+                            messagebox.showerror("Receiver setup stopped",value,parent=sheet.box)
+                        return
+                except queue.Empty:sheet.box.after(200,poll_flash)
+            threading.Thread(target=worker,daemon=False).start()
+            sheet.box.after(200,poll_flash)
+        flash_button=ttk.Button(sheet.body,text="Flash ESP32-S3 receiver",command=flash_receiver,style="Touch.TButton")
+        flash_button.pack(fill="x",pady=5)
         def poll_trade():
             proc=state["proc"]
             if proc is None:return
@@ -260,6 +301,7 @@ def open_dialog(parent):
         def launch():
             try:
                 if running():return
+                if state["flashing"]:raise ValueError("Wait for receiver setup to finish.")
                 if state["folder"] is None:raise ValueError("Prepare a verified offer first.")
                 if snapshot(profile,emulator)!=before:raise ValueError("Save changed; reopen the trading dialog.")
                 folder=state["folder"]
@@ -271,7 +313,8 @@ def open_dialog(parent):
                     chosen=filedialog.askopenfilename(parent=sheet.box,title="Select your trusted PokeLDN executable",filetypes=[("PokeLDN executable","pokeldn.exe")])
                     if not chosen:return
                     exe=Path(chosen)
-                if not port.get().strip():raise ValueError("No USB radio selected. Internal Windows Wi-Fi trading is not available in this build.")
+                if not port.get().strip():
+                    raise ValueError("Connect an ESP32-S3, refresh adapters and select its COM port. Internal Windows Wi-Fi trading is not available in this build.")
                 if state["keys"] is None:raise ValueError("Choose your own local keys first.")
                 if not messagebox.askyesno("Start wireless trade","Close any separate PokeLDN window. Only your own Switch should be hosting nearby. This offers a verified copy; upstream may normalize the record, and the original stays in PokeBot. Confirm the intended Pokémon on the Switch before accepting. Continue?",parent=sheet.box):return
                 state["proc"]=TradeProcess(exe,folder,state["keys"],port.get().strip(),game.get())
@@ -300,6 +343,8 @@ def open_dialog(parent):
                 status.configure(text=f"Received species #{obj['species']} verified and archived. No save import or deletion was performed.")
             except Exception as exc:messagebox.showerror("Review stopped",str(exc),parent=sheet.box)
         def close():
+            if state["flashing"]:
+                messagebox.showinfo("Receiver setup active","Keep the board connected until flashing and verification finish.",parent=sheet.box);return
             if running():
                 messagebox.showinfo("Wireless trade active","Finish the trade or use Stop wireless session first.",parent=sheet.box);return
             sheet.box.destroy()
