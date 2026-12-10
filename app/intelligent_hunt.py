@@ -60,7 +60,7 @@ def ivs(value):
 
 def command(engine, rom, source, output, mode, nature="25", minimum="0,0,0,0,0,0",
             maximum="31,31,31,31,31,31", horizon="65536", attempts="8192",
-            species="0", axis="0", workers="0", balanced=True, replay="", min_total="0", gender="0", gender_ratio="255", ability_slot="2", shiny_only="1", direct=False):
+            species="0", axis="0", workers="0", balanced=True, replay="", min_total="0", gender="0", gender_ratio="255", ability_slot="2", shiny_only="1", direct=False, excluded_pids=()):
     if mode not in ("wild","starter"):
         raise ValueError("Only validated starter and wild modes are available.")
     lo, hi = ivs(minimum), ivs(maximum)
@@ -82,6 +82,10 @@ def command(engine, rom, source, output, mode, nature="25", minimum="0,0,0,0,0,0
     if direct:
         if str(shiny_only)!="1" or (mode=="wild" and replay.strip()):raise ValueError("Direct RNG requires Shiny ON and no fixed wild replay.")
         args.append("--"+mode+"-direct")
+    excluded=sorted(set(integer(str(pid),0,0xffffffff,"Excluded PID") for pid in excluded_pids))
+    if excluded:
+        if not direct or mode!="wild" or len(excluded)>426:raise ValueError("PID exclusions require Direct RNG wild search and at most 426 records.")
+        args += ["--wild-exclude-pids",",".join(map(str,excluded))]
     if mode=="starter" and sp:args += ["--target-species",str(sp)]
     if mode=="wild":
         args += ["--wild-attempts",str(integer(attempts,2,MAX_WILD_ATTEMPTS,"Attempts")),
@@ -120,6 +124,8 @@ def verify_result(source, rom_crc, output, mode, args):
     if not max(sum(lo),int(opt(prefix+"min-total")))<=total<=sum(hi):
         raise ValueError("Target IV total is outside profile.")
     if mode=="wild":
+        if "--wild-exclude-pids" in args and int(report["pid"],16) in {int(v) for v in opt("--wild-exclude-pids").split(",")}:
+            raise ValueError("Target PID is already in the approved collection.")
         if report.get("acquisition","natural") != ("direct_rng" if "--wild-direct" in args else "natural"):
             raise ValueError("Acquisition method does not match the requested mode.")
         if int(opt("--wild-gender")) and int(report["gender"])!=int(opt("--wild-gender")):
@@ -573,7 +579,7 @@ def route_sweep_presets(species,by_index,existing,quality="Balanced",shiny=False
 def search_exhausted(summary,returncode,direct=False):
     """Only explicit successful no-match summaries can be deferred."""
     if direct:
-        return returncode==0 and summary.split()[:2]==["WILD_TARGET_SUMMARY","status=NO_DIRECT_MATCH"]
+        return returncode==0 and summary.split()[:2] in (["WILD_TARGET_SUMMARY","status=NO_DIRECT_MATCH"],["WILD_TARGET_SUMMARY","status=NO_MATHEMATICAL_PROFILE_MATCH"])
     return returncode==0 and summary.split()[:2] in [
         ["WILD_TARGET_SUMMARY","status=NO_TARGET_IN_SEARCH"],
         ["WILD_TARGET_SUMMARY","status=ATTEMPT_LIMIT"],

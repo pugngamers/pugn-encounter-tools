@@ -321,10 +321,18 @@ struct SearchOptions{
     U horizon=32768u,attemptLimit=2048u,replayDelay=0xffffffffu,species=0u,startDelay=0u,minimumTotal=0u,workers=0u,gender=0u,genderRatio=255u,abilitySlot=2u;
     bool benchmarkOnly=false,balanced=false,shinyOnly=true,directRng=false;
     std::filesystem::path outputDir;
+    std::vector<U> excludedPids;
     starter42::HuntProfile profile;
     SearchOptions(){profile.minimum.fill(0u);profile.maximum.fill(31u);profile.nature=25u;}
 };
+static bool excluded_pid(const SearchOptions& opt,U pid){return std::find(opt.excludedPids.begin(),opt.excludedPids.end(),pid)!=opt.excludedPids.end();}
+static void exclusion_policy_test(){
+    SearchOptions opt;opt.excludedPids={0u,0x12345678u,0xffffffffu};
+    require(excluded_pid(opt,0u)&&excluded_pid(opt,0x12345678u)&&excluded_pid(opt,0xffffffffu)&&!excluded_pid(opt,0x12345679u),"direct PID exclusion policy");
+    std::cout<<"WILD_PID_EXCLUSION_TEST status=PASS"<<std::endl;
+}
 static void check_limits(const SearchOptions& opt){
+    require(opt.excludedPids.size()<=426u,"too many excluded PIDs");
     require(opt.horizon>=1024u&&opt.horizon<=maxWildHorizon,"wild horizon outside bounds");
     require(opt.attemptLimit>=2u&&opt.attemptLimit<=maxWildAttempts,"wild attempts outside bounds");
     require(opt.startDelay<=opt.horizon,"resume delay exceeds horizon");
@@ -1045,9 +1053,12 @@ static int direct_wild_search(const std::vector<uint8_t>& rom,const std::vector<
     // This is not a complete encounter-slot model. Native entry selection below
     // must actually produce the desired species and nature.
     std::array<std::vector<U>,25> seeds;
+    U excluded=0;
     auto offsets=shiny_offsets(0u,ot);
     for(U offset:offsets){
-        U seed=pfbridge::advance(0u,offset);U nature=candidate(seed,1u,false).pid%25u;
+        U seed=pfbridge::advance(0u,offset);U pid=candidate(seed,1u,false).pid;
+        if(excluded_pid(opt,pid)){++excluded;continue;}
+        U nature=pid%25u;
         if(seeds[nature].size()>=64u)continue;
         for(U method:{1u,2u,4u}){
             auto p=candidate(seed,method,false);
@@ -1058,7 +1069,7 @@ static int direct_wild_search(const std::vector<uint8_t>& rom,const std::vector<
         }
     }
     U total=0;for(const auto& list:seeds)total+=U(list.size());
-    std::cout<<"WILD_DIRECT_INDEX candidate_seeds_retained="<<total<<std::endl;
+    std::cout<<"WILD_DIRECT_INDEX candidate_seeds_retained="<<total<<" excluded_existing_pid_candidates="<<excluded<<" excluded_pids="<<opt.excludedPids.size()<<std::endl;
     if(!total){std::cout<<"WILD_TARGET_SUMMARY status=NO_MATHEMATICAL_PROFILE_MATCH (supported H1/H2/H4 PID/IV model)\n";return 0;}
     U attempted=0,entryCount=0;
     const U cap=std::min(opt.attemptLimit,256u);
@@ -1085,7 +1096,7 @@ static int direct_wild_search(const std::vector<uint8_t>& rom,const std::vector<
             ++attempted;
             auto a=direct_entry_run(rom,bios,entry,seed);
             if(!a.mon.valid||a.mon.ot!=ot||a.mon.species!=entry.species||a.mon.level!=entry.level
-                ||!actual_fits(a.mon,opt))continue;
+                ||excluded_pid(opt,a.mon.pid)||!actual_fits(a.mon,opt))continue;
             bool predicted=false;
             for(U method:{1u,2u,4u})if(starter42::match(candidate(seed,method,false),a.mon))predicted=true;
             if(!predicted)continue;

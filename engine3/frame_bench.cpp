@@ -1488,7 +1488,7 @@ int main(int argc,char** argv) try{
             }
             mLogSetDefaultLogger(nullptr);return 0;
         }
-        if(a=="--wild-self-test"){wild49::competitive_window_test();wild49::calibration_policy_test();return wild49::self_test();}
+        if(a=="--wild-self-test"){wild49::competitive_window_test();wild49::calibration_policy_test();wild49::exclusion_policy_test();return wild49::self_test();}
         if(a=="--wild-limits-check"){wildLimitsCheck=true;continue;}
         if(a=="--starter-limits-check"){starterLimitsCheck=true;continue;}
         if(a=="--wild-probe"){wildProbe=true;continue;}
@@ -1518,6 +1518,14 @@ int main(int argc,char** argv) try{
         else if(a=="--target-output-dir")targetOutput=std::filesystem::path(val);
         else if(a=="--wild-axis")wildAxis=number(val,0,1);
         else if(a=="--wild-workers")wildOptions.workers=number(val,0,24);
+        else if(a=="--wild-exclude-pids"){
+            require(wildOptions.excludedPids.empty()&&!val.empty()&&val.back()!=',',"invalid PID exclusion list");
+            std::istringstream in(val);std::string part;
+            while(std::getline(in,part,',')){
+                require(wildOptions.excludedPids.size()<426u&&!part.empty()&&part.find_first_not_of("0123456789")==std::string::npos,"invalid PID exclusion list");
+                wildOptions.excludedPids.push_back(number(part,0u,0xffffffffu));
+            }
+        }
         else if(a=="--fish-rod")fishRod=number(val,0,2);
         else if(a=="--fish-attempts")fishAttempts=number(val,0,2048);
         else if(a=="--static-species")staticSpecies=number(val,1,411);
@@ -1573,6 +1581,7 @@ int main(int argc,char** argv) try{
     if(!targetOutput.empty())require(!std::filesystem::exists(targetOutput),"target export directory already exists; choose a new directory");
     wildOptions.outputDir=targetOutput;
     require(!wildOptions.directRng||(wildProbe&&wildOptions.shinyOnly&&!targetOutput.empty()&&!wildOptions.benchmarkOnly&&wildOptions.replayDelay==0xffffffffu),"direct wild requires shiny wild and fresh target output");
+    require(wildOptions.excludedPids.empty()||(wildProbe&&wildOptions.directRng),"PID exclusions require direct wild search");
     require(!customProfile||starterProbe,"target options require --starter-probe");
     require(!huntProfile.direct||(starterProbe&&huntProfile.shinyOnly&&!targetOutput.empty()),"direct mode requires shiny starter and output directory");
     for(unsigned i=0;i<6u;++i)require(huntProfile.minimum[i]<=huntProfile.maximum[i],"IV minimum exceeds maximum");

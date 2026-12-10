@@ -52,6 +52,10 @@ class Controls(unittest.TestCase):
             with self.assertRaises(ValueError):gui.validate_direct_request("wild",**{**opts,**change})
         self.assertIn("--wild-direct",command("engine","rom","state","out","wild",direct=True))
         self.assertNotIn("--wild-direct",command("engine","rom","state","out","wild"))
+        excluded=command("engine","rom","state","out","wild",direct=True,excluded_pids=(4294967295,0,123,123))
+        self.assertEqual(excluded[excluded.index("--wild-exclude-pids")+1],"0,123,4294967295")
+        with self.assertRaises(ValueError):command("engine","rom","state","out","wild",excluded_pids=(123,))
+        with self.assertRaises(ValueError):command("engine","rom","state","out","wild",direct=True,excluded_pids=(-1,))
         from intelligent_hunt import search_exhausted
         failure="WILD_TARGET_SUMMARY status=SKIPPED reason=calibration_gate"
         args=command("engine","rom","state","out","wild",direct=True)

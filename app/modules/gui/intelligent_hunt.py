@@ -1285,7 +1285,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                             from trade_save_guard import ensure_no_trade
                             from modules.modes.competitive_encounters import live_ids
                             ensure_no_trade()
-                            if live_ids()!=collection_ids(saved)[1]:raise ValueError("Save normally first: live collection differs from battery save.")
+                            saved_ids=collection_ids(saved)[1]
+                            if live_ids()!=saved_ids:raise ValueError("Save normally first: live collection differs from battery save.")
+                            # Avoid reusing the same personality ID in later route jobs.
+                            opts["excluded_pids"]=tuple(int.from_bytes(bytes.fromhex(identity)[:4],"little") for identity in saved_ids)
                     from modules.items import get_item_bag
                     if not any(b.item.index!=1 for b in get_item_bag().poke_balls):raise ValueError("No usable balls; save and restock normally before automatic capture.")
                 if mode=="wild" and (int(opts["attempts"])>8192 or int(opts["horizon"])>131072):
@@ -1385,8 +1388,11 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                         from trade_save_guard import ensure_no_trade
                         from modules.modes.competitive_encounters import live_ids
                         ensure_no_trade()
-                        if live_ids()!=collection_ids(before)[1] or collection_ids(before)[1][identity]:
-                            raise ValueError("Route Direct RNG baseline or target identity needs manual review.")
+                        saved_ids=collection_ids(before)[1]
+                        if live_ids()!=saved_ids:
+                            raise ValueError("Route Direct RNG live collection differs from the saved baseline; save normally and retry.")
+                        if saved_ids[identity]:
+                            raise ValueError("Route Direct RNG target identity already exists in the collection; retry with PID exclusions.")
                         session["verify_saved_pkhex"]=True
                     if queue_job is not None:
                         session["queue_finish"]=lambda:queue.transition(queue_job,"done","Verified caught and saved"+(" · Direct RNG" if route_direct else ""))
