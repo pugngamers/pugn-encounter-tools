@@ -1,5 +1,5 @@
 """PugN Link preview: explicit file handoff to a separately installed reference app.
-No key access, game-memory writes, save imports, or automatic deletion.
+No key access, game-memory writes or automatic deletion. Explicit staged PC import.
 """
 from pathlib import Path
 import hashlib
@@ -141,7 +141,7 @@ def open_dialog(parent):
     gui=context.gui
     old=gui.inputs_enabled
     sheet=Sheet(parent,"PugN Link preview","Wireless trading",
-        "Integrated wireless session · copy-only preview · no automatic profile changes",preferred=(760,760))
+        "Integrated wireless session · verified received Pokémon · optional PC import",preferred=(760,760))
     gui.inputs_enabled=False
     gui._celio_session_active=True
     from wireless_backend import TradeProcess,configured_keys,detected_ports,locate_backend
@@ -288,6 +288,36 @@ def open_dialog(parent):
             sheet.box.after(200,poll_flash)
         flash_button=ttk.Button(sheet.body,text="Flash ESP32-S3 receiver",command=flash_receiver,style="Touch.TButton")
         flash_button.pack(fill="x",pady=5)
+        def queue_pc_import(source):
+            from received_pc import stage_pc_record
+            from celio_trade import prepare_import,PENDING
+            from cloud_save import write_bytes
+            if running() or state["flashing"]:raise ValueError("Finish the wireless session first.")
+            ensure_no_trade()
+            if context.profile is not profile or context.emulator is not emulator or snapshot(profile,emulator)!=before:
+                raise ValueError("Profile changed; reopen the trading dialog after saving normally.")
+            if (profile.path/PENDING).exists() or (profile.path/".cloud-import-pending.json").exists():
+                raise ValueError("A save import is already queued; reopen profile first.")
+            raw=Path(source).read_bytes()
+            root=profile.path/"celio_sessions"
+            root.mkdir(exist_ok=True)
+            folder=Path(tempfile.mkdtemp(prefix="received-",dir=root))
+            record=folder/"received.pk3"
+            record.write_bytes(raw)
+            obj=check_record(checker,record)
+            after,box,slot=stage_pc_record(before,raw)
+            if not messagebox.askyesno("Add received Pokemon",f"Add verified species #{obj['species']} to PC Box {box}, Slot {slot} on next profile open? Original offer and other Pokemon remain. This is a save import, not an in-game trade animation; Pokedex flags are not changed. Save on Switch first. Continue?",parent=sheet.box):
+                return
+            write_bytes(folder/"before.sav",before)
+            write_bytes(folder/"Trade.sav",after)
+            prepare_import(profile,folder)
+            status.configure(text=f"PC Box {box}, Slot {slot} queued. Close and reopen this profile without making another save. A backup is created at import.")
+        def import_received():
+            try:
+                if running():raise ValueError("Finish the wireless session first.")
+                chosen=filedialog.askopenfilename(parent=sheet.box,title="Choose a received Pokemon PK3",filetypes=[("Gen III Pokemon","*.pk3")])
+                if chosen:queue_pc_import(chosen)
+            except Exception as exc:messagebox.showerror("PC import not queued",str(exc),parent=sheet.box)
         def poll_trade():
             proc=state["proc"]
             if proc is None:return
@@ -303,7 +333,9 @@ def open_dialog(parent):
             if code==0 and incoming.is_file() and not proc.stopping:
                 try:
                     obj=archive_received(proc.folder,incoming,checker)
-                    status.configure(text=f"Trade backend finished; received species #{obj['species']} independently verified and archived. Save on Switch. Original PokeBot Pokémon retained.")
+                    status.configure(text=f"Trade backend finished; received species #{obj['species']} independently verified and archived. Save on Switch. Use Add received Pokémon to PC to import.")
+                    if messagebox.askyesno("Received Pokemon","Trade completed. After saving on Switch, add the verified received Pokemon to this profile on next open?",parent=sheet.box):
+                        queue_pc_import(proc.folder/"received.pk3")
                 except Exception as exc:
                     status.configure(text="Received file needs review: "+str(exc))
             else:
@@ -311,6 +343,7 @@ def open_dialog(parent):
         def launch():
             try:
                 if running():return
+                if (profile.path/".celio-pending.json").exists():raise ValueError("Reopen profile to finish queued PC import.")
                 if state["flashing"]:raise ValueError("Wait for receiver setup to finish.")
                 if state["folder"] is None:raise ValueError("Prepare a verified offer first.")
                 if snapshot(profile,emulator)!=before:raise ValueError("Save changed; reopen the trading dialog.")
@@ -328,7 +361,7 @@ def open_dialog(parent):
                 if state["keys"] is None:raise ValueError("Choose your own local keys first.")
                 if not messagebox.askyesno("Start wireless trade","Close any separate PokeLDN window. Only your own Switch should be hosting nearby. This offers a verified copy; upstream may normalize the record, and the original stays in PokeBot. Confirm the intended Pokémon on the Switch before accepting. Continue?",parent=sheet.box):return
                 state["proc"]=TradeProcess(exe,folder,state["keys"],port.get().strip(),game.get())
-                status.configure(text="Connecting to your Switch. Accept POKELDN, sit, select and confirm on the console.")
+                status.configure(text="Connecting to your Switch. Accept MewBrew, sit, select and confirm on the console.")
                 sheet.box.after(400,poll_trade)
             except Exception as exc:messagebox.showerror("Trade stopped",str(exc),parent=sheet.box)
         def stop_trade():
@@ -363,6 +396,7 @@ def open_dialog(parent):
         sheet.button("Start wireless trade",launch)
         sheet.button("Stop wireless session",stop_trade)
         sheet.button("Review received file manually",receive)
+        sheet.button("Add received Pokémon to PC",import_received)
         sheet.button("Close",close)
         sheet.box.protocol("WM_DELETE_WINDOW",close)
         sheet.box.bind("<Escape>",lambda _: (close(),"break")[1])

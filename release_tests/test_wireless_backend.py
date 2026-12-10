@@ -16,6 +16,7 @@ class BackendTests(unittest.TestCase):
                 args,env=b.command(exe,p,keys,"COM5","firered")
             self.assertEqual(args[1:3],["--run","bin/frlg_trade_join.py"])
             self.assertEqual(args[args.index("--slot")+1],"0")
+            self.assertEqual(args[args.index("--ot")+1],"MewBrew")
             self.assertEqual(args[args.index("--trades")+1],"1")
             self.assertEqual(args[-1],str((p/"offer.pk3").resolve()))
             self.assertEqual(env["POKELDN_RADIO"],"esp32:COM5")

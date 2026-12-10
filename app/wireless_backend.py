@@ -61,7 +61,7 @@ def command(exe, folder, keys, port, version):
         raise ValueError("This session already has a received record; review it.")
     args=[str(exe.resolve()),"--run","bin/frlg_trade_join.py","--live",
           "--phy","auto","--slot","0","--trades","1",
-          "--version",version,"--language","english","--keys",str(keys.resolve()),
+          "--version",version,"--language","english","--ot","MewBrew","--keys",str(keys.resolve()),
           "--out",str(incoming.resolve()),"--out-size","100","--out-format","pk3",
           "--hold-after-trade","120",str(offer.resolve())]
     # Inherited PokeLDN options can enable unexpected plugins, logs or offer edits.

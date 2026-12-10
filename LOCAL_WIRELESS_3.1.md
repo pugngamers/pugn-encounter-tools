@@ -141,3 +141,6 @@ Maintainer confirmed completed FRLG exchange with internal MT7922/mt7921e, no ES
 
 ## Consecutive session reliability (2026-12-10)
 A second independent Linux session rejoined without a reboot, reached trade menu at 35.2s, and retained normal RX until about 93s. Console never displayed the confirmation prompt after selection. User then slept/woke Switch; RX stopped and manual interrupt closed link. No second exchange reported. Root cause of initial offer stall remains unknown. Added advisory monitor for pinned backend output: 45s offer wait with healthy RX, 10s RX inactivity, 30s no output or 60s phase wait; confirmation/commit states take precedence and require reconciliation. Existing backend command, USB selection, stop handling and single-attempt marker unchanged. No physical Windows driver integration or automatic retry. No private identifiers or raw logs stored.
+
+## Received PC import preview
+Set upstream --ot MewBrew (seven characters). Optional explicit import of independently checked received PK3 to first completely blank PC slot; original Pokemon retained, identity duplicates refused. Stages validated next-index bank and reuses Celio restart journal/backup and unchanged baseline guard. Does not update Pokedex or emulate trade animation/evolution. Requires real profile acceptance test; no Windows native radio changes.
