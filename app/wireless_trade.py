@@ -173,39 +173,6 @@ def open_dialog(parent):
     game=tk.StringVar(sheet.box,value="leafgreen" if crc32(Path(profile.rom.file).read_bytes())==LEAFGREEN else "firered")
     try:
         emulator.set_inputs(0)
-        sheet.label("Saved collection",section=True)
-        sheet.label("True Trade replaces the selected Pokémon after a verified exchange and profile reopen. "
-                    "Copy Trade keeps it. Failed or cancelled sessions never remove Pokémon.")
-        ttk.Label(sheet.body,text="Trade mode").pack(anchor="w")
-        ttk.Combobox(sheet.body,textvariable=mode,values=("True Trade","Copy Trade"),state="readonly").pack(fill="x",pady=2)
-        sheet.label("Mode is locked when you prepare an offer. Use ordinary Pokémon for preview testing.")
-        query=tk.StringVar(sheet.box)
-        ttk.Entry(sheet.body,textvariable=query).pack(fill="x",pady=3)
-        tree=ttk.Treeview(sheet.body,columns=("place","species","nature","ivs","shiny"),show="headings",height=9)
-        for name,w in (("place",115),("species",110),("nature",85),("ivs",95),("shiny",55)):
-            tree.heading(name,text=name.title());tree.column(name,width=w,stretch=True)
-        tree.pack(fill="x",pady=4)
-        rows=[]
-        # Pokemon expects encrypted storage bytes; use the decoded record's fields
-        # directly for display rather than passing a decrypted PK3 to it.
-        from modules.pokemon import get_species_by_index
-        from intelligent_hunt import NATURES
-        for i,e in enumerate(entries):
-            species_id=int.from_bytes(e.data[32:34],"little")
-            try:name=get_species_by_index(species_id).name
-            except Exception:name=f"Species {species_id}"
-            pid=int.from_bytes(e.data[:4],"little"); ot=int.from_bytes(e.data[4:8],"little")
-            shiny=((pid>>16)^(pid&65535)^(ot>>16)^(ot&65535))<8
-            word=int.from_bytes(e.data[72:76],"little")
-            ivs=[(word>>(5*j))&31 for j in range(6)]
-            rows.append((i,e.location,name,NATURES[pid%25],sum(ivs),"Yes" if shiny else "No"))
-        def refresh(*_):
-            for item in tree.get_children():tree.delete(item)
-            q=query.get().strip().casefold()
-            for i,*row in rows:
-                if not q or q in " ".join(map(str,row)).casefold():
-                    tree.insert("", "end",iid=str(i),values=row)
-        query.trace_add("write",refresh);refresh()
         sheet.label("Wireless adapter and console",section=True,pady=(5,0))
         adapter=ttk.Frame(sheet.body);adapter.pack(fill="x",pady=2)
         ttk.Label(adapter,text="USB port").pack(side="left")
@@ -262,6 +229,39 @@ def open_dialog(parent):
                 state["keys"]=Path(chosen)
                 key_label.configure(text="Local keys configured")
         ttk.Button(sheet.body,text="Choose local keys",command=choose_keys).pack(anchor="w")
+        collection_heading=sheet.label("Saved collection",section=True)
+        sheet.label("True Trade replaces the selected Pokémon after a verified exchange and profile reopen. "
+                    "Copy Trade keeps it. Failed or cancelled sessions never remove Pokémon.")
+        ttk.Label(sheet.body,text="Trade mode").pack(anchor="w")
+        ttk.Combobox(sheet.body,textvariable=mode,values=("True Trade","Copy Trade"),state="readonly").pack(fill="x",pady=2)
+        sheet.label("Mode is locked when you prepare an offer. Use ordinary Pokémon for preview testing.")
+        query=tk.StringVar(sheet.box)
+        ttk.Entry(sheet.body,textvariable=query).pack(fill="x",pady=3)
+        tree=ttk.Treeview(sheet.body,columns=("place","species","nature","ivs","shiny"),show="headings",height=9)
+        for name,w in (("place",115),("species",110),("nature",85),("ivs",95),("shiny",55)):
+            tree.heading(name,text=name.title());tree.column(name,width=w,stretch=True)
+        tree.pack(fill="x",pady=4)
+        rows=[]
+        # Pokemon expects encrypted storage bytes; use the decoded record's fields
+        # directly for display rather than passing a decrypted PK3 to it.
+        from modules.pokemon import get_species_by_index
+        from intelligent_hunt import NATURES
+        for i,e in enumerate(entries):
+            species_id=int.from_bytes(e.data[32:34],"little")
+            try:name=get_species_by_index(species_id).name
+            except Exception:name=f"Species {species_id}"
+            pid=int.from_bytes(e.data[:4],"little"); ot=int.from_bytes(e.data[4:8],"little")
+            shiny=((pid>>16)^(pid&65535)^(ot>>16)^(ot&65535))<8
+            word=int.from_bytes(e.data[72:76],"little")
+            ivs=[(word>>(5*j))&31 for j in range(6)]
+            rows.append((i,e.location,name,NATURES[pid%25],sum(ivs),"Yes" if shiny else "No"))
+        def refresh(*_):
+            for item in tree.get_children():tree.delete(item)
+            q=query.get().strip().casefold()
+            for i,*row in rows:
+                if not q or q in " ".join(map(str,row)).casefold():
+                    tree.insert("", "end",iid=str(i),values=row)
+        query.trace_add("write",refresh);refresh()
         status=ttk.Label(sheet.footer,text="Select one Pokémon to prepare a verified file.",wraplength=670,justify="left")
         status.pack(fill="x",pady=3)
         def prepare():
@@ -311,7 +311,7 @@ def open_dialog(parent):
             threading.Thread(target=worker,daemon=False).start()
             sheet.box.after(200,poll_flash)
         flash_button=ttk.Button(sheet.body,text="Flash ESP32-S3 receiver",command=flash_receiver,style="Touch.TButton")
-        flash_button.pack(fill="x",pady=5)
+        flash_button.pack(fill="x",pady=5,before=collection_heading)
         def queue_pc_import(source,session=None):
             from received_pc import stage_pc_record
             from celio_trade import prepare_import,PENDING
