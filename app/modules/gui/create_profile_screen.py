@@ -37,7 +37,7 @@ class CreateProfileScreen:
             return
 
         if len(list_available_profiles()) == 0:
-            self.window.geometry(f"{scaled(540)}x{scaled(480)}")
+            if not getattr(self.window,"_pugn_handheld",False):self.window.geometry(f"{scaled(540)}x{scaled(480)}")
             self._show_welcome_message()
         else:
             self._show_return_button()
@@ -63,7 +63,7 @@ class CreateProfileScreen:
             'bot statistics, screenshots etc. Profiles are stored in the "profiles/" folder.\n'
         )
 
-        container = ttk.Frame(self.frame, padding=(0, 40, 0, 0))
+        container = ttk.Frame(self.frame, padding=(0, 8 if getattr(self.window,"_pugn_handheld",False) else 40, 0, 0))
         container.grid(sticky="N", row=row)
 
         birch_sprite = Image.open(get_sprites_path() / "other" / "Birch.png")

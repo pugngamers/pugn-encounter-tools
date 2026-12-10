@@ -67,7 +67,7 @@ def verify(out,expected,modern,legacy,bundled=False):
                 assert hashlib.sha256(z.read(PREFIX+DEST+name)).hexdigest()==digest
             assert PREFIX+DEST+"pokeldn/pokeldn.exe" in names
             assert hashlib.sha256(z.read(PREFIX+DEST+"pokeldn-source-"+manifest["version"]+".zip")).hexdigest()==manifest["source_archive_sha256"]
-        for n in ("pokebot.py","modules/gui/emulator_screen.py","modules/gui/intelligent_hunt.py","wireless_trade.py","preview_start.py","Start-RNG-Integration.cmd"):
+        for n in ("pokebot.py","handheld_ui.py","modules/gui/emulator_screen.py","modules/gui/intelligent_hunt.py","wireless_trade.py","preview_start.py","Start-RNG-Integration.cmd"):
             assert PREFIX+n in names
 
 if __name__=="__main__":

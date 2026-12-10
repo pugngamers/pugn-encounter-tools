@@ -50,6 +50,8 @@ class PokebotGui:
             )
         self.window = Tk(className="PokeBot")
         self.window._pugn_no_theme=bool(no_theme)
+        from handheld_ui import initialize,main_size
+        handheld=initialize(self.window)
         if not no_theme:
             from responsive_ui import apply_design,load_theme,system_dark
             self.window._pugn_theme=load_theme()
@@ -64,7 +66,8 @@ class PokebotGui:
         initialise_ui_scaling(self.window)
         from responsive_ui import place_window, touch_styles
         touch_styles(self.window)
-        place_window(self.window, (scaled(600),scaled(440)))
+        from responsive_ui import work_area
+        place_window(self.window, main_size(work_area(self.window)) if handheld else (scaled(600),scaled(440)))
         self.window.resizable(True, True)
         self.window.protocol("WM_DELETE_WINDOW", self._close_window)
         self.window.bind("<KeyPress>", self._handle_key_down_event)

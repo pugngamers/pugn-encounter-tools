@@ -1485,21 +1485,34 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         self.cache=QueueDisplayCache()
         self.columnconfigure(0,weight=1)
         self.info=tk.StringVar(self,value="Reading current route…")
-        ttk.Label(self,textvariable=self.info,style="Section.TLabel",wraplength=530).grid(row=0,column=0,columnspan=2,sticky="w",padx=4)
+        title_label=ttk.Label(self,textvariable=self.info,style="Section.TLabel",wraplength=530)
+        title_label.grid(row=0,column=0,columnspan=2,sticky="w",padx=4)
         self.list=tk.Listbox(self,height=3,exportselection=False)
         self.palette=listbox_design(self.list)
         self.list.grid(row=1,column=0,sticky="ew",padx=(4,0),pady=2)
         bar=ttk.Scrollbar(self,orient="vertical",command=self.list.yview);bar.grid(row=1,column=1,sticky="ns",padx=(0,4))
         self.list.configure(yscrollcommand=bar.set)
         self.detail=tk.StringVar(self,value="Select an entry to see its settings.")
-        ttk.Label(self,textvariable=self.detail,style="Muted.TLabel",wraplength=480).grid(row=2,column=0,columnspan=2,sticky="w",padx=4)
+        detail_label=ttk.Label(self,textvariable=self.detail,style="Muted.TLabel",wraplength=480)
+        detail_label.grid(row=2,column=0,columnspan=2,sticky="w",padx=4)
         self.list.bind("<<ListboxSelect>>",lambda e:self.show_detail())
         buttons=ttk.Frame(self);buttons.grid(row=3,column=0,columnspan=2,sticky="ew",padx=4)
         for i,(text,fn) in enumerate((("Run queue",self.run),("Remove",self.remove),("Retry",self.retry),("Clear caught",self.clear),("Search competitive Pokémon in this route",self.sweep))):
             style="Primary.TButton" if i==0 else "Danger.TButton" if i==1 else "TButton"
             button=ttk.Button(buttons,text=text,style=style,command=lambda f=fn:self.action(f))
-            button.grid(row=0 if i<4 else 1,column=i if i<4 else 0,columnspan=1 if i<4 else 4,sticky="ew",padx=1,pady=1)
-            if i<4:buttons.columnconfigure(i,weight=1)
+            if getattr(window._root(),"_pugn_handheld",False):
+                if i==4:button.configure(text="Search this route")
+                button.grid(row=i//2,column=i%2,columnspan=2 if i==4 else 1,sticky="ew",padx=1,pady=1)
+                buttons.columnconfigure(i%2,weight=1)
+            else:
+                button.grid(row=0 if i<4 else 1,column=i if i<4 else 0,columnspan=1 if i<4 else 4,sticky="ew",padx=1,pady=1)
+                if i<4:buttons.columnconfigure(i,weight=1)
+        if getattr(window._root(),"_pugn_handheld",False):
+            def fit_labels(e):
+                for label in (title_label,detail_label):
+                    width=max(80,e.width-24)
+                    if int(label.cget("wraplength"))!=width:label.configure(wraplength=width)
+            self.bind("<Configure>",fit_labels)
         self.refresh()
     def idle(self):
         from modules.context import context

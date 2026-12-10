@@ -49,6 +49,8 @@ jobs:
         with:
           persist-credentials: false
       - run: python -m unittest discover -s release_tests -p test_special_hunt.py -v
+      - run: python -m unittest discover -s release_tests -p test_handheld_ui.py -v
+      - run: python -m py_compile app/handheld_ui.py app/responsive_ui.py app/modules/gui/__init__.py app/modules/gui/emulator_screen.py app/modules/gui/emulator_controls.py app/modules/gui/iv_inspector.py app/modules/gui/intelligent_hunt.py app/modules/gui/select_profile_screen.py app/modules/gui/create_profile_screen.py
       - run: python -m py_compile app/special_hunt.py app/modules/gui/special_hunt.py app/modules/modes/competitive_encounters.py app/modules/modes/intelligent_capture.py app/modules/modes/_listeners.py app/modules/modes/static_gift_resets.py
       - run: python -m unittest discover -s release_tests -p test_pokeldn_bundle.py -v
       - run: python -m unittest discover -s release_tests -p test_radio_platform.py -v

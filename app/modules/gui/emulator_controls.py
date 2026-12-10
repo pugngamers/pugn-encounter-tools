@@ -27,6 +27,9 @@ class EmulatorControls:
         self._intelligent_available=False
 
         self.frame: Union[ttk.Frame, None] = None
+        self._handheld_shell=None
+        self._handheld_resize=None
+        self._queue_theme_binding=None
         self.menu_bar: Union[Menu, None] = None
         self.bot_mode_button: ttk.Button
         self.bot_mode_menu: tkinter.Menu | None
@@ -165,8 +168,12 @@ class EmulatorControls:
 
         self.window.config(menu=self.menu_bar)
 
-        self.frame = ttk.Frame(self.window, padding=(12,8))
-        self.frame.grid(row=1, sticky="NSWE")
+        from handheld_ui import handheld
+        if handheld(self.window) and not context.debug and not getattr(context.gui._emulator_screen,"_use_opengl",False):
+            self._make_handheld_panel()
+        else:
+            self.frame = ttk.Frame(self.window, padding=(12,8))
+            self.frame.grid(row=1, sticky="NSWE")
         self.frame.columnconfigure(1, weight=1)
         self.frame.rowconfigure(1, weight=1)
 
@@ -203,10 +210,13 @@ class EmulatorControls:
                         panel.palette=design_palette(panel)
                         panel.last_render=None
                         panel.refresh()
-                self.window.bind("<<PugNThemeChanged>>",recolor_queue)
+                self._queue_theme_binding=self.window.bind("<<PugNThemeChanged>>",recolor_queue,add="+" if self._handheld_shell is not None else None)
             self._control_groups=[self.bot_mode_button.master,self.speed_menu_button.master,self.toggle_video_button.master]
             self._other_groups=sorted([w for w in self.frame.grid_slaves() if w not in self._control_groups],key=lambda w:int(w.grid_info()["row"]))
             self._responsive_rows=None
+            if self._handheld_shell is not None:
+                from responsive_ui import attach_scroll
+                attach_scroll(self._handheld_canvas,self.frame)
             self.frame.bind('<Configure>',self._reflow)
             def mode_changed(_=None):
                 from types import SimpleNamespace
@@ -221,7 +231,7 @@ class EmulatorControls:
         from responsive_ui import get_ui_mode
         easy=get_ui_mode(self.window)=="Easy"
         groups=self._control_groups[:2] if easy else self._control_groups
-        narrow=width < sum(g.winfo_reqwidth() for g in groups)+30
+        narrow=self._handheld_shell is not None or width < sum(g.winfo_reqwidth() for g in groups)+30
         layout=(narrow,easy)
         if layout!=self._responsive_rows:
             self._responsive_rows=layout
@@ -234,6 +244,47 @@ class EmulatorControls:
             for i in range(8):self.frame.rowconfigure(i,weight=0)
             self.frame.rowconfigure(start+int(self._competitive_panel is not None),weight=1)
         self.bot_message.configure(wraplength=max(80,width-36))
+
+    def _make_handheld_panel(self):
+        import tkinter as tk
+        from handheld_ui import panel_width
+        from responsive_ui import work_area
+        shell=ttk.Frame(self.window,padding=(6,6))
+        self._handheld_shell=shell
+        shell.grid(row=0,column=2,sticky="nsew")
+        shell.columnconfigure(0,weight=1)
+        shell.rowconfigure(2,weight=1)
+        ttk.Label(shell,text="ALLY X / HANDHELD",style="Eyebrow.TLabel").grid(row=0,column=0,sticky="w",pady=(0,3))
+        quick=ttk.Frame(shell);quick.grid(row=1,column=0,sticky="ew")
+        quick.columnconfigure(0,weight=1);quick.columnconfigure(1,weight=1)
+        for i,(label,command,style) in enumerate((
+            ("Hunt",self._open_intelligent_hunt,"Primary.TButton"),
+            ("Stop",lambda:context.set_manual_mode(),"Danger.TButton"),
+            ("Eggs / more",lambda:__import__("modules.gui.special_hunt",fromlist=["open_dialog"]).open_dialog(self.window),"Touch.TButton"),
+            ("Trading",lambda:__import__("wireless_trade").open_dialog(self.window),"Touch.TButton"),
+        )):
+            b=ttk.Button(quick,text=label,command=command,style=style)
+            if i in (0,2) and not self._intelligent_available:b.configure(state="disabled")
+            b.grid(row=i//2,column=i%2,sticky="ew",padx=2,pady=2)
+        region=ttk.Frame(shell);region.grid(row=2,column=0,sticky="nsew",pady=(4,0))
+        region.rowconfigure(0,weight=1);region.columnconfigure(0,weight=1)
+        bg=ttk.Style(self.window).lookup("TFrame","background")
+        canvas=tk.Canvas(region,background=bg,highlightthickness=0,height=1,width=panel_width(work_area(self.window)[2]))
+        self._handheld_canvas=canvas
+        canvas.grid(row=0,column=0,sticky="nsew")
+        bar=ttk.Scrollbar(region,orient="vertical",command=canvas.yview,style="Touch.Vertical.TScrollbar")
+        bar.grid(row=0,column=1,sticky="ns");canvas.configure(yscrollcommand=bar.set)
+        self.frame=ttk.Frame(canvas,padding=(6,4))
+        item=canvas.create_window((0,0),window=self.frame,anchor="nw")
+        canvas.bind("<Configure>",lambda e:canvas.itemconfigure(item,width=max(1,e.width)))
+        def resized(event):
+            if event.widget is not self.window or not shell.winfo_exists() or not shell.winfo_ismapped():return
+            requested=max(1,panel_width(event.width)-bar.winfo_reqwidth()-12)
+            if int(canvas.cget("width"))!=requested:canvas.configure(width=requested)
+        self._handheld_resize=self.window.bind("<Configure>",resized,add="+")
+        def recolor(_=None):
+            if canvas.winfo_exists():canvas.configure(background=ttk.Style(self.window).lookup("TFrame","background"))
+        self._handheld_theme=self.window.bind("<<PugNThemeChanged>>",recolor,add="+")
 
     def _instance_manager(self):
         import tkinter as tk
@@ -389,9 +440,14 @@ class EmulatorControls:
         sheet.button('Close',sheet.box.destroy); sheet.wait()
 
     def remove_from_window(self) -> None:
-        if self.frame:
+        if self._handheld_shell is not None:
+            if self._handheld_resize:self.window.unbind("<Configure>",self._handheld_resize)
+            if getattr(self,"_handheld_theme",None):self.window.unbind("<<PugNThemeChanged>>",self._handheld_theme)
+            if getattr(self,"_queue_theme_binding",None):self.window.unbind("<<PugNThemeChanged>>",self._queue_theme_binding)
+            self._queue_theme_binding=None
+            self._handheld_shell.destroy();self._handheld_shell=None;self._handheld_resize=None
+        elif self.frame:
             self.frame.destroy()
-
         self.frame = None
 
     def update(self) -> None:
@@ -536,7 +592,7 @@ class EmulatorControls:
 
         ttk.Label(group, text="HUNTING", style="Eyebrow.TLabel", justify="left").grid(row=0, sticky="W")
         self.bot_mode_button = ttk.Button(
-            group, text=f"{context.bot_mode} ▾", width=22, padding=(0, 6), cursor="hand2", command=open_primary
+            group, text=f"{context.bot_mode} ▾", width=0 if self._handheld_shell is not None else 22, padding=(12, 9) if self._handheld_shell is not None else (0, 6), cursor="hand2", command=open_primary
         )
         self.bot_mode_button.grid(row=1, sticky="W", padx=0)
 
@@ -592,7 +648,7 @@ class EmulatorControls:
 
         ttk.Label(group, text="GAME SPEED", style="Eyebrow.TLabel", justify="left").grid(row=0, column=0, columnspan=4, sticky="W")
 
-        button_settings = {"width": 4, "padding": (0, 3), "cursor": "hand2"}
+        button_settings = {"width": 4, "padding": (5,9) if self._handheld_shell is not None else (0,3), "cursor": "hand2"}
         menu_button_settings = {**button_settings, "width": 6}
         self.speed_1x_button = ttk.Button(group, text="1×", **button_settings, command=lambda: set_emulation_speed(1))
         self.speed_menu_button = ttk.Button(group, text="…", **menu_button_settings, command=open_speed_menu)
@@ -609,7 +665,7 @@ class EmulatorControls:
 
         ttk.Label(group, text="PLAYBACK",style="Eyebrow.TLabel").grid(row=0, columnspan=2, sticky="W")
 
-        button_settings = {"width": 6, "padding": (0, 3), "cursor": "hand2"}
+        button_settings = {"width": 6, "padding": (5,9) if self._handheld_shell is not None else (0,3), "cursor": "hand2"}
         self.toggle_video_button = ttk.Button(group, text="Video", **button_settings, command=context.toggle_video)
         self.toggle_audio_button = ttk.Button(group, text="Audio", **button_settings, command=context.toggle_audio)
 

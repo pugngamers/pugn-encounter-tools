@@ -83,7 +83,7 @@ class IVInspector:
         self.rating.grid(row=10,column=0,columnspan=2,sticky="w")
     def _live_controls(self):
         # EmulatorControls creates its frame lazily and recreates it on scale changes.
-        widget=self.controls.frame
+        widget=getattr(self.controls,"_handheld_shell",None) or self.controls.frame
         if widget is not None and widget.winfo_exists() and widget.winfo_manager()=="grid":
             return widget
         return None
@@ -116,6 +116,6 @@ class IVInspector:
         if not self.shown:
             self.old_span=int(controls.grid_info().get("columnspan",1))
             self._shown_controls=controls
-            controls.grid_configure(columnspan=2)
+            if not getattr(self.controls,"_handheld_shell",None):controls.grid_configure(columnspan=2)
             self.shown=True
             self.frame.grid(row=0,column=1,sticky="ns",padx=(0,3))

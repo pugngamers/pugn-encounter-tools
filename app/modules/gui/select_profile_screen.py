@@ -47,14 +47,14 @@ class SelectProfileScreen:
         header = ttk.Frame(self.frame)
         header.grid(row=row, sticky="NEW")
         header.columnconfigure(0, weight=1)
-        ttk.Label(header,text="POKEBOT TURBO",style="Eyebrow.TLabel").grid(row=0,column=0,sticky="w")
+        ttk.Label(header,text="POKEBOT TURBO  /  HANDHELD" if getattr(self.window,"_pugn_handheld",False) else "POKEBOT TURBO",style="Eyebrow.TLabel").grid(row=0,column=0,sticky="w")
         if not getattr(self.window,"_pugn_no_theme",False):
             from responsive_ui import appearance_menu
             appearance=ttk.Menubutton(header,text="Appearance")
             appearance.configure(menu=appearance_menu(appearance))
             appearance.grid(row=0,column=1,sticky="e")
         ttk.Label(header,text="Your game profiles",style="Title.TLabel").grid(row=1,column=0,sticky="w",pady=(2,3))
-        ttk.Label(header,text="Select a game to continue. Right-click for profile options.",style="Muted.TLabel",wraplength=340).grid(row=2,column=0,columnspan=2,sticky="w")
+        ttk.Label(header,text="Select a game to continue. Tap Profile options to manage it." if getattr(self.window,"_pugn_handheld",False) else "Select a game to continue. Right-click for profile options.",style="Muted.TLabel",wraplength=340).grid(row=2,column=0,columnspan=2,sticky="w")
         ttk.Button(header,text="+ New profile",command=self.enable_profile_creation_screen,
                    style="Primary.TButton",cursor="hand2").grid(row=1,column=1,sticky="e",padx=(8,0))
 
@@ -79,7 +79,7 @@ class SelectProfileScreen:
         treeview.configure(yscrollcommand=scrollbar.set)
         treeview.grid(row=1, column=0, sticky="NSEW")
         style=ttk.Style(self.window)
-        style.configure("Profile.Treeview",rowheight=max(scaled(38), 34))
+        style.configure("Profile.Treeview",rowheight=max(scaled(44 if getattr(self.window,"_pugn_handheld",False) else 38), 34))
         treeview.configure(style="Profile.Treeview")
 
         entry_map: dict[str, str] = {}
@@ -232,5 +232,17 @@ class SelectProfileScreen:
                 menu.grab_release()
             return "break"
 
+        if getattr(self.window,"_pugn_handheld",False):
+            def selected_options():
+                from types import SimpleNamespace
+                selected=treeview.selection()
+                if not selected:return
+                bounds=treeview.bbox(selected[0])
+                if not bounds:
+                    treeview.see(selected[0]);bounds=treeview.bbox(selected[0])
+                if not bounds:return
+                x,y,w,h=bounds
+                show_profile_menu(SimpleNamespace(x=x+4,y=y+h//2,x_root=treeview.winfo_rootx()+x+4,y_root=treeview.winfo_rooty()+y+h//2))
+            ttk.Button(container,text="Profile options",style="Touch.TButton",command=selected_options).grid(row=4,column=0,columnspan=2,sticky="ew",pady=(0,4))
         treeview.bind("<Button-3>",show_profile_menu)
         treeview.bind("<Double-1>", on_double_click)

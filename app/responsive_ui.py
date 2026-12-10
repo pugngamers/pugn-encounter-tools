@@ -28,7 +28,10 @@ def fit_window(area, preferred, margin=32):
 
 def place_window(window, preferred, parent=None):
     window.update_idletasks()
-    w,h,x,y=fit_window(work_area(parent or window),preferred)
+    area=work_area(parent or window)
+    from handheld_ui import handheld,dialog_size
+    if parent is not None and handheld(window):preferred=dialog_size(area,preferred)
+    w,h,x,y=fit_window(area,preferred)
     # Tk negative offsets count from right/bottom, not absolute positions.
     # On Windows use native placement after mapping for monitors left of primary.
     window.geometry(f'{w}x{h}+{max(0,x)}+{max(0,y)}')
@@ -206,7 +209,7 @@ def listbox_design(widget):
     widget.configure(background=p["field"],foreground=p["text"],selectbackground=p["accent"],
                      selectforeground=p["accent_text"],highlightbackground=p["border"],
                      highlightcolor=p["accent"],highlightthickness=1,relief="flat",borderwidth=0,
-                     font=("Segoe UI",10),activestyle="none")
+                     font=("Segoe UI",11 if getattr(widget._root(),"_pugn_handheld",False) else 10),activestyle="none")
     return p
 
 def refresh_theme_widgets(window):
@@ -246,6 +249,25 @@ def appearance_menu(parent):
             update();messagebox.showerror("Appearance",str(e),parent=root)
     for value,label in THEME_CHOICES:
         menu.add_radiobutton(label=label,value=value,variable=selected,command=lambda v=value:select(v))
+    menu.add_separator()
+    menu.add_cascade(label="Device layout (next launch)",menu=layout_menu(menu))
+    return menu
+
+def layout_menu(parent):
+    from handheld_ui import LAYOUTS,load_layout,save_layout
+    from tkinter import messagebox
+    menu=tk.Menu(parent,tearoff=False)
+    root=parent._root()
+    value=tk.StringVar(menu,value=load_layout())
+    menu._layout_value=value
+    def select():
+        try:
+            save_layout(value.get())
+            messagebox.showinfo("Device layout","Layout saved. It will apply the next time PokeBot starts.",parent=root)
+        except (OSError,ValueError) as exc:
+            value.set(load_layout());messagebox.showerror("Device layout",str(exc),parent=root)
+    for option in LAYOUTS:
+        menu.add_radiobutton(label=option,value=option,variable=value,command=select)
     return menu
 
 def touch_styles(window):
@@ -257,6 +279,23 @@ def touch_styles(window):
     style.configure('Touch.Vertical.TScrollbar',width=22,arrowsize=18)
     style.configure('Title.TLabel',font=('Segoe UI',16,'bold'))
     style.configure('Section.TLabel',font=('Segoe UI',11,'bold'))
+    from handheld_ui import handheld
+    if handheld(window):
+        style.configure('.',font=('Segoe UI',11))
+        for name in ('TButton','Touch.TButton','Toolbutton','TMenubutton'):
+            style.configure(name,padding=(12,9),font=('Segoe UI',11))
+        for name in ('Primary.TButton','Accent.TButton'):
+            style.configure(name,padding=(12,10),font=('Segoe UI',11,'bold'))
+        for name in ('TCheckbutton','TRadiobutton','Touch.TCheckbutton','Touch.TRadiobutton'):
+            style.configure(name,padding=(6,7),font=('Segoe UI',11))
+        for name in ('TEntry','TCombobox','TSpinbox'):
+            style.configure(name,padding=8,font=('Segoe UI',11),arrowsize=20)
+        style.configure('TNotebook.Tab',padding=(13,10))
+        style.configure('TScrollbar',width=24,arrowsize=20)
+        style.configure('Touch.Vertical.TScrollbar',width=26,arrowsize=20)
+        style.configure('Treeview',rowheight=max(40,round(window.winfo_fpixels('1i')*.36)))
+        style.configure('Title.TLabel',font=('Segoe UI',18,'bold'))
+        style.configure('Muted.TLabel',font=('Segoe UI',10))
 
 
 def _wheel_pointer(top,event,windows):
@@ -386,7 +425,13 @@ def _wheel_router(top):
         top.bind_class(tag,sequence,route)
         top.bind(sequence,route,add="+")
     def register(canvas):
-        if canvas not in canvases:canvases.append(canvas)
+        if canvas not in canvases:
+            canvases.append(canvas)
+            def forget(event):
+                if event.widget is canvas:
+                    if canvas in canvases:canvases.remove(canvas)
+                    native_widgets[:]=[(w,c) for w,c in native_widgets if c is not canvas]
+            canvas.bind("<Destroy>",forget,add="+")
         def visit(w):
             if w.winfo_toplevel()!=top:return
             if isinstance(w,(tk.Listbox,tk.Text,ttk.Treeview)):
@@ -628,7 +673,9 @@ class Sheet:
         self.box.update_idletasks()
         _,_,aw,ah=work_area(self.parent)
         # Two or three buttons side by side on short landscape displays, only if they fit.
-        if ah<580 and sum(w.winfo_reqwidth()+4 for w in self._buttons)<min(aw-70,self.preferred[0]-24):
+        from handheld_ui import handheld,dialog_size
+        preferred=dialog_size(work_area(self.parent),self.preferred) if handheld(self.box) else self.preferred
+        if (ah<580 or handheld(self.box)) and sum(w.winfo_reqwidth()+4 for w in self._buttons)<min(aw-70,preferred[0]-24):
             for w in self._buttons: w.pack_forget(); w.pack(side='left',fill='x',expand=True,padx=2)
         place_window(self.box,self.preferred,self.parent); self.box.deiconify(); self.box.grab_set(); self.box.focus_set()
     def wait(self):

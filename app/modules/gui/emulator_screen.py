@@ -361,7 +361,13 @@ class EmulatorScreen:
                 self.canvas.configure(width=1,height=1,background='black',highlightthickness=0)
                 self.canvas.grid_configure(sticky='NSEW')
                 self.window.minsize(min(360,max(1,aw-48)),min(340,max(1,ah-70)))
-                place_window(self.window,(max(scaled(620),self.width*scale),max(scaled(650),self.height*scale+self._controls.get_additional_height())))
+                from handheld_ui import handheld,main_size
+                self.window.grid_columnconfigure(2,weight=0,minsize=0)
+                if handheld(self.window):
+                    self.window.minsize(min(650,max(1,aw-48)),min(340,max(1,ah-70)))
+                    place_window(self.window,main_size(work_area(self.window)))
+                else:
+                    place_window(self.window,(max(scaled(620),self.width*scale),max(scaled(650),self.height*scale+self._controls.get_additional_height())))
         else:
             self.window.minsize(1,1)
 
@@ -404,7 +410,7 @@ class EmulatorScreen:
             if self._iv_inspector is not None:self._iv_inspector.hide()
             self.window.update_idletasks()
             # Keep controls alive (including debug tabs and current menu state).
-            hidden = [w for w in (self.frame, self._controls.frame,
+            hidden = [w for w in (self.frame, getattr(self._controls,"_handheld_shell",None) or self._controls.frame,
                        getattr(self._controls, "debug_frame", None))
                       if w is not None and w.winfo_manager() == "grid"]
             self._windowed_layout = {
@@ -412,7 +418,7 @@ class EmulatorScreen:
                 "resizable": self.window.resizable(),
                 "menu": self.window.cget("menu"),
                 "rows": [self.window.grid_rowconfigure(i) for i in (0, 1)],
-                "columns": [self.window.grid_columnconfigure(i) for i in (0, 1)],
+                "columns": [self.window.grid_columnconfigure(i) for i in (0, 1, 2)],
                 "canvas_bg": self.canvas.cget("background"),
                 "canvas_highlight": self.canvas.cget("highlightthickness"),
                 "canvas_sticky":self.canvas.grid_info().get("sticky","nw"),
@@ -427,6 +433,7 @@ class EmulatorScreen:
             self.window.grid_rowconfigure(1, weight=0, minsize=0)
             self.window.grid_columnconfigure(0, weight=1, minsize=0)
             self.window.grid_columnconfigure(1, weight=0, minsize=0)
+            self.window.grid_columnconfigure(2, weight=0, minsize=0)
             self.canvas.configure(width=1, height=1, background="black", highlightthickness=0)
             self.canvas.grid_configure(sticky="NSEW")
             self._fullscreen = True
