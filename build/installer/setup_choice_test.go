@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,4 +54,17 @@ func TestSetupDisclosesAutomaticSupportPreparation(t *testing.T) {
 			t.Fatalf("missing network disclosure: %s", p.Detail)
 		}
 	}
+}
+
+func TestOneClickUpgradePolicy(t *testing.T) {
+	for _, tc := range []struct{ auto, handoff, expected bool }{
+		{false, false, false}, {true, false, true}, {false, true, true}, {true, true, true},
+	} {
+		if approvedUpgrade(tc.auto, tc.handoff) != tc.expected { t.Fatalf("wrong approval policy: %+v", tc) }
+	}
+	p := installationPrompt("3.1.0", "dest", "3.0.0", "backup")
+	if len(p.Options) != 1 || p.Options[0].Label != "Install" || p.Options[0].ID != "upgrade" { t.Fatalf("wrong install prompt: %+v", p) }
+	if showSetupCompletion(nil, nil) { t.Fatal("success should not require another click") }
+	warning := errors.New("fixture warning")
+	if !showSetupCompletion(warning,nil) || !showSetupCompletion(nil,warning) { t.Fatal("warnings must remain visible") }
 }

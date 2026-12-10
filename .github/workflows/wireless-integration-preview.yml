@@ -6,6 +6,39 @@ on:
 permissions:
   contents: read
 jobs:
+  installer-checks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: build/go.mod
+      - name: Verify installation, upgrade and backup policies
+        working-directory: build
+        run: go test ./installer ./winui ./launcher
+      - name: Compile native installer and launcher
+        working-directory: build
+        shell: pwsh
+        run: |
+          go build -o "$env:RUNNER_TEMP/SetupEngine.exe" ./installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -o "$env:RUNNER_TEMP/PokeBotLauncher.exe" ./launcher
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile native splash
+        working-directory: build/splash
+        shell: pwsh
+        run: |
+          Copy-Item "$env:RUNNER_TEMP/SetupEngine.exe" engine.exe
+          go test ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -o "$env:RUNNER_TEMP/SetupSplash.exe" .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - run: python -m pip install cryptography
+      - run: python -m unittest discover -s release_tests -p test_signed_updates.py -v
+      - run: python -m unittest discover -s release_tests -p test_github_update.py -v
+      - run: python -m py_compile app/update_client.py
   packaging-preflight:
     strategy:
       matrix:
@@ -75,7 +108,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   preview:
-    needs: [rng, native, pkhex, windows-wheel, packaging-preflight]
+    needs: [rng, native, pkhex, windows-wheel, packaging-preflight, installer-checks]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

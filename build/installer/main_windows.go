@@ -46,6 +46,7 @@ func run() error {
 		return runUninstall()
 	}
 	auto := false
+	handoff := false
 	for i := 1; i < len(os.Args); i++ {
 		if os.Args[i] == "--auto" {
 			auto = true
@@ -55,6 +56,7 @@ func run() error {
 			if e != nil || pid == 0 {
 				return fmt.Errorf("Invalid launcher handoff")
 			}
+			handoff = true
 			h, e := syscall.OpenProcess(0x00100000, false, uint32(pid))
 			if e == nil {
 				r, e := syscall.WaitForSingleObject(h, 15000)
@@ -111,7 +113,7 @@ func run() error {
 		if cmp < 0 {
 			return fmt.Errorf("Installed version %s is newer than setup %s. Downgrades are blocked.", old.Version, p.rel.Version)
 		}
-		if !auto {
+		if !approvedUpgrade(auto, handoff) {
 			a, e := askChoice(installationPrompt(p.rel.Version, dest, old.Version, ""))
 			if e != nil {
 				return e
@@ -121,7 +123,7 @@ func run() error {
 			}
 		}
 	} else {
-		if auto {
+		if approvedUpgrade(auto, handoff) {
 			return fmt.Errorf("Automatic installation requires an existing installation")
 		}
 		backups, _ := filepath.Glob(dest + ".backup-*")
@@ -186,9 +188,13 @@ func run() error {
 	if registrationErr != nil {
 		msg += "\n\nWindows Installed Apps registration failed. Run Setup again to repair it.\n" + registrationErr.Error()
 	}
-	if !auto || registrationErr != nil {
-		setupStatus("Installation finished • Confirm the completion message")
-		winui.Message(title, msg, winui.MBIconInfo)
+	// The splash communicates successful completion; do not ask users to
+	// acknowledge success a second time. Actual setup warnings remain visible.
+	if showSetupCompletion(shortcutErr, registrationErr) {
+		setupStatus("Installation finished with a warning • Review the setup message")
+		winui.Message(title, msg, winui.MBIconWarning)
+	} else {
+		setupStatus("Installation complete • Opening PokeBot Turbo…")
 	}
 	unlock()
 	locked = false

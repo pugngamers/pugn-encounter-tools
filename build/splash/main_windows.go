@@ -224,7 +224,7 @@ stageLoop:
 		}
 	}
 	set(s.heading, "Setting up version "+r.Version+"…")
-	set(s.detail, "Follow the setup window to choose how to install. Internet access is required; existing saves are protected.")
+	set(s.detail, "Setup will prepare dependencies and preserve existing saves. Confirm Install if a choice appears; PokeBot will reopen automatically.")
 	c := exec.Command(child, os.Args[1:]...)
 	c.Dir = dir
 	c.Env = append(os.Environ(), "PBTURBO_SPLASH_READY="+ready, "PBTURBO_SETUP_STATUS="+status)

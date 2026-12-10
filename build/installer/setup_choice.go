@@ -19,9 +19,9 @@ type setupPrompt struct {
 func installationPrompt(version, dest, installedVersion, backup string) setupPrompt {
 	p := setupPrompt{Heading: "Welcome to PokéBot Turbo Setup", Detail: fmt.Sprintf("Version %s\nInstall location: %s\n\nChoose how you would like to get started.", version, dest)}
 	if installedVersion != "" {
-		p.Heading = "Update or repair PokéBot Turbo"
+		p.Heading = "Install PokéBot Turbo update"
 		p.Detail = fmt.Sprintf("Installed version: %s    Setup version: %s\nInstall location: %s", installedVersion, version, dest)
-		p.Options = []setupOption{{"upgrade", "Update / repair installation", "Keep your existing profiles, ROMs, saves and settings. A backup is created before replacement."}}
+		p.Options = []setupOption{{"upgrade", "Install", "Update or repair automatically. Keep your existing profiles, ROMs, saves and settings. Setup creates a backup, prepares dependencies and reopens PokeBot."}}
 	} else {
 		p.Options = []setupOption{
 			{"fresh", "New clean installation", "Recommended for new users. Start with no imported profiles or ROMs. Add your own ROM and create a profile after setup."},
@@ -44,4 +44,14 @@ func (p setupPrompt) allows(id string) bool {
 		}
 	}
 	return false
+}
+
+// A verified launcher handoff follows either the user's Install click or an
+// existing opt-in automatic update preference. It never authorizes importing,
+// downgrading or updating an unrecognized installation.
+func approvedUpgrade(auto, handoff bool) bool { return auto || handoff }
+
+// Success is shown in the splash. Only actionable warnings need acknowledgment.
+func showSetupCompletion(shortcutErr, registrationErr error) bool {
+	return shortcutErr != nil || registrationErr != nil
 }

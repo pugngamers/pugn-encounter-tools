@@ -324,7 +324,7 @@ def startup(directory):
         brand(s)
         s.label(f'Download size: {m["size"]/1048576:.1f} MiB. Existing profiles and saves will be preserved; setup retains a complete backup.')
         s.label('What’s new',section=True,pady=8); s.label(m['notes'] or 'No release notes provided.')
-        s.label('Automatic mode: verified newer packages install and reopen automatically.' if c['automatic'] else 'Review the update and confirm installation.',pady=8)
+        s.label('Automatic mode: verified newer packages install and reopen automatically.' if c['automatic'] else 'Click Install once. The verified installer will preserve your data and reopen PokeBot automatically.',pady=8)
         status=s.label('Ready to download.',pady=5); bar=ttk.Progressbar(s.body,maximum=m['size']); bar.pack(fill='x',pady=8)
         cancel=threading.Event(); progress=[0]; busy=[False]
         def later():
@@ -340,7 +340,9 @@ def startup(directory):
                 busy[0]=False
                 if ok and not cancel.is_set():
                     
-                    if c['automatic']: (directory/'automatic').touch()
+                    # The user has already clicked Install (or opted in to automatic updates).
+                    # Preserve this one-time approval for the launcher, not the settings.
+                    (directory/'automatic').touch()
                     log_status(f'Verified version {m["version"]}; handing off to Setup.'); status.config(text='Verified — starting installation…'); bar['value']=m['size']; s.box.update_idletasks(); result['code']=EXIT_INSTALL; s.box.destroy(); root.quit()
                 else:
                     if ok: value.unlink(missing_ok=True)
@@ -348,7 +350,7 @@ def startup(directory):
                     status.config(text='Download cancelled.' if cancel.is_set() else 'Update failed verification. '+(str(value) if isinstance(value,ValueError) or not c['url'].startswith('https://') else type(value).__name__))
                     go.config(state='normal'); skip.config(text='Continue without updating'); cancel.clear(); progress[0]=0; bar['value']=0
             async_job(s.box,lambda:download(m,directory,cancel,lambda n:progress.__setitem__(0,n)),done)
-        go=s.button('Download & update',start,primary=True); skip=s.button('Continue without updating',later)
+        go=s.button('Install',start,primary=True); skip=s.button('Continue without updating',later)
         s.box.transient(''); s.box.protocol('WM_DELETE_WINDOW',later); s.box.bind('<Escape>',lambda _:later()); s.show()
         if c['automatic']: s.box.after(100,start)
     async_job(checking.box,lambda:check(c['url']),checked,timeout=30)
