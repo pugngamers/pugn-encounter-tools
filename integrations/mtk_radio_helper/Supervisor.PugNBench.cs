@@ -19,8 +19,7 @@ public sealed partial class Supervisor
     internal sealed record PugNBenchResult(bool Hello, bool CleanShutdown, bool DriverRestored, bool WifiConnected);
 
     static bool PugNIsMtk(string id) =>
-        id.StartsWith(@"PCI\VEN_14C3&DEV_0616", StringComparison.OrdinalIgnoreCase) ||
-        id.StartsWith(@"PCI\VEN_14C3&DEV_7922", StringComparison.OrdinalIgnoreCase);
+        System.Text.RegularExpressions.Regex.IsMatch(id, @"^PCI\\VEN_14C3&DEV_(0616|7922)(?:&|\\|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     // A separate helper process must own the complete call and supervise
     // failures independently. This prototype is intentionally not callable
@@ -78,6 +77,7 @@ public sealed partial class Supervisor
         if (File.Exists(latch)) throw new InvalidOperationException("Previous radio lease requires review");
         ServiceConfig.WriteSecureAtomic(latch, System.Text.Encoding.UTF8.GetBytes("PugN MT7922 lease pending recovery\n"));
         bool hello = false, clean = true, restored = false, connected = false;
+        bool launchAttempted = false;
         Process? child = null;
         try
         {
@@ -88,19 +88,35 @@ public sealed partial class Supervisor
                 throw new InvalidOperationException("Register proxy did not start");
             // No AWDL process or concurrent station is started. This is the
             // physical HELLO prototype, not a Nintendo frame transmitter.
-            child = _radio = Spawn(radio,
-                new[] { "6", "--width", "20", "--country", "US", "--firmware", firmware, "--no-block-ack" },
-                line => Say("PugN bench radio: " + line));
+            // Register the Process object before starting it, so an exception
+            // in redirect setup cannot lose ownership of a spawned process.
+            var startInfo = new ProcessStartInfo(radio)
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardInput = true, RedirectStandardOutput = true,
+                RedirectStandardError = true, WorkingDirectory = Path.GetDirectoryName(radio)!
+            };
+            foreach (var arg in new[] { "6", "--width", "20", "--country", "US",
+                "--firmware", firmware, "--no-block-ack", "--run-for", "15" })
+                startInfo.ArgumentList.Add(arg);
+            child = _radio = new Process { StartInfo = startInfo };
+            launchAttempted = true;
+            if (!child.Start()) throw new InvalidOperationException("Radio launch not confirmed");
+            child.OutputDataReceived += (_, e) => { if (e.Data is not null) Say("PugN bench radio: " + e.Data); };
+            child.ErrorDataReceived += (_, e) => { if (e.Data is not null) Say("PugN bench radio: " + e.Data); };
+            child.BeginOutputReadLine();
+            child.BeginErrorReadLine();
             hello = PugNReadHello(child);
         }
         finally
         {
             _wanted = false;
-            if (child is not null)
+            if (launchAttempted)
             {
                 clean = false;
                 try
                 {
+                    if (child is null) throw new InvalidOperationException("Missing radio process reference");
                     if (!child.HasExited)
                     {
                         child.StandardInput.WriteLine("quit");
@@ -127,6 +143,8 @@ public sealed partial class Supervisor
                 }
             }
             if (clean && restored && connected) File.Delete(latch);
+            // On uncertain launch or exit leave the durable marker; do not invoke
+            // upstream Dispose or a recovery command automatically.
             FlushLogs();
         }
         return new PugNBenchResult(hello, clean, restored, connected);

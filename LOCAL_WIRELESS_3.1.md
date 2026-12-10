@@ -98,3 +98,6 @@ Added app/ally_radio_manager.py: injected helper interface, strict inventory gat
 
 ## Privileged helper source prototype
 Both workflows at 2a4e8c9 completed successfully. Added separately licensed GPL-2.0-only Supervisor.PugNBench extension and compile-only Windows CI against pinned NekoDrop source. Physical acquisition / read-only HELLO / graceful release and driver reconnect code is present but not callable from upstream Program.cs and no executable published. Important unresolved gates: independent watchdog and persistent recovery ownership, full signed package/backup validation, process launch failure handling, installed configuration isolation, and private hardware tests. No production routing changes. No further user-side synthetic test needed.
+
+## Helper hardening
+All three workflows at b2a0643 passed. Added exact PCI ID matching, retained child process object before start, ambiguous launch recovery refusal, upstream daemon --run-for 15 independent timer, and isolated offline manifest/recovery policy selftests in Windows CI. No hardware command is enabled; no driver or service change is performed. Actual trusted signature/manifest provisioning, independent crash ownership and recovery, and physical tests remain required.

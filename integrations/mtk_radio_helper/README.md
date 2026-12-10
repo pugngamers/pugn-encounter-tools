@@ -21,3 +21,5 @@ partial launch failures and pending bind handling, isolate installed service
 configuration and privileges, test crash and off-bus recovery, and verify
 radio behavior on authorized private hardware. The helper method is currently
 not invoked by Program.cs. No manual driver changes are requested.
+
+The radio daemon now receives its own upstream --run-for 15 deadline, in addition to the graceful quit request. This is a best-effort in-daemon timer, not a hard watchdog or crash recovery guarantee. Process ownership is retained before launch and output capture. A launch exception is treated as uncertain; no forced termination or unconfirmed rebind. Added standalone offline policy tests for exact manifest membership and fail-closed recovery decisions. The policy tests do not yet verify actual Windows package signatures or provision a trusted manifest. A hardware entrypoint remains disabled.

@@ -28,5 +28,17 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item integrations/mtk_radio_helper/Supervisor.PugNBench.cs upstream-nekodrop/app/service/
+          Copy-Item integrations/mtk_radio_helper/PugNBenchPolicy.cs upstream-nekodrop/app/service/
+          $program = 'upstream-nekodrop/app/service/Program.cs'
+          $source = Get-Content -LiteralPath $program -Raw
+          $anchor = '// --selftest:'
+          $at = $source.IndexOf($anchor)
+          if ($at -lt 0) { throw 'Pinned entrypoint anchor missing' }
+          $entry = 'if (args.Contains("--pugn-policy-selftest")) { PugNBenchPolicy.SelfTest(); return; }' + [Environment]::NewLine
+          [IO.File]::WriteAllText((Resolve-Path $program).Path, $source.Insert($at, $entry))
           dotnet build upstream-nekodrop/app/service/NekoDrop.Service.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = Get-ChildItem upstream-nekodrop/app/service/bin/Release -Filter NekoDropService.dll -Recurse | Select-Object -First 1
+          if (-not $dll) { throw 'Compiled policy test assembly missing' }
+          dotnet $dll.FullName --pugn-policy-selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
