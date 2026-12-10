@@ -5,6 +5,7 @@ on:
     paths:
       - 'integrations/mtk_radio_helper/**'
       - '.github/workflows/mtk-helper-compile.yml'
+      - 'release_tests/test_mtk_runtime_sign.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,6 +33,7 @@ jobs:
           Copy-Item integrations/mtk_radio_helper/PugNRecoveryGuard.cs upstream-nekodrop/app/service/
           Copy-Item integrations/mtk_radio_helper/PugNRestorationVerifier.cs upstream-nekodrop/app/service/
           Copy-Item integrations/mtk_radio_helper/PugNPackageTrust.cs upstream-nekodrop/app/service/
+          Copy-Item integrations/mtk_radio_helper/PugNSupervisedSession.cs upstream-nekodrop/app/service/
           # Isolate experimental service settings from the installed NekoDrop service.
           $config = 'upstream-nekodrop/app/service/Config.cs'
           $cfg = Get-Content -LiteralPath $config -Raw
@@ -45,6 +47,7 @@ jobs:
           if ($at -lt 0) { throw 'Pinned entrypoint anchor missing' }
           $entry = 'if (args.Contains("--pugn-policy-selftest")) { PugNBenchPolicy.SelfTest(); return; }' + [Environment]::NewLine
           $entry += @'
+          if (args.Contains("--pugn-session-selftest")) { PugNSupervisedSession.SelfTest(); return; }
           if (args.Contains("--pugn-trust-selftest")) { PugNPackageTrust.SelfTest(); return; }
           if (args.Contains("--pugn-restoration-selftest")) { PugNRestorationVerifier.SelfTest(); return; }
           if (args.Contains("--pugn-guard-selftest")) { PugNRecoveryGuard.SelfTest(); return; }
@@ -65,6 +68,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet $dll.FullName --pugn-trust-selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet $dll.FullName --pugn-session-selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install cryptography
+      - run: python -m unittest discover -s release_tests -p test_mtk_runtime_sign.py -v
       - name: Validate audit script syntax
         shell: pwsh
         run: |

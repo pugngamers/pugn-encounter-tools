@@ -92,6 +92,13 @@ public sealed partial class Supervisor
         Record("acquisition_pending");
         bool hello = false, clean = true, restored = false, connected = false;
         bool launchAttempted = false;
+        int offBusSeen = 0;
+        void BenchRadioLine(string line)
+        {
+            // Preserve the upstream off-bus guard even without its AWDL supervisor.
+            if (OffBus(line)) Interlocked.Exchange(ref offBusSeen, 1);
+            Say("PugN bench radio: " + line);
+        }
         Process? child = null;
         try
         {
@@ -119,8 +126,8 @@ public sealed partial class Supervisor
             launchAttempted = true;
             if (!child.Start()) throw new InvalidOperationException("Radio launch not confirmed");
             Record("radio_started", child.Id);
-            child.OutputDataReceived += (_, e) => { if (e.Data is not null) Say("PugN bench radio: " + e.Data); };
-            child.ErrorDataReceived += (_, e) => { if (e.Data is not null) Say("PugN bench radio: " + e.Data); };
+            child.OutputDataReceived += (_, e) => { if (e.Data is not null) BenchRadioLine(e.Data); };
+            child.ErrorDataReceived += (_, e) => { if (e.Data is not null) BenchRadioLine(e.Data); };
             child.BeginOutputReadLine();
             child.BeginErrorReadLine();
             hello = PugNReadHello(child);
@@ -142,11 +149,19 @@ public sealed partial class Supervisor
                         child.StandardInput.Close();
                     }
                     clean = child.WaitForExit(12000) && child.ExitCode == 0;
+                    if (clean) child.WaitForExit(); // Drain async output before evaluating off-bus evidence.
                 }
                 catch (Exception e) { Say("PugN bench shutdown not confirmed: " + e.Message); }
             }
             // Never force kill an MT7922 radio or rebind while DMA shutdown is uncertain.
-            if (clean && Card.PendingBind(card.HardwareId) is null)
+            if (Volatile.Read(ref offBusSeen) != 0)
+            {
+                _cfg.CardOffBus = true;
+                _cfg.Save();
+                clean = false;
+            }
+            if (PugNBenchPolicy.MayRestore(launchAttempted, clean,
+                Card.PendingBind(card.HardwareId) is not null, _cfg.CardOffBus, true))
             {
                 Record("restore_pending");
                 _radio = null;

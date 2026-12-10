@@ -115,3 +115,6 @@ All three workflows for 8940067 passed. Added read-only baseline capture and exa
 
 ## Runtime package trust boundary
 Added GPL-2.0-only PugNPackageTrust, RSA-PSS/SHA256 detached signature over domain-separated raw manifest, pinned upstream source revision, exact file hash inventory, bounded parsing, duplicate/reparse rejection, and ephemeral-key CI tests for tampering, wrong/missing key and additional/missing files. No actual publisher key, signed runtime or hardware launcher provided; trust root must be independently provisioned. Compile-only project patches ServiceConfig.Folder to PugN-MT7922-Bench, not the stock NekoDrop folder. Still review hard-coded backup paths, secure ACLs/staging and actual Windows catalog verification. Independent recovery guard remains observe-only, no automatic rebind on uncertain DMA shutdown. No changes to production route or saved games.
+
+## Supervised session composition and signing tool
+Added trust/preflight/journal gated session integration and fixture tests, offline signing CLI matching RSA-PSS verifier, and off-bus log evidence preservation. Still requires a separately provisioned publisher key and reviewed protected runtime, actual independent recovery of an interrupted hardware lease, and physical entrypoint. No release or hardware test is authorized. Do not ask maintainer to rerun prior diagnostics.
