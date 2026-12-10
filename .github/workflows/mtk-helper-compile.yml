@@ -1,0 +1,32 @@
+name: PugN Ally X privileged helper compile-only
+on:
+  push:
+    branches: [feature/3.1-local-wireless]
+    paths:
+      - 'integrations/mtk_radio_helper/**'
+      - '.github/workflows/mtk-helper-compile.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: zheznanohana/nekodrop
+          ref: b8173a9ac5766c9a1c46d295ccb93404c7dcbef2
+          path: upstream-nekodrop
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Compile isolated extension (never run or publish)
+        shell: pwsh
+        run: |
+          Copy-Item integrations/mtk_radio_helper/Supervisor.PugNBench.cs upstream-nekodrop/app/service/
+          dotnet build upstream-nekodrop/app/service/NekoDrop.Service.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
