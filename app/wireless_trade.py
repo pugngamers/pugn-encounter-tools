@@ -144,7 +144,7 @@ def open_dialog(parent):
         "Integrated wireless session · copy-only preview · no automatic profile changes",preferred=(760,760))
     gui.inputs_enabled=False
     gui._celio_session_active=True
-    from wireless_backend import TradeProcess,configured_keys,detected_ports
+    from wireless_backend import TradeProcess,configured_keys,detected_ports,locate_backend
     state={"folder":None,"proc":None,"keys":configured_keys()}
     ports=detected_ports()
     port=tk.StringVar(sheet.box,value=ports[0] if len(ports)==1 else "")
@@ -239,7 +239,7 @@ def open_dialog(parent):
                 manifest=json.loads((folder/"session.json").read_text(encoding="utf-8"))
                 if manifest["status"]!="export_copy_verified" or digest((folder/"offer.pk3").read_bytes())!=manifest["offer_sha256"]:
                     raise ValueError("Offer integrity or session state changed.")
-                exe=REFERENCE_DEFAULT
+                exe=locate_backend(get_base_path(),REFERENCE_DEFAULT)
                 if not exe.is_file():
                     chosen=filedialog.askopenfilename(parent=sheet.box,title="Select your trusted PokeLDN executable",filetypes=[("PokeLDN executable","pokeldn.exe")])
                     if not chosen:return

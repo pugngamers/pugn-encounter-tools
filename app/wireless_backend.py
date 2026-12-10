@@ -1,7 +1,7 @@
 """Headless adapter to the user-installed PokeLDN v0.69.24 desktop executable.
 
 Use its own documented --run child entry point. No imported upstream code,
-no copied keys, no distributed upstream binaries, no save writes.
+no copied keys, no save writes. Prefer the separately packaged pinned companion.
 """
 import json
 import os
@@ -9,6 +9,17 @@ from pathlib import Path
 import re
 import subprocess
 import time
+
+def locate_backend(root=None, fallback=None):
+    """Prefer the self-contained companion over a separately installed engine."""
+    root=Path(root) if root is not None else Path(__file__).resolve().parent
+    path=root/"wireless_engine"/"pokeldn"/"pokeldn.exe"
+    if path.is_file():
+        if not (path.parent/"_internal").is_dir():
+            raise ValueError("Bundled wireless engine is incomplete; re-extract the preview.")
+        return path
+    return Path(fallback) if fallback is not None else Path.home()/"PugN-Link"/"Reference"/"pokeldn"/"pokeldn.exe"
+
 
 def configured_keys():
     """Read only the reference application's saved path, never the key file."""

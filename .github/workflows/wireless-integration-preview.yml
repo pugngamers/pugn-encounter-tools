@@ -101,6 +101,7 @@ jobs:
       - run: build-legacy/Release/pugn_frame_bench.exe --wild-self-test
       - run: python -m unittest discover -s release_tests -p test_wireless_trade.py -v
       - run: python -m unittest discover -s release_tests -p test_wireless_backend.py -v
+      - run: python -m unittest discover -s release_tests -p test_pokeldn_bundle.py -v
       - run: python -m py_compile app/wireless_backend.py
       - run: python -m unittest discover -s release_tests -p test_trade_save_guard.py -v
       - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -k installed_direct_rng_policy -v
@@ -108,13 +109,30 @@ jobs:
       - run: python -m unittest discover -s release_tests -p test_intelligent_hunt.py -v
       - run: python -m unittest discover -s release_tests -p test_iv_inspector.py -v
       - run: python -m py_compile app/modules/gui/intelligent_hunt.py app/modules/gui/iv_inspector.py app/modules/gui/emulator_screen.py
+      - uses: actions/checkout@v4
+        with:
+          repository: Decryptu/pokeldn
+          ref: 46fb5e4be5f7f925fcbd0448690b23bc1daa627a
+          path: upstream-pokeldn
+          persist-credentials: false
+      - name: Fetch pinned unchanged PokeLDN and archive its source
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force third-party-stage | Out-Null
+          $zip = "$env:GITHUB_WORKSPACE/third-party-stage/pokeldn-windows-x64.zip"
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/Decryptu/pokeldn/releases/download/v0.69.24/pokeldn-windows-x64.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '504540f589d7f140ee212882cc1176d9980e674bd8a603ba9611dc9d1b49042d') { throw 'PokeLDN checksum mismatch' }
+          $revision = git -C upstream-pokeldn rev-parse HEAD
+          if ($revision -ne '46fb5e4be5f7f925fcbd0448690b23bc1daa627a') { throw 'Wrong source revision' }
+          git -C upstream-pokeldn archive --format=zip "--prefix=pokeldn-$revision/" "--output=$env:GITHUB_WORKSPACE/third-party-stage/pokeldn-source.zip" HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - shell: pwsh
         run: |
           dotnet publish integrations/pkhex/PugN.PKHeXCheck.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true "-p:PKHeXSource=$env:GITHUB_WORKSPACE/upstream-pkhex" -o dist-checker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./dist-checker/PugN.PKHeXCheck.exe --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python engine3/build_preview.py --out dist-preview/PugN-RNG-Integration.zip --modern build-modern/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE --pkhex dist-checker/PugN.PKHeXCheck.exe --pkhex-license upstream-pkhex/LICENSE
+          python engine3/build_preview.py --out dist-preview/PugN-RNG-Integration.zip --modern build-modern/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE --pkhex dist-checker/PugN.PKHeXCheck.exe --pkhex-license upstream-pkhex/LICENSE --pokeldn-archive third-party-stage/pokeldn-windows-x64.zip --pokeldn-source third-party-stage/pokeldn-source.zip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
