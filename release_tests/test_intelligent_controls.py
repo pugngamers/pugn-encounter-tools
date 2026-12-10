@@ -18,9 +18,13 @@ class Controls(unittest.TestCase):
         opts=dict(shiny_only='1',auto_catch=False,automatic=False,queued=False,replay='',checker_available=True)
         for mode in ('starter','wild'):
             gui.validate_direct_request(mode,**opts)
-            for key,value in (('shiny_only','0'),('auto_catch',True),('automatic',True),('queued',True),('checker_available',False)):
+            for key,value in (('shiny_only','0'),('automatic',True),('queued',True),('checker_available',False),('count',2)):
                 with self.subTest(mode=mode,key=key),self.assertRaises(ValueError):
                     gui.validate_direct_request(mode,**{**opts,key:value})
+        gui.validate_direct_request('wild',**{**opts,'auto_catch':True})
+        with self.assertRaises(ValueError):gui.validate_direct_request('starter',**{**opts,'auto_catch':True})
+        with self.assertRaises(ValueError):gui.validate_direct_request('wild',**{**opts,'auto_catch':True,'count':2})
+        with self.assertRaises(ValueError):gui.validate_direct_request('wild',**{**opts,'auto_catch':True,'checker_available':False})
         with self.assertRaises(ValueError):gui.validate_direct_request('wild',**{**opts,'replay':'25'})
         with self.assertRaises(ValueError):gui.validate_direct_request('fishing',**opts)
         source=(ROOT/'app/modules/gui/intelligent_hunt.py').read_text(encoding='utf-8')

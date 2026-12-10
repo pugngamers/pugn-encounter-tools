@@ -72,7 +72,7 @@ def main(staging, out, deps):
         shutil.copy2(ROOT/"app"/name,tools/"app"/name)
     sums=[setup.name,"PokeBot_Turbo_3.0.1_Source.zip","RELEASE_NOTES.md"]
     (out/"SHA256SUMS.txt").write_text("".join(digest(out/name)+"  "+name+"\n" for name in sums),encoding="ascii")
-    (out/"PUBLISH-INSTRUCTIONS.txt").write_text("Unsigned release bundle. Sign locally with the existing offline publisher key using publisher-tools/sign_release.py sign <bundle> <key>. Publish only the installer, latest.json, SHA256SUMS.txt, corresponding Source.zip and RELEASE_NOTES.md. Use RELEASE_NOTES.md as release description. Do not publish private key, publisher tools, or unsigned manifest. Tag v3.0.1 at "+TESTED+". Experimental direct wild RNG requires manual capture; verify physical gameplay before signing.\n",encoding="utf-8")
+    (out/"PUBLISH-INSTRUCTIONS.txt").write_text("Unsigned release bundle. Sign locally with the existing offline publisher key using publisher-tools/sign_release.py sign <bundle> <key>. Publish only the installer, latest.json, SHA256SUMS.txt, corresponding Source.zip and RELEASE_NOTES.md. Use RELEASE_NOTES.md as release description. Do not publish private key, publisher tools, or unsigned manifest. Tag v3.0.1 at "+TESTED+". Experimental direct wild RNG allows one explicitly approved automatic wild capture; verify physical gameplay and saved collection before signing.\n",encoding="utf-8")
     assert not (out/"latest.json").exists()
     print("PRODUCTION_UNSIGNED_READY",expected)
 if __name__ == "__main__":

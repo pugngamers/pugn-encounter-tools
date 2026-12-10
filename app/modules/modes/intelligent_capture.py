@@ -35,7 +35,7 @@ def record(s,phase,detail=""):
     try:
         folder=Path(s["folder"])
         with (folder/"capture.log").open("a",encoding="utf-8") as f:f.write(message+"\n")
-        atomic_json(folder/"capture.json",{"status":phase,"detail":detail,"identity":s["identity"],"species":s["species"],"remaining":s.get("remaining",1)})
+        atomic_json(folder/"capture.json",{"status":phase,"detail":detail,"identity":s["identity"],"species":s["species"],"acquisition":s.get("acquisition","natural"),"remaining":s.get("remaining",1)})
     except OSError as e:print("Capture diagnostic write failed:",e,flush=True)
 
 def interrupt_queue(s,reason):
