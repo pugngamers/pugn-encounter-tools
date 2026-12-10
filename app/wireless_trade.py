@@ -292,7 +292,7 @@ def open_dialog(parent):
             proc=state["proc"]
             if proc is None:return
             if proc.poll() is None:
-                status.configure(text=("Stopping; wait for console to exit. " if proc.stopping else "Wireless session active. ")+proc.tail())
+                status.configure(text="Stopping; wait for console to exit." if proc.stopping else proc.session_status())
                 if proc.stopping and proc.stop_at is not None and __import__("time").monotonic()-proc.stop_at>=15:
                     status.configure(text="Stop requested; radio still busy. Exit the trading room on Switch. Stop again to request a forced exit.")
                 sheet.box.after(400,poll_trade)

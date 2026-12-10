@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import time
+from trade_session_monitor import SessionMonitor
 
 def locate_backend(root=None, fallback=None):
     """Prefer the self-contained companion over a separately installed engine."""
@@ -78,6 +79,9 @@ class TradeProcess:
         self.stopping=False
         self.started=time.monotonic()
         self.stop_at=None
+        self.monitor=SessionMonitor()
+        self._log_offset=0
+        self._log_partial=b''
         # A session may only be transmitted once, even if the child fails.
         with (self.folder/"backend-started").open("x",encoding="ascii") as marker:
             marker.write("Single attempt; reconcile console and files before retrying.\n")
@@ -97,6 +101,20 @@ class TradeProcess:
     def force_stop(self):
         if self.poll() is None:
             self.proc.terminate()
+    def session_status(self):
+        # Read bounded new output only. The UI never parses key or trainer values.
+        try:
+            with self.log_path.open("rb") as log:
+                log.seek(self._log_offset)
+                chunk=log.read(65536)
+                self._log_offset=log.tell()
+            lines=(self._log_partial+chunk).split(b"\n")
+            self._log_partial=lines.pop()[-8192:]
+            for line in lines:
+                self.monitor.observe(line.decode("utf-8",errors="replace"))
+        except OSError:
+            pass
+        return self.monitor.status()
     def tail(self):
         try:
             with self.log_path.open("rb") as log:
