@@ -15,17 +15,25 @@ OBSERVED = {
     "WIFI_RAM_CODE_MT7922_1.bin": "ae4dab06cc1849682e254fe97183ed093c51382baca9b3f8a00fd6809ab71884",
 }
 
+LOCAL_RESIGNED = {'winawdl_regproxy.cat', 'winawdl_regproxy.dll'}
+
 def compare(root):
     report={}
     for name,observed in OBSERVED.items():
         files=[p for p in root.rglob(name) if p.is_file() and not p.is_symlink()]
         hashes=sorted({hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
         # Identical duplicate copies are acceptable; conflicting copies are not.
+        matched=hashes==[observed]
+        state=("exact_archive_match" if matched else
+               "local_signature_verification_required" if name in LOCAL_RESIGNED and len(hashes)==1
+               else "missing_or_unexpected_archive_content")
         report[name]={"copies":len(files),"archive_hashes":hashes,
-                      "matches_observation":hashes==[observed]}
+                      "matches_observation":matched,"state":state}
     return report
 
 if __name__=="__main__":
     results=compare(Path(sys.argv[1]))
     print(json.dumps({"files":results,"hardware_launch_authorized":False},indent=2))
+    # A local-signing delta is not a verified match. Keep the strict audit red
+    # until the separate local signature and payload verification has been done.
     sys.exit(0 if all(x["matches_observation"] for x in results.values()) else 1)
