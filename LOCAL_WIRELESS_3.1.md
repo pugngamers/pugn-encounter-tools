@@ -23,3 +23,6 @@ Maintainer reports a completed FireRed/LeafGreen trade with a physical Nintendo 
 
 ## Persistence confirmation
 Maintainer confirmed the received Pokémon remained present after normal save, game closure and reopening on the physical Switch. Reference trade end-to-end persistence gate passed by maintainer report. Native PokeBot profile integration and bidirectional collection accounting remain untested.
+
+## First integrated preview
+Batch includes tested 3.0.1 Direct RNG wild and single automatic capture changes (app and regression tests only; no 3.0.1 publication workflow). Trading menu opens a saved-collection selector, verifies and archives one explicit copy, launches a separately installed PokeLDN desktop, then checks an explicitly selected received PK3. No keys read, no upstream binaries or code bundled. Source save remains unchanged. This is a copy-only file handoff, not an atomic transfer; no automatic import, deletion, consecutive trade, or host/console selection automation. PokeLDN upstream LICENSE is AGPLv3 at v0.69.24; separate application launch avoids embedding upstream code, but distribution review remains. Preview only, no feed. Test on a disposable copied profile with ordinary Pokémon first.

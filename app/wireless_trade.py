@@ -1,0 +1,234 @@
+"""PugN Link preview: explicit file handoff to a separately installed reference app.
+No key access, game-memory writes, save imports, or automatic deletion.
+"""
+from pathlib import Path
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+from dataclasses import dataclass
+
+REFERENCE_DEFAULT = Path.home()/"PugN-Link"/"Reference"/"pokeldn"/"pokeldn.exe"
+
+@dataclass(frozen=True)
+class Offer:
+    location: str
+    data: bytes
+
+def saved_offers(data):
+    """Read the same FRLG flash layout as collection_ids; fail on corrupted saves."""
+    from turbo_common import flash_sections, collection_ids
+    from verified_pk3 import decode_record
+    collection_ids(data)
+    _, s=flash_sections(data)
+    pc=b"".join(s[i] for i in range(5,14))
+    records=[(f"Party {i+1}",s[1][0x38+i*100:0x38+i*100+80]) for i in range(s[1][0x34])]
+    records += [(f"Box {i//30+1} / {i%30+1}",pc[4+i*80:4+(i+1)*80]) for i in range(420)]
+    offers=[]
+    for loc, raw in records:
+        if not raw[19]&2 or raw[19]&5:
+            continue
+        decoded=decode_record(raw)
+        if int.from_bytes(decoded[72:76],"little") & (1<<30):
+            continue
+        offers.append(Offer(loc,decoded))
+    return offers
+
+def check_record(checker,path):
+    """Use the independently bundled checker; require legal parsed PK3 and identity."""
+    path=Path(path)
+    data=path.read_bytes()
+    if len(data) not in (80,100):
+        raise ValueError("Expected a Gen III 80/100-byte record.")
+    checker=Path(checker)
+    if not checker.is_file():
+        raise ValueError("Bundled PKHeX checker is missing.")
+    result=subprocess.run([str(checker.resolve()),str(path.resolve())],capture_output=True,
+        text=True,encoding="utf-8",timeout=25,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+    if result.returncode:
+        raise ValueError("Independent PKHeX legality check did not pass.")
+    obj=json.loads(result.stdout)
+    if not all(obj.get(k) is True for k in ("parsed","legal","checksumValid")):
+        raise ValueError("PKHeX verification incomplete.")
+    if (obj["pid"]!=int.from_bytes(data[:4],"little") or
+        obj["tid"]!=int.from_bytes(data[4:6],"little") or
+        obj["sid"]!=int.from_bytes(data[6:8],"little")):
+        raise ValueError("PKHeX identity differs from file.")
+    return obj
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+def prepare_export(profile_path, before, offer, checker):
+    """Archive saved record and backup in a unique private session; never change source."""
+    if offer not in saved_offers(before):
+        raise ValueError("Selected record is not in the saved collection.")
+    root=Path(profile_path)/"wireless_trade_sessions"
+    root.mkdir(exist_ok=True)
+    folder=Path(tempfile.mkdtemp(prefix="trade-",dir=root))
+    (folder/"before.sav").write_bytes(before)
+    path=folder/"offer.pk3"
+    path.write_bytes(offer.data)
+    obj=check_record(checker,path)
+    (folder/"session.json").write_text(json.dumps({
+        "schema":1,"status":"export_copy_verified","location":offer.location,
+        "offer_sha256":digest(offer.data),"baseline_sha256":digest(before),
+        "identity":offer.data[:8].hex(),"species":obj["species"],
+        "note":"Copy only; source Pokemon is retained. Not a committed transfer."
+    },indent=2),encoding="utf-8")
+    return folder
+
+def archive_received(folder,source,checker):
+    """Validate and retain a separate received record; no automatic save promotion."""
+    folder=Path(folder)
+    manifest=json.loads((folder/"session.json").read_text(encoding="utf-8"))
+    if manifest["status"]!="export_copy_verified":
+        raise ValueError("Session already reviewed; create a new session.")
+    baseline=(folder/"before.sav").read_bytes()
+    offer=(folder/"offer.pk3").read_bytes()
+    if digest(baseline)!=manifest["baseline_sha256"] or digest(offer)!=manifest["offer_sha256"]:
+        raise ValueError("Session integrity failed.")
+    raw=Path(source).read_bytes()
+    if len(raw) not in (80,100) or raw[:8]==offer[:8]:
+        raise ValueError("Invalid or same-identity received record.")
+    from turbo_common import collection_ids, atomic_json
+    _, ids=collection_ids(baseline)
+    if ids[raw[:8].hex()]:
+        raise ValueError("Received identity already exists in baseline; review manually.")
+    target=folder/"received.pk3"
+    if target.exists():
+        raise ValueError("A received record already exists; preserve it for review.")
+    with target.open("xb") as f:
+        f.write(raw)
+    try:
+        obj=check_record(checker,target)
+    except Exception:
+        target.rename(folder/"received-unverified.pk3")
+        raise
+    manifest.update(status="received_file_verified",received_sha256=digest(raw),
+                    received_identity=raw[:8].hex(),received_species=obj["species"],
+                    note="Files verified; console trade completion and save import not certified.")
+    atomic_json(folder/"session.json",manifest)
+    return obj
+
+def open_dialog(parent):
+    import tkinter as tk
+    from tkinter import ttk,messagebox,filedialog
+    from modules.context import context
+    from modules.memory import GameState,get_game_state
+    from modules.runtime import get_base_path
+    from celio_trade import snapshot
+    from trade_save_guard import ensure_no_trade
+    from responsive_ui import Sheet
+    from turbo_worker import ACTIVE
+    from intelligent_hunt import crc32,rom_hunt_modes
+    try:
+        if ACTIVE or context.bot_mode!="Manual" or get_game_state()!=GameState.OVERWORLD:
+            raise ValueError("Use one local profile in Manual mode in the overworld.")
+        if not rom_hunt_modes(crc32(Path(context.profile.rom.file).read_bytes())):
+            raise ValueError("Unsupported ROM revision.")
+        ensure_no_trade()
+        profile, emulator=context.profile,context.emulator
+        before=snapshot(profile,emulator)
+        entries=saved_offers(before)
+        if not entries:
+            raise ValueError("No valid saved Pokémon available.")
+    except Exception as exc:
+        messagebox.showerror("PugN Link",str(exc),parent=parent)
+        return
+    checker=Path(get_base_path())/"intelligent_engine"/"PugN.PKHeXCheck.exe"
+    gui=context.gui
+    old=gui.inputs_enabled
+    sheet=Sheet(parent,"PugN Link preview","Wireless trading",
+        "External reference app · copy-only preview · no automatic profile changes",preferred=(760,720))
+    gui.inputs_enabled=False
+    gui._celio_session_active=True
+    state={"folder":None,"proc":None}
+    try:
+        emulator.set_inputs(0)
+        sheet.label("Saved collection",section=True)
+        sheet.label("Select a saved Pokémon. Exporting makes a copy; the original remains in PokeBot. "
+                    "Do not treat this as a completed two-way transfer or use the preview to move irreplaceable Pokémon.")
+        query=tk.StringVar(sheet.box)
+        ttk.Entry(sheet.body,textvariable=query).pack(fill="x",pady=3)
+        tree=ttk.Treeview(sheet.body,columns=("place","species","nature","ivs","shiny"),show="headings",height=9)
+        for name,w in (("place",115),("species",110),("nature",85),("ivs",95),("shiny",55)):
+            tree.heading(name,text=name.title());tree.column(name,width=w,stretch=True)
+        tree.pack(fill="x",pady=4)
+        rows=[]
+        # Pokemon expects encrypted storage bytes; use the decoded record's fields
+        # directly for display rather than passing a decrypted PK3 to it.
+        from modules.pokemon import get_species_by_index
+        from intelligent_hunt import NATURES
+        for i,e in enumerate(entries):
+            species_id=int.from_bytes(e.data[32:34],"little")
+            try:name=get_species_by_index(species_id).name
+            except Exception:name=f"Species {species_id}"
+            pid=int.from_bytes(e.data[:4],"little"); ot=int.from_bytes(e.data[4:8],"little")
+            shiny=((pid>>16)^(pid&65535)^(ot>>16)^(ot&65535))<8
+            word=int.from_bytes(e.data[72:76],"little")
+            ivs=[(word>>(5*j))&31 for j in range(6)]
+            rows.append((i,e.location,name,NATURES[pid%25],sum(ivs),"Yes" if shiny else "No"))
+        def refresh(*_):
+            for item in tree.get_children():tree.delete(item)
+            q=query.get().strip().casefold()
+            for i,*row in rows:
+                if not q or q in " ".join(map(str,row)).casefold():
+                    tree.insert("", "end",iid=str(i),values=row)
+        query.trace_add("write",refresh);refresh()
+        status=sheet.label("Select one Pokémon to prepare a verified file.",section=True,pady=5)
+        def prepare():
+            try:
+                selected=tree.selection()
+                if len(selected)!=1:raise ValueError("Select exactly one Pokémon.")
+                if context.profile is not profile or context.emulator is not emulator or snapshot(profile,emulator)!=before:
+                    raise ValueError("Active save changed; close and reopen the dialog.")
+                if not messagebox.askyesno("Export copy","Export a copy for the reference app? The original remains in your save.",parent=sheet.box):return
+                state["folder"]=prepare_export(profile.path,before,entries[int(selected[0])],checker)
+                status.configure(text="Verified offer.pk3 prepared. Open folder, then select this file in the reference trade tool.")
+            except Exception as exc:messagebox.showerror("Export stopped",str(exc),parent=sheet.box)
+        def running():
+            return state["proc"] is not None and state["proc"].poll() is None
+        def launch():
+            try:
+                if running():return
+                if state["folder"] is None:raise ValueError("Prepare a verified offer first.")
+                exe=REFERENCE_DEFAULT
+                if not exe.is_file():
+                    chosen=filedialog.askopenfilename(parent=sheet.box,title="Select your trusted PokeLDN desktop application",filetypes=[("PokeLDN executable","pokeldn.exe")])
+                    if not chosen:return
+                    exe=Path(chosen)
+                if exe.name.lower()!="pokeldn.exe":raise ValueError("Choose pokeldn.exe.")
+                if not messagebox.askyesno("External app","Launch your separately installed PokeLDN? Use FireRed/LeafGreen Trade (Join), select offer.pk3, and choose your own console. This preview does not remove the original.",parent=sheet.box):return
+                state["proc"]=subprocess.Popen([str(exe.resolve())],cwd=str(exe.parent.resolve()))
+                status.configure(text="Reference app launched. Close it after the console has saved; then select the received .pk3 file.")
+            except Exception as exc:messagebox.showerror("Launch stopped",str(exc),parent=sheet.box)
+        def show_folder():
+            if state["folder"] is not None:
+                os.startfile(str(state["folder"]))
+        def receive():
+            try:
+                if running():raise ValueError("Close the reference app after completing the trade and normal console save.")
+                if state["folder"] is None:raise ValueError("Prepare a session first.")
+                chosen=filedialog.askopenfilename(parent=sheet.box,title="Choose the received Pokémon file",filetypes=[("Gen III Pokémon","*.pk3")])
+                if not chosen:return
+                obj=archive_received(state["folder"],chosen,checker)
+                status.configure(text=f"Received species #{obj['species']} verified and archived. No save import or deletion was performed.")
+            except Exception as exc:messagebox.showerror("Review stopped",str(exc),parent=sheet.box)
+        def close():
+            if running():
+                messagebox.showinfo("Reference trade active","Finish and close the reference application first.",parent=sheet.box);return
+            sheet.box.destroy()
+        sheet.button("Prepare verified offer copy",prepare,True)
+        sheet.button("Open session folder",show_folder)
+        sheet.button("Open PokeLDN reference app",launch)
+        sheet.button("Validate and archive received file",receive)
+        sheet.button("Close",close)
+        sheet.box.protocol("WM_DELETE_WINDOW",close)
+        sheet.box.bind("<Escape>",lambda _: (close(),"break")[1])
+        sheet.wait()
+    finally:
+        gui._celio_session_active=False
+        gui.inputs_enabled=old
+        emulator.set_inputs(0)

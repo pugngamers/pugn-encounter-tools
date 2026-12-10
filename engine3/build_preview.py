@@ -26,7 +26,7 @@ def build(out, modern, legacy, modern_license, legacy_license, pkhex=None, pkhex
             if name.startswith("modules/data/") and name[len("modules/data/"):] in expected:
                 continue
             z.write(p,PREFIX+name)
-        z.writestr(PREFIX+"release.json",json.dumps({"name":"PugN Encounter Tools","version":"3.0.0","github_repository":"","update_public_key":""},indent=2))
+        z.writestr(PREFIX+"release.json",json.dumps({"name":"PugN Encounter Tools","version":"3.1.0","github_repository":"","update_public_key":""},indent=2))
         z.writestr(PREFIX+"compatibility_requirements.json",json.dumps({"schema":1,"files":expected},sort_keys=True,indent=2)+"\n")
         z.writestr(PREFIX+"turbo_icon.png",png(512))
         z.writestr(PREFIX+"turbo_icon.ico",ico())
@@ -57,7 +57,7 @@ def verify(out,expected,modern,legacy):
         assert json.loads(z.read(PREFIX+"release.json"))["update_public_key"]==""
         for src,name in zip((modern,legacy),ENGINES):
             assert z.read(PREFIX+"intelligent_engine/"+name)==Path(src).read_bytes()
-        for n in ("pokebot.py","modules/gui/emulator_screen.py","modules/gui/intelligent_hunt.py","preview_start.py","Start-RNG-Integration.cmd"):
+        for n in ("pokebot.py","modules/gui/emulator_screen.py","modules/gui/intelligent_hunt.py","wireless_trade.py","preview_start.py","Start-RNG-Integration.cmd"):
             assert PREFIX+n in names
 
 if __name__=="__main__":

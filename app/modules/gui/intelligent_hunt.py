@@ -11,6 +11,24 @@ from responsive_ui import attach_hunt_wheel, touch_styles, place_window, design_
 
 from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, LEAFGREEN, STARTER_SPECIES, rom_hunt_modes, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, DEEP_STARTER_HORIZON, MAX_STARTER_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
 
+def validate_direct_request(mode, *, shiny_only, auto_catch, automatic, queued, replay, checker_available, count=1):
+    """Explicit Direct RNG; automatic capture is limited to one wild target."""
+    if mode not in ("starter","wild"):
+        raise ValueError("Direct RNG is supported only for starters and wild encounters.")
+    if automatic or queued:
+        raise ValueError("Direct RNG is not available for queued or repeated hunts.")
+    if auto_catch and mode!="wild":
+        raise ValueError("Automatic capture is wild only.")
+    if count!=1:
+        raise ValueError("Direct RNG currently supports one target per hunt. Set Maximum captures to 1.")
+    if mode=="wild" and replay.strip():
+        raise ValueError("Direct wild requires no fixed replay delay.")
+    if shiny_only!="1":
+        raise ValueError("Direct RNG requires Shiny ON.")
+    if not checker_available:
+        raise ValueError("Independent PKHeX companion is missing.")
+
+
 def search_metrics(line,horizon,attempt_limit):
     """Parse actual native counters; ETA is for the frame ceiling, not a catch."""
     fields=dict(part.split("=",1) for part in line.split()[1:] if "=" in part)
@@ -807,8 +825,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         direct_rng=tk.BooleanVar(win,value=False)
         preview=os.environ.get("PUGN_ISOLATED_PREVIEW")=="1"
         bundled_checker=(Path(get_base_path())/"intelligent_engine"/"PugN.PKHeXCheck.exe").is_file()
-        if (preview or bundled_checker) and not automatic:
-            ttk.Checkbutton(performance,text="Direct RNG (shiny starters; wild preview only)" if not preview else "Experimental Direct RNG (shiny starters / wild)",
+        if (preview or bundled_checker) and not automatic and queue_job is None:
+            ttk.Checkbutton(performance,text="Direct RNG (shiny starters / wild — experimental)",
                             variable=direct_rng).pack(anchor="w")
         ttk.Checkbutton(performance,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).pack(anchor="w")
         presets=ttk.Frame(performance);presets.pack(anchor="w",pady=2)
@@ -837,6 +855,13 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 except ValueError:pass
         values["mode"].trace_add("write",sync_starter_controls)
         sync_starter_controls()
+        def sync_direct_controls(*_):
+            if direct_rng.get():
+                repeat.set("1")
+                repeat_control.configure(state="disabled")
+            else:
+                repeat_control.configure(state="disabled" if values["mode"].get()=="starter" else "normal")
+        direct_rng.trace_add("write",sync_direct_controls)
         def queue_idle():
             if queue_job is not None or (process is not None and process.poll() is None):
                 raise ValueError("Finish or close this hunt before editing the queue.")
@@ -858,6 +883,9 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 gender_ratio=str(sp.gender_ratio if sp else 255),ability_slot=slot,shiny_only=p["shiny_only"])
             return p
         def add_queue():
+            if direct_rng.get():
+                messagebox.showerror("Competitive queue","Direct RNG is not supported in queues. Disable it before adding a natural hunt to the queue.",parent=win)
+                return
             try:
                 queue_idle()
                 p=validated_queue_preset(settings_snapshot())
@@ -1094,7 +1122,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 run.configure(state="normal")
                 status.set(f"No verified exact target exported. Original game unchanged. {e}. Log: {result['log']}")
                 return
-            result.update(data=data,report=report)
+            result.update(data=data,report=report,pkhex_verified=checked)
             status.set(("PKHeX verified · " if checked else "")+("Direct RNG (manipulated). " if report.get("acquisition")=="direct_rng" else "")+f"Verified {'shiny' if report['shiny']=='1' else 'competitive'} target! Species {report['species']}, {NATURES[int(report['nature'])]}, IV total {report['iv_total']}. "+("Automatically loading approved target." if result["auto_apply"] else "Choose Load to play or Close to keep the exported checkpoint."))
             load.configure(state="normal")
             dashboard.set(f"Finished in {time.monotonic()-result['started']:.1f}s")
@@ -1152,15 +1180,17 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 species_widget.hide()
                 opts["species"]=str(sp.index if sp else 0)
                 cfg=settings_snapshot()
-                direct=bool(direct_rng.get() and ui_mode.get()=="Advanced" and not automatic and (preview or bundled_checker))
+                direct=bool(direct_rng.get() and ui_mode.get()=="Advanced")
                 pkhex=exe.parent/"PugN.PKHeXCheck.exe"
                 if os.environ.get("PUGN_ISOLATED_PREVIEW")=="1" and not pkhex.is_file():raise ValueError("Independent PKHeX companion missing from preview.")
                 if direct:
-                    if mode=="wild" and not preview:raise ValueError("Direct wild is limited to the isolated preview until validated. Disable Direct RNG for normal wild hunting.")
-                    if mode=="wild" and (cfg["auto_catch"] or automatic or opts["replay"].strip()):raise ValueError("Experimental direct wild requires manual capture and no fixed replay delay.")
-                    if cfg["shiny_only"]!="1":raise ValueError("Experimental Direct RNG requires Shiny ON.")
-                    if not pkhex.is_file():raise ValueError("Experimental PKHeX companion is missing.")
-                    if not messagebox.askyesno("Experimental Direct RNG","This changes RNG in an isolated emulator copy; it is not natural acquisition. The result will be checked by PKHeX before manual loading. Continue?",parent=win):return
+                    validate_direct_request(mode,shiny_only=cfg["shiny_only"],auto_catch=cfg["auto_catch"],
+                                            automatic=automatic,queued=queue_job is not None,replay=opts["replay"],
+                                            checker_available=pkhex.is_file(),count=int(repeat.get()))
+                    if not messagebox.askyesno("Experimental Direct RNG",
+                        "This changes RNG in an isolated emulator copy; it is not natural acquisition. The result will be checked by PKHeX before loading. "+
+                        ("If you approve automatic capture next, the bot will load, catch and save one verified wild target." if cfg["auto_catch"] else "The result requires manual loading.")+
+                        " Continue?",parent=win):return
                 opts["gender"]="0" if mode=="starter" else str(("Any","Male","Female","Genderless").index(cfg["gender"]))
                 opts["gender_ratio"]=str(sp.gender_ratio if sp else 255)
                 ability="Any" if mode=="starter" else cfg["ability"].strip()
@@ -1178,6 +1208,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                     if mode!="wild":raise ValueError("Automatic catching is wild only.")
                     try:collection_ids((folder/"source.sav").read_bytes())
                     except ValueError as e:raise ValueError("Save normally in-game before automatic capture: "+str(e)) from e
+                    if direct:
+                        saved=(folder/"source.sav").read_bytes()
+                        if saved!=(profile.path/"current_save.sav").read_bytes():
+                            raise ValueError("Save normally in-game and wait for flash and disk to match before automatic Direct RNG capture.")
                     from modules.items import get_item_bag
                     if not any(b.item.index!=1 for b in get_item_bag().poke_balls):raise ValueError("No usable balls; save and restock normally before automatic capture.")
                 if mode=="wild" and (int(opts["attempts"])>8192 or int(opts["horizon"])>131072):
@@ -1209,12 +1243,13 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 # Only the first scheduled retry of an already approved session
                 # inherits authorization; a changed configuration or a manual
                 # retry must obtain fresh consent before any automatic load.
-                inherited=repeat_authorized and cfg==preset and cfg["auto_catch"]
+                inherited=not direct and repeat_authorized and cfg==preset and cfg["auto_catch"]
                 repeat_authorized=False
                 approved=False
                 if cfg["auto_catch"]:
                     approved=inherited or messagebox.askyesno(
-                        "Start automatic hunting",
+                        "Start automatic Direct RNG capture" if direct else "Start automatic hunting",
+                        ("RNG manipulation, not natural acquisition. " if direct else "")+
                         f"Automatically load verified matching encounters, catch using Poké Balls, and save normally in-game?\n\n"
                         f"Maximum captures this session: {count}. Each capture must pass save verification before another hunt starts. "
                         "Original checkpoints are backed up. Cancel / Close stops the search.",
@@ -1252,6 +1287,13 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 if block:raise ValueError(block)
                 cfg=result["settings"]
                 capture=cfg["auto_catch"]
+                direct_target="--wild-direct" in result["args"] or "--starter-direct" in result["args"]
+                if direct_target and (not result.get("pkhex_verified") or result["report"].get("acquisition")!="direct_rng"):
+                    raise ValueError("Direct RNG target lacks independent verification.")
+                if direct_target and capture:
+                    validate_direct_request(result["mode"],shiny_only=cfg["shiny_only"],auto_catch=True,
+                                            automatic=automatic,queued=queue_job is not None,replay=cfg["replay"],
+                                            checker_available=result.get("pkhex_verified",False),count=result["count"])
                 if not result.get("auto_apply",False) and not messagebox.askyesno("Load verified target","Load the verified target? "+("Auto capture will throw balls, save in-game, and repeat up to the selected count only after save verification." if capture else "Manual play only; original checkpoint backed up."),parent=win):
                     return
                 session=None
@@ -1261,7 +1303,9 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                     before=(result["out"].parent/"source.sav").read_bytes()
                     collection_ids(before)
                     if before!=emulator.read_save_data():raise ValueError("Battery save changed during search.")
-                    session={"identity":identity,"shiny":report["shiny"]=="1","species":int(report["species"]),"before":before,"folder":result["out"].parent,"deadline_wall":time.monotonic()+600,"remaining":result["count"]}
+                    if direct_target and before!=(profile.path/"current_save.sav").read_bytes():
+                        raise ValueError("On-disk battery save changed during Direct RNG search.")
+                    session={"acquisition":report.get("acquisition","natural"),"identity":identity,"shiny":report["shiny"]=="1","species":int(report["species"]),"before":before,"folder":result["out"].parent,"deadline_wall":time.monotonic()+600,"remaining":result["count"]}
                     if queue_job is not None:
                         session["queue_finish"]=lambda:queue.transition(queue_job,"done","Verified caught and saved")
                         session["queue_interrupt"]=lambda reason:queue.transition(queue_job,"interrupted",reason)

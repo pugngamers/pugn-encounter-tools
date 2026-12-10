@@ -150,6 +150,7 @@ class EmulatorControls:
             state="disabled" if os.environ.get("PUGN_MANAGED_INSTANCE") else "normal")
         self.menu_bar.add_cascade(label="Instances",menu=instance_menu)
         trade_menu = Menu(self.window, tearoff=0)
+        trade_menu.add_command(label="PugN Link — Wireless trading preview…", command=lambda: __import__("wireless_trade").open_dialog(self.window))
         trade_menu.add_command(label="Celio trading…", command=lambda: __import__("celio_trade").trading_ui(self.window))
         self.menu_bar.add_cascade(label="Trading", menu=trade_menu)
         if not getattr(self.window,"_pugn_no_theme",False):

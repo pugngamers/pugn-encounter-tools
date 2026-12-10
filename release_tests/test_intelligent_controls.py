@@ -14,6 +14,23 @@ gui=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gui)
 
 class Controls(unittest.TestCase):
+    def test_installed_direct_rng_policy(self):
+        opts=dict(shiny_only='1',auto_catch=False,automatic=False,queued=False,replay='',checker_available=True)
+        for mode in ('starter','wild'):
+            gui.validate_direct_request(mode,**opts)
+            for key,value in (('shiny_only','0'),('automatic',True),('queued',True),('checker_available',False),('count',2)):
+                with self.subTest(mode=mode,key=key),self.assertRaises(ValueError):
+                    gui.validate_direct_request(mode,**{**opts,key:value})
+        gui.validate_direct_request('wild',**{**opts,'auto_catch':True})
+        with self.assertRaises(ValueError):gui.validate_direct_request('starter',**{**opts,'auto_catch':True})
+        with self.assertRaises(ValueError):gui.validate_direct_request('wild',**{**opts,'auto_catch':True,'count':2})
+        with self.assertRaises(ValueError):gui.validate_direct_request('wild',**{**opts,'auto_catch':True,'checker_available':False})
+        with self.assertRaises(ValueError):gui.validate_direct_request('wild',**{**opts,'replay':'25'})
+        with self.assertRaises(ValueError):gui.validate_direct_request('fishing',**opts)
+        source=(ROOT/'app/modules/gui/intelligent_hunt.py').read_text(encoding='utf-8')
+        self.assertNotIn('Direct wild is limited to the isolated preview',source)
+        self.assertIn('validate_direct_request(mode,shiny_only=cfg[',source)
+
     def test_mode_specific_limit_migration(self):
         for name in gui.SEARCH_LIMIT_PRESETS:
             for previous,current in (("wild","starter"),("starter","wild")):

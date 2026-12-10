@@ -1,0 +1,121 @@
+name: PugN 3.1 isolated wireless integration preview
+on:
+  push:
+    branches: [feature/3.1-local-wireless]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-wheel:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -k native_windows_hunt_wheel -v
+      - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -k tcl_only_combobox_grab -v
+  rng:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cmake -S engine3 -B build-rng -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build-rng --config Release --target pugn_pokefinder_test
+      - run: ctest --test-dir build-rng -C Release -R pokefinder_reverse_reference --output-on-failure
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mgba-emu/mgba
+          ref: 26b7884bc25a5933960f3cdcd98bac1ae14d42e2
+          path: mgba-reference
+          persist-credentials: false
+      - run: cmake -S engine3 -B build-native -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DMGBA_SOURCE="$PWD/mgba-reference"
+      - run: cmake --build build-native --parallel 2 --target pugn_frame_bench pugn_pokefinder_test
+      - run: ctest --test-dir build-native -R 'pokefinder_reverse_reference|starter_decoder_reference|native_frame_reference' --output-on-failure
+  pkhex:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kwsch/PKHeX
+          ref: cd20cbed02fb817663cd52ee711418a5d4563a4c
+          path: upstream-pkhex
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - shell: pwsh
+        run: |
+          dotnet build integrations/pkhex/PugN.PKHeXCheck.csproj -c Release "-p:PKHeXSource=$env:GITHUB_WORKSPACE/upstream-pkhex"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet integrations/pkhex/bin/Release/net10.0/PugN.PKHeXCheck.dll --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  preview:
+    needs: [rng, native, pkhex, windows-wheel]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mgba-emu/mgba
+          ref: 26b7884bc25a5933960f3cdcd98bac1ae14d42e2
+          path: mgba-reference
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mgba-emu/mgba
+          ref: 2fb55450610a4d10479a1eed1408f905d79318e3
+          path: mgba-legacy
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kwsch/PKHeX
+          ref: cd20cbed02fb817663cd52ee711418a5d4563a4c
+          path: upstream-pkhex
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: cmake -S engine3 -B build-modern -A x64 "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DMGBA_SOURCE=${{ github.workspace }}/mgba-reference"
+      - run: cmake --build build-modern --config Release --target pugn_frame_bench
+      - run: cmake -S engine3 -B build-legacy -A x64 "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DMGBA_SOURCE=${{ github.workspace }}/mgba-legacy"
+      - run: cmake --build build-legacy --config Release --target pugn_frame_bench
+      - run: build-modern/Release/pugn_frame_bench.exe --starter-self-test
+      - run: build-legacy/Release/pugn_frame_bench.exe --starter-self-test
+      - run: build-modern/Release/pugn_frame_bench.exe --wild-self-test
+      - run: build-legacy/Release/pugn_frame_bench.exe --wild-self-test
+      - run: python -m unittest discover -s release_tests -p test_wireless_trade.py -v
+      - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -k installed_direct_rng_policy -v
+      - run: python -m py_compile app/wireless_trade.py app/modules/gui/emulator_controls.py
+      - run: python -m unittest discover -s release_tests -p test_intelligent_hunt.py -v
+      - run: python -m unittest discover -s release_tests -p test_iv_inspector.py -v
+      - run: python -m py_compile app/modules/gui/intelligent_hunt.py app/modules/gui/iv_inspector.py app/modules/gui/emulator_screen.py
+      - shell: pwsh
+        run: |
+          dotnet publish integrations/pkhex/PugN.PKHeXCheck.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true "-p:PKHeXSource=$env:GITHUB_WORKSPACE/upstream-pkhex" -o dist-checker
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./dist-checker/PugN.PKHeXCheck.exe --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python engine3/build_preview.py --out dist-preview/PugN-RNG-Integration.zip --modern build-modern/Release/pugn_frame_bench.exe --legacy build-legacy/Release/pugn_frame_bench.exe --modern-license mgba-reference/LICENSE --legacy-license mgba-legacy/LICENSE --pkhex dist-checker/PugN.PKHeXCheck.exe --pkhex-license upstream-pkhex/LICENSE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PugN-3.1-Wireless-isolated-preview
+          path: dist-preview/PugN-RNG-Integration.zip
+          retention-days: 7
+
