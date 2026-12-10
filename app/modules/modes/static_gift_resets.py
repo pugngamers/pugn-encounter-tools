@@ -264,6 +264,13 @@ class StaticGiftResetsMode(BotMode):
                     self._egg_has_hatched = False
                     yield from hatch_egg()
             else:
+                review=getattr(self,"review_gift",None)
+                if review is not None:
+                    party=get_party()
+                    if len(party)!=saved_party_count+1:
+                        raise BotModeError("Unexpected gift party count; stopped before resetting.")
+                    yield from review(party[-1])
+                    continue
                 if (yield from reject_early(saved_party_count,saved_party_count+1)):
                     continue
                 # Navigate to the summary screen to check for shininess

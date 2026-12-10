@@ -140,6 +140,7 @@ class EmulatorControls:
         self.menu_bar.add_cascade(label="Emulator", menu=self.emulator_menu)
         hunt_menu=Menu(self.window,tearoff=0)
         hunt_menu.add_command(label="Intelligent Hunt (recommended)…",command=self._open_intelligent_hunt,state="normal" if self._intelligent_available else "disabled")
+        hunt_menu.add_command(label="Intelligent fishing / static / gifts…",command=lambda:__import__("modules.gui.special_hunt",fromlist=["open_dialog"]).open_dialog(self.window),state="normal" if self._intelligent_available else "disabled")
         hunt_menu.add_command(label="Legacy hunting and tools…",command=lambda:self._open_legacy_modes())
         hunt_menu.add_separator()
         hunt_menu.add_command(label="Manual play / Stop automation",command=lambda:context.set_manual_mode())
@@ -451,7 +452,7 @@ class EmulatorControls:
             if os.environ.get("POKEBOT_TURBO_HANDOFF") == "1" and mode != "Manual":
                 context.message = "Finish the winning encounter and save in-game before starting another hunt."
                 return
-            if mode != "Manual" and context.bot_mode=="Verified intelligent capture":
+            if mode != "Manual" and (context.bot_mode=="Verified intelligent capture" or context.bot_mode.startswith("Competitive ")):
                 context.message="Stop intelligent capture using Manual play before choosing a legacy mode."
                 return
             if mode == "Manual":
@@ -479,7 +480,7 @@ class EmulatorControls:
                 modes=get_bot_modes()
                 for mode in sorted(modes,key=lambda m:(m.name() not in descriptions,m.name())):
                     name=mode.name()
-                    if name in ('Manual','Verified intelligent capture'): continue
+                    if name in ('Manual','Verified intelligent capture') or name.startswith('Competitive '): continue
                     try: enabled=get_game_state() not in (GameState.TITLE_SCREEN,GameState.MAIN_MENU) and mode.is_selectable()
                     except Exception: enabled=False
                     ttk.Button(sheet.body,text=name,style='Touch.TButton',state='normal' if enabled else 'disabled',command=lambda n=name:choose(n)).pack(fill='x',pady=3)
@@ -497,7 +498,7 @@ class EmulatorControls:
             self.bot_mode_menu.add_separator()
             disabled_modes = []
             for mode in get_bot_modes():
-                if mode.name()=="Verified intelligent capture":continue
+                if mode.name()=="Verified intelligent capture" or mode.name().startswith("Competitive "):continue
                 if mode.name() == context.bot_mode:
                     self.bot_mode_menu.add_command(label=mode.name(), font=bold_font)
                     continue

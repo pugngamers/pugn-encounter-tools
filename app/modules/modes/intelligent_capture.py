@@ -51,10 +51,14 @@ def stop(message,phase="STOPPED"):
     context.set_manual_mode()
     context.message=message
 
+def capture_active():
+    s=getattr(context,"_intelligent_capture",None)
+    return s is not None and context.bot_mode==s.get("expected_mode",MODE)
+
 def tick():
     s=getattr(context,"_intelligent_capture",None)
     if s is None:return
-    if context.bot_mode!=MODE:
+    if not capture_active():
         record(s,"INTERRUPTED",context.message)
         interrupt_queue(s,context.message)
         context._intelligent_capture=None
@@ -73,8 +77,11 @@ def finish_capture(outcome):
     s=getattr(context,"_intelligent_capture",None)
     if s is None:return
     try:
-        record(s,"BATTLE_FINISHED",outcome.name)
-        if outcome is not BattleOutcome.Caught:
+        if outcome is None and s.get("gift"):
+            record(s,"GIFT_RECEIVED")
+        elif outcome is not None:
+            record(s,"BATTLE_FINISHED",outcome.name)
+        if not (outcome is BattleOutcome.Caught or (outcome is None and s.get("gift"))):
             stop("Capture failed; verified encounter backup retained.")
             return
         record(s,"WAITING_FOR_FIELD")
@@ -89,6 +96,14 @@ def finish_capture(outcome):
         record(s,"LIVE_COLLECTION_VERIFIED",f"count={count}")
         context.message="Caught target; saving normally in-game."
         record(s,"SAVING")
+        if s.get("verify_saved_pkhex"):
+            from trade_save_guard import ensure_no_trade
+            ensure_no_trade()
+            from modules.modes.competitive_encounters import live_ids
+            expected=old.copy();expected[s["identity"]]+=1
+            if live_ids()!=expected:raise ValueError("Unexpected collection change; save manually after review.")
+            if context.emulator.read_save_data()!=s["before"] or (context.profile.path/"current_save.sav").read_bytes()!=s["before"]:
+                raise ValueError("Baseline battery save changed; review before saving.")
         context.emulator.clear_autosave_inputs()
         steps=save_the_game()
         try:
@@ -117,6 +132,15 @@ def finish_capture(outcome):
         out=Path(s["folder"])
         (out/"caught.sav").write_bytes(disk)
         context.emulator.create_save_state("Intelligent_Caught")
+        if s.get("verify_saved_pkhex"):
+            from verified_pk3 import saved_exports
+            from wireless_trade import check_record
+            from modules.runtime import get_base_path
+            matches=saved_exports(disk,s["identity"])
+            if len(matches)!=1:raise ValueError("Saved target ambiguous; saved backup retained.")
+            path=out/"caught.pk3";path.write_bytes(matches[0])
+            check_record(Path(get_base_path())/"intelligent_engine"/"PugN.PKHeXCheck.exe",path)
+            record(s,"PKHEX_VERIFIED")
         record(s,"VERIFIED_CAUGHT_AND_SAVED")
         again=s.get("again")
         queue_error=None

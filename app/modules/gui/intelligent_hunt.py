@@ -531,6 +531,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
     queue_started=False
     queue_handed_off=False
     queue_deferred=False
+    special_requested=False
     try:
         win = tk.Toplevel(parent)
         win.withdraw()
@@ -555,6 +556,12 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         ttk.Label(header,textvariable=mode_hint,style="Muted.TLabel",wraplength=480).pack(anchor="w",pady=(2,6))
         ui_mode=ui_mode_variable(win)
         UIModeControl(header).pack(anchor="w",pady=(0,5))
+        if not automatic and queue_job is None:
+            def open_special():
+                nonlocal special_requested
+                if process is not None and process.poll() is None:return
+                special_requested=True;win.destroy()
+            ttk.Button(header,text="Fishing / static / gift encounters…",command=open_special).pack(anchor="w",pady=(0,4))
         navigation=ttk.Frame(header);navigation.pack(fill="x")
         section=tk.StringVar(win,value="Hunt")
         for i,(key,label) in enumerate((("Hunt","Hunt settings"),("Advanced","Advanced limits"),("Team","Competitive team"))):
@@ -1390,6 +1397,9 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             work_queue.put_nowait(lambda:continue_route_run(parent,queue,queue_run))
         try:parent.event_generate("<<CompetitiveQueueChanged>>")
         except tk.TclError:pass
+    if special_requested:
+        from modules.gui.special_hunt import open_dialog as other_encounters
+        other_encounters(parent)
 
 
 def route_display_key():
