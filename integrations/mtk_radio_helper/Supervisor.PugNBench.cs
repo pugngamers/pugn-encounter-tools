@@ -66,6 +66,7 @@ public sealed partial class Supervisor
             throw new InvalidOperationException("Original driver backup incomplete");
         if (card.NetworkInterfaceId is not Guid wifi || Wlan.Current(out _, readKey: false, interfaceId: wifi) is null)
             throw new InvalidOperationException("Start with connected Windows Wi-Fi");
+        var baseline = PugNRestorationVerifier.Capture(card);
         var radio = Path.Combine(_root, "radio", "nekodrop-radio-mtk.exe");
         var firmware = Path.Combine(_root, "radio", "firmware");
         if (!File.Exists(radio) || !Directory.Exists(firmware))
@@ -161,11 +162,12 @@ public sealed partial class Supervisor
                     Thread.Sleep(250);
                 }
             }
-            if (clean && restored && connected)
+            if (clean && restored && connected && PugNRestorationVerifier.Verify(baseline))
             {
                 Record("wifi_restored");
                 File.Delete(latch);
             }
+            else { connected = false; }
             // On uncertain launch or exit leave the durable marker; do not invoke
             // upstream Dispose or a recovery command automatically.
             FlushLogs();

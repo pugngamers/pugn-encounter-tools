@@ -24,8 +24,8 @@ internal static class PugNRecoveryGuard
         try
         {
             var info = new FileInfo(path);
-            if (!info.Exists) return "journal_missing";
-            if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length > 16384)
+            var attributes = File.GetAttributes(path);
+            if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0 || info.Length > 16384)
                 return "journal_untrusted";
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
                 FileShare.ReadWrite | FileShare.Delete);
@@ -41,6 +41,8 @@ internal static class PugNRecoveryGuard
             var stage = e.GetProperty("stage").GetString();
             return stage is not null && Stages.Contains(stage) ? stage : "journal_untrusted";
         }
+        catch (FileNotFoundException) { return "journal_missing"; }
+        catch (DirectoryNotFoundException) { return "journal_untrusted"; }
         catch (Exception) { return "journal_untrusted"; }
     }
 

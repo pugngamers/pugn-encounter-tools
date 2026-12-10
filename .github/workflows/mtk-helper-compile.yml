@@ -30,6 +30,7 @@ jobs:
           Copy-Item integrations/mtk_radio_helper/Supervisor.PugNBench.cs upstream-nekodrop/app/service/
           Copy-Item integrations/mtk_radio_helper/PugNBenchPolicy.cs upstream-nekodrop/app/service/
           Copy-Item integrations/mtk_radio_helper/PugNRecoveryGuard.cs upstream-nekodrop/app/service/
+          Copy-Item integrations/mtk_radio_helper/PugNRestorationVerifier.cs upstream-nekodrop/app/service/
           $program = 'upstream-nekodrop/app/service/Program.cs'
           $source = Get-Content -LiteralPath $program -Raw
           $anchor = '// --selftest:'
@@ -37,6 +38,7 @@ jobs:
           if ($at -lt 0) { throw 'Pinned entrypoint anchor missing' }
           $entry = 'if (args.Contains("--pugn-policy-selftest")) { PugNBenchPolicy.SelfTest(); return; }' + [Environment]::NewLine
           $entry += @'
+          if (args.Contains("--pugn-restoration-selftest")) { PugNRestorationVerifier.SelfTest(); return; }
           if (args.Contains("--pugn-guard-selftest")) { PugNRecoveryGuard.SelfTest(); return; }
           if (args.Contains("--pugn-guard-fixture-ok")) { return; }
           if (args.Contains("--pugn-guard-fixture-fail")) { Environment.ExitCode = 17; return; }
@@ -50,6 +52,8 @@ jobs:
           dotnet $dll.FullName --pugn-policy-selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet $dll.FullName --pugn-guard-selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet $dll.FullName --pugn-restoration-selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate audit script syntax
         shell: pwsh
