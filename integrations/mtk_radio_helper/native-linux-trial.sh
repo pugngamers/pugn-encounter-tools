@@ -2,7 +2,12 @@
 # Private, disposable Ubuntu live-session reference test. Not a Windows backend.
 # No Windows disk mounting, driver replacement, firmware flash or save editing.
 set -euo pipefail
-if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]] || ! grep -Eq '(^| )boot=casper( |$)' /proc/cmdline; then
+# Ubuntu 24.04.5 live media can omit boot=casper from the kernel command line.
+# Require live-media kernel markers AND the copy-on-write root AND Casper media.
+if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]] ||
+   ! grep -Eq '(^| )(boot=casper|BOOT_IMAGE=/casper/vmlinuz)( |$)' /proc/cmdline ||
+   [[ "$(findmnt -n -o SOURCE,FSTYPE / | xargs)" != "/cow overlay" ]] ||
+   [[ ! -f /cdrom/casper/vmlinuz || ! -f /cdrom/casper/initrd ]]; then
   echo "Use an x86-64 Ubuntu Try Ubuntu live session, not Windows/WSL or an installed OS." >&2; exit 2
 fi
 if [[ "$EUID" == 0 ]]; then echo "Run this script as your ordinary live-session user." >&2; exit 2; fi
