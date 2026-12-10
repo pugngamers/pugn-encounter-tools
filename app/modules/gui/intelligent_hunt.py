@@ -11,12 +11,13 @@ from responsive_ui import attach_hunt_wheel, touch_styles, place_window, design_
 
 from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, LEAFGREEN, STARTER_SPECIES, rom_hunt_modes, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, DEEP_STARTER_HORIZON, MAX_STARTER_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
 
-def validate_direct_request(mode, *, shiny_only, auto_catch, automatic, queued, replay, checker_available, count=1):
+def validate_direct_request(mode, *, shiny_only, auto_catch, automatic, queued, replay, checker_available, count=1, route_authorized=False):
     """Explicit Direct RNG; automatic capture is limited to one wild target."""
     if mode not in ("starter","wild"):
         raise ValueError("Direct RNG is supported only for starters and wild encounters.")
     if automatic or queued:
-        raise ValueError("Direct RNG is not available for queued or repeated hunts.")
+        if not (automatic and queued and route_authorized is True and mode=="wild" and auto_catch is True):
+            raise ValueError("Direct RNG requires explicit route-run approval for queued hunts; repeats are not supported.")
     if auto_catch and mode!="wild":
         raise ValueError("Automatic capture is wild only.")
     if count!=1:
@@ -495,6 +496,14 @@ def cloud_hunt_block_reason(profile_path):
         return "Isolated previews require local test profiles with cloud synchronization disabled."
     return None
 
+def route_direct_authorized(session,job_id,preset,profile,emulator,map_key):
+    from intelligent_hunt import direct_route_eligible
+    return bool(session is not None and session.get("direct") is True
+                and job_id is not None and session.get("order",[None])[:1]==[job_id]
+                and session.get("profile") is profile and session.get("emulator") is emulator
+                and session.get("map")==map_key and session.get("presets",{}).get(job_id)==preset
+                and direct_route_eligible(preset))
+
 def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=None):
     from modules.context import context
     from modules.memory import GameState, get_game_state
@@ -532,6 +541,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
     queue_handed_off=False
     queue_deferred=False
     special_requested=False
+    route_direct=bool(queue_run is not None and queue_run.get("direct") is True)
     try:
         win = tk.Toplevel(parent)
         win.withdraw()
@@ -556,6 +566,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         ttk.Label(header,textvariable=mode_hint,style="Muted.TLabel",wraplength=480).pack(anchor="w",pady=(2,6))
         ui_mode=ui_mode_variable(win)
         UIModeControl(header).pack(anchor="w",pady=(0,5))
+        if route_direct:
+            ttk.Label(header,text="Route Direct RNG · shiny target · independently verified",style="Section.TLabel",wraplength=480).pack(anchor="w")
         if not automatic and queue_job is None:
             def open_special():
                 nonlocal special_requested
@@ -891,7 +903,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             return p
         def add_queue():
             if direct_rng.get():
-                messagebox.showerror("Competitive queue","Direct RNG is not supported in queues. Disable it before adding a natural hunt to the queue.",parent=win)
+                messagebox.showerror("Competitive queue","Add your saved target with Direct RNG disabled here, then opt in to Direct RNG in the route queue.",parent=win)
                 return
             try:
                 queue_idle()
@@ -1187,14 +1199,16 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 species_widget.hide()
                 opts["species"]=str(sp.index if sp else 0)
                 cfg=settings_snapshot()
-                direct=bool(direct_rng.get() and ui_mode.get()=="Advanced")
+                direct=route_direct or bool(direct_rng.get() and ui_mode.get()=="Advanced")
+                authorized=route_direct and route_direct_authorized(queue_run,queue_job,cfg,profile,emulator,route_context()[2])
+                if route_direct and (not authorized or cfg!=preset):raise ValueError("Route Direct RNG authorization or approved settings changed.")
                 pkhex=exe.parent/"PugN.PKHeXCheck.exe"
                 if os.environ.get("PUGN_ISOLATED_PREVIEW")=="1" and not pkhex.is_file():raise ValueError("Independent PKHeX companion missing from preview.")
                 if direct:
                     validate_direct_request(mode,shiny_only=cfg["shiny_only"],auto_catch=cfg["auto_catch"],
                                             automatic=automatic,queued=queue_job is not None,replay=opts["replay"],
-                                            checker_available=pkhex.is_file(),count=int(repeat.get()))
-                    if not messagebox.askyesno("Experimental Direct RNG",
+                                            checker_available=pkhex.is_file(),count=int(repeat.get()),route_authorized=authorized)
+                    if not authorized and not messagebox.askyesno("Experimental Direct RNG",
                         "This changes RNG in an isolated emulator copy; it is not natural acquisition. The result will be checked by PKHeX before loading. "+
                         ("If you approve automatic capture next, the bot will load, catch and save one verified wild target." if cfg["auto_catch"] else "The result requires manual loading.")+
                         " Continue?",parent=win):return
@@ -1219,6 +1233,11 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                         saved=(folder/"source.sav").read_bytes()
                         if saved!=(profile.path/"current_save.sav").read_bytes():
                             raise ValueError("Save normally in-game and wait for flash and disk to match before automatic Direct RNG capture.")
+                        if route_direct:
+                            from trade_save_guard import ensure_no_trade
+                            from modules.modes.competitive_encounters import live_ids
+                            ensure_no_trade()
+                            if live_ids()!=collection_ids(saved)[1]:raise ValueError("Save normally first: live collection differs from battery save.")
                     from modules.items import get_item_bag
                     if not any(b.item.index!=1 for b in get_item_bag().poke_balls):raise ValueError("No usable balls; save and restock normally before automatic capture.")
                 if mode=="wild" and (int(opts["attempts"])>8192 or int(opts["horizon"])>131072):
@@ -1250,7 +1269,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 # Only the first scheduled retry of an already approved session
                 # inherits authorization; a changed configuration or a manual
                 # retry must obtain fresh consent before any automatic load.
-                inherited=not direct and repeat_authorized and cfg==preset and cfg["auto_catch"]
+                inherited=(not direct or authorized) and repeat_authorized and cfg==preset and cfg["auto_catch"]
                 repeat_authorized=False
                 approved=False
                 if cfg["auto_catch"]:
@@ -1279,7 +1298,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 except Exception:pass
                 active_requirement.set("Started hunt: "+shiny_requirement_text(cfg["shiny_only"])+(f" | Starter limit: {int(opts['horizon']):,} frames" if mode=="starter" and ui_mode.get()=="Advanced" else ""))
                 run.configure(state="disabled")
-                status.set(f"Searching using {name}. Worker cap: {effective or 'automatic'}. Cancel stops the search.")
+                status.set(f"Searching using {name}. Worker cap: {effective or 'automatic'}. Cancel stops the search." + (" Direct RNG (manipulated)." if direct else ""))
                 win.after(250,poll)
             except Exception as e:
                 if log and not log.closed:log.close()
@@ -1300,7 +1319,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 if direct_target and capture:
                     validate_direct_request(result["mode"],shiny_only=cfg["shiny_only"],auto_catch=True,
                                             automatic=automatic,queued=queue_job is not None,replay=cfg["replay"],
-                                            checker_available=result.get("pkhex_verified",False),count=result["count"])
+                                            checker_available=result.get("pkhex_verified",False),count=result["count"],
+                                            route_authorized=route_direct and route_direct_authorized(queue_run,queue_job,cfg,profile,emulator,route_context()[2]))
                 if not result.get("auto_apply",False) and not messagebox.askyesno("Load verified target","Load the verified target? "+("Auto capture will throw balls, save in-game, and repeat up to the selected count only after save verification." if capture else "Manual play only; original checkpoint backed up."),parent=win):
                     return
                 session=None
@@ -1313,8 +1333,15 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                     if direct_target and before!=(profile.path/"current_save.sav").read_bytes():
                         raise ValueError("On-disk battery save changed during Direct RNG search.")
                     session={"acquisition":report.get("acquisition","natural"),"identity":identity,"shiny":report["shiny"]=="1","species":int(report["species"]),"before":before,"folder":result["out"].parent,"deadline_wall":time.monotonic()+600,"remaining":result["count"]}
+                    if route_direct:
+                        from trade_save_guard import ensure_no_trade
+                        from modules.modes.competitive_encounters import live_ids
+                        ensure_no_trade()
+                        if live_ids()!=collection_ids(before)[1] or collection_ids(before)[1][identity]:
+                            raise ValueError("Route Direct RNG baseline or target identity needs manual review.")
+                        session["verify_saved_pkhex"]=True
                     if queue_job is not None:
-                        session["queue_finish"]=lambda:queue.transition(queue_job,"done","Verified caught and saved")
+                        session["queue_finish"]=lambda:queue.transition(queue_job,"done","Verified caught and saved"+(" · Direct RNG" if route_direct else ""))
                         session["queue_interrupt"]=lambda reason:queue.transition(queue_job,"interrupted",reason)
                         def next_queued():
                             if queue_run is not None:
@@ -1448,7 +1475,7 @@ def route_context():
 
 def continue_route_run(parent,queue,session):
     from modules.context import context
-    from intelligent_hunt import route_queue_rows
+    from intelligent_hunt import route_queue_rows,direct_route_eligible
     if context.profile is not session["profile"] or context.emulator is not session["emulator"] or context.bot_mode!="Manual":
         context.message="Competitive queue stopped: profile or mode changed.";return
     try:
@@ -1464,12 +1491,12 @@ def continue_route_run(parent,queue,session):
             if job_id not in ready:continue
             j=next(j for j in jobs if j["id"]==job_id)
             # Only still-approved, unmodified presets may start automatically.
-            if j["preset"]!=session["presets"][job_id]:
+            if j["preset"]!=session["presets"][job_id] or (session.get("direct") and not direct_route_eligible(j["preset"])):
                 context.message="Competitive queue stopped: queued settings changed.";return
             session["order"]=[job_id]+[i for i in session["remaining"] if i in ready]
             open_dialog(parent,j["preset"],automatic=True,queue_job=job_id,queue_run=session)
             return
-        context.message=f"Route queue finished: {len(session['caught'])} caught and saved, {len(session['deferred'])} search limits reached, {session['skipped']} other-route entries retained."
+        context.message=f"Route queue finished: {len(session['caught'])} caught and saved, {len(session['deferred'])} search limits reached, {session['skipped']} other-route entries retained."+ (f" {session.get('ineligible',0)} non-eligible jobs retained (Direct RNG)." if session.get("direct") else "")
         parent.event_generate("<<CompetitiveQueueChanged>>")
     except (OSError,ValueError,KeyError,RuntimeError) as e:
         context.message="Competitive queue stopped: "+str(e)
@@ -1483,6 +1510,7 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         self.window=window;self.queue=HuntQueue(context.profile.path)
         self.rows=[];self.last_render=None
         self.cache=QueueDisplayCache()
+        self.direct_route=tk.BooleanVar(self,value=False)
         self.columnconfigure(0,weight=1)
         self.info=tk.StringVar(self,value="Reading current route…")
         title_label=ttk.Label(self,textvariable=self.info,style="Section.TLabel",wraplength=530)
@@ -1513,6 +1541,7 @@ class CompetitiveQueuePanel(ttk.Labelframe):
                     width=max(80,e.width-24)
                     if int(label.cget("wraplength"))!=width:label.configure(wraplength=width)
             self.bind("<Configure>",fit_labels)
+        ttk.Checkbutton(self,text="Direct RNG for route (shiny only)",variable=self.direct_route).grid(row=4,column=0,columnspan=2,sticky="w",padx=4,pady=3)
         self.refresh()
     def idle(self):
         from modules.context import context
@@ -1579,15 +1608,21 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         from modules.context import context
         from modules.main import work_queue
         from intelligent_hunt import route_run_order
+        from modules.runtime import get_base_path
+        direct=bool(self.direct_route.get())
+        if direct and not (Path(get_base_path())/"intelligent_engine"/"PugN.PKHeXCheck.exe").is_file():
+            raise ValueError("Independent PKHeX companion missing; Direct RNG unavailable.")
         block=cloud_hunt_block_reason(context.profile.path)
         if block:raise ValueError(block)
         self.queue.recover()
         label,names,key,_=route_context()
-        jobs=self.queue.read();order=route_run_order(jobs,names)
-        if not order:raise ValueError("No queued Pokémon available in this route.")
-        skipped=sum(j["state"]=="pending" and j["id"] not in order for j in jobs)
-        if not messagebox.askyesno("Run competitive queue",f"{label}: run {len(order)} local jobs, skip {skipped} unavailable entries (retained). Each hunt uses its own saved limits. No-match limits are deferred; capture or save failures stop the run. Keep this PC awake and plugged in.",parent=self.window):return
-        session={"profile":context.profile,"emulator":context.emulator,"map":key,"remaining":list(order),"presets":{j["id"]:j["preset"] for j in jobs if j["id"] in order},"caught":[],"deferred":[],"skipped":skipped}
+        jobs=self.queue.read();local=route_run_order(jobs,names);order=route_run_order(jobs,names,direct=direct)
+        if not order:raise ValueError("No eligible shiny competitive jobs in this route. Disable Direct RNG or add shiny jobs." if direct else "No queued Pokémon available in this route.")
+        skipped=sum(j["state"]=="pending" and j["id"] not in local for j in jobs)
+        ineligible=len(local)-len(order)
+        detail=(f"Direct RNG (manipulated, not natural): {ineligible} incompatible local jobs will be retained unchanged. Every target is independently checked before loading, caught with balls and saved/checked before the next job. " if direct else "")
+        if not messagebox.askyesno("Run competitive queue",f"{label}: run {len(order)} local jobs, skip {skipped} unavailable entries (retained). "+detail+"Each hunt uses its own saved limits. No-match limits are deferred; capture or save failures stop the run. Keep this PC awake and plugged in.",parent=self.window):return
+        session={"profile":context.profile,"emulator":context.emulator,"map":key,"remaining":list(order),"presets":{j["id"]:j["preset"] for j in jobs if j["id"] in order},"caught":[],"deferred":[],"skipped":skipped,"direct":direct,"ineligible":ineligible}
         work_queue.put_nowait(lambda:continue_route_run(self.window,self.queue,session))
     def sweep(self):
         from modules.context import context
@@ -1602,13 +1637,20 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         ttk.Label(win,text=f"{label}: "+", ".join(sorted(names)),wraplength=460).grid(row=0,column=0,columnspan=2,padx=10,pady=8,sticky="w")
         quality=tk.StringVar(win,value="Balanced");shiny=tk.BooleanVar(win,value=False)
         horizon=tk.StringVar(win,value="1048576");attempts=tk.StringVar(win,value="8192")
+        direct=tk.BooleanVar(win,value=self.direct_route.get())
         ttk.Label(win,text="IV strictness").grid(row=1,column=0,padx=10,sticky="w")
         ttk.Combobox(win,textvariable=quality,values=("Relaxed","Balanced","Strict"),state="readonly").grid(row=1,column=1,sticky="ew",padx=10)
-        ttk.Checkbutton(win,text="Require shiny",variable=shiny).grid(row=2,column=0,columnspan=2,padx=10,sticky="w")
-        for i,(text,var) in enumerate((("Idle-frame limit per species",horizon),("Attempt limit per species",attempts)),3):
+        shiny_box=ttk.Checkbutton(win,text="Require shiny",variable=shiny)
+        shiny_box.grid(row=2,column=0,columnspan=2,padx=10,sticky="w")
+        def direct_changed():
+            if direct.get():shiny.set(True)
+            shiny_box.configure(state="disabled" if direct.get() else "normal")
+        ttk.Checkbutton(win,text="Enable Direct RNG (shiny only, manipulated)",variable=direct,command=direct_changed).grid(row=3,column=0,columnspan=2,padx=10,sticky="w")
+        direct_changed()
+        for i,(text,var) in enumerate((("Idle-frame limit per species",horizon),("Attempt limit per species",attempts)),4):
             ttk.Label(win,text=text).grid(row=i,column=0,padx=10,sticky="w")
             ttk.Entry(win,textvariable=var).grid(row=i,column=1,padx=10,sticky="ew")
-        ttk.Label(win,text="One recommended competitive build per local species. Existing pending species keep their exact settings. No automatic travel or EV training.",wraplength=460).grid(row=5,column=0,columnspan=2,padx=10,pady=8)
+        ttk.Label(win,text="One recommended competitive build per local species. Existing pending species keep their exact settings. Direct RNG runs only shiny jobs, and never changes saved filters. No automatic travel or EV training.",wraplength=460).grid(row=6,column=0,columnspan=2,padx=10,pady=8)
         def add(start):
             try:
                 self.idle()
@@ -1617,13 +1659,14 @@ class CompetitiveQueuePanel(ttk.Labelframe):
                 jobs=self.queue.read()
                 rows=route_sweep_presets([sp for sp in by_index.values() if sp.name in names],by_index,jobs,quality.get(),shiny.get(),horizon.get(),attempts.get())
                 if rows:self.queue.add_many(rows)
+                self.direct_route.set(direct.get())
                 win.destroy();self.refresh()
                 if start:self.run()
             except (OSError,ValueError,KeyError,RuntimeError) as e:messagebox.showerror("Route sweep",str(e),parent=win if win.winfo_exists() else self.window)
-        buttons=ttk.Frame(win);buttons.grid(row=6,column=0,columnspan=2,pady=8)
+        buttons=ttk.Frame(win);buttons.grid(row=7,column=0,columnspan=2,pady=8)
         ttk.Button(buttons,text="Add route to queue",command=lambda:add(False)).pack(side="left",padx=4)
         ttk.Button(buttons,text="Add and run",style="Primary.TButton",command=lambda:add(True)).pack(side="left",padx=4)
         ttk.Button(buttons,text="Cancel",command=win.destroy).pack(side="left",padx=4)
-        place_window(win,(510,320),self.window)
+        place_window(win,(570,410),self.window)
         win.grab_set();win.focus_set()
         self.window.wait_window(win)

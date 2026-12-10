@@ -31,6 +31,28 @@ class Controls(unittest.TestCase):
         self.assertNotIn('Direct wild is limited to the isolated preview',source)
         self.assertIn('validate_direct_request(mode,shiny_only=cfg[',source)
 
+    def test_route_direct_rng_policy(self):
+        from intelligent_hunt import direct_route_eligible,route_run_order,command
+        p=dict(mode="wild",shiny_only="1",auto_catch=True,repeat="1",replay="",species="Pidgey")
+        q={**p,"shiny_only":"0"}
+        jobs=[{"id":"a","state":"pending","preset":p},{"id":"b","state":"pending","preset":q}]
+        self.assertEqual(route_run_order(jobs,{"Pidgey"}),["a","b"])
+        self.assertEqual(route_run_order(jobs,{"Pidgey"},direct=True),["a"])
+        for bad in (q,{**p,"repeat":"2"},{**p,"replay":"10"},{**p,"species":"Any"},{**p,"auto_catch":False}):
+            self.assertFalse(direct_route_eligible(bad))
+        profile=object();emulator=object()
+        session=dict(direct=True,order=["a"],profile=profile,emulator=emulator,map=(1,2),presets={"a":p.copy()})
+        self.assertTrue(gui.route_direct_authorized(session,"a",p,profile,emulator,(1,2)))
+        self.assertFalse(gui.route_direct_authorized(session,"a",q,profile,emulator,(1,2)))
+        self.assertFalse(gui.route_direct_authorized(session,"a",p,profile,emulator,(2,1)))
+        self.assertFalse(gui.route_direct_authorized(session,"b",p,profile,emulator,(1,2)))
+        opts=dict(shiny_only="1",auto_catch=True,automatic=True,queued=True,replay="",checker_available=True,count=1,route_authorized=True)
+        gui.validate_direct_request("wild",**opts)
+        for change in ({"queued":False},{"automatic":False},{"route_authorized":False},{"shiny_only":"0"},{"count":2},{"checker_available":False}):
+            with self.assertRaises(ValueError):gui.validate_direct_request("wild",**{**opts,**change})
+        self.assertIn("--wild-direct",command("engine","rom","state","out","wild",direct=True))
+        self.assertNotIn("--wild-direct",command("engine","rom","state","out","wild"))
+
     def test_mode_specific_limit_migration(self):
         for name in gui.SEARCH_LIMIT_PRESETS:
             for previous,current in (("wild","starter"),("starter","wild")):

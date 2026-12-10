@@ -538,11 +538,18 @@ def route_queue_rows(jobs,available_names):
         rows.append((job,label))
     return rows
 
-def route_run_order(jobs,available_names):
+def direct_route_eligible(preset):
+    """No filter conversion: only existing single shiny wild capture jobs."""
+    return (preset.get("mode")=="wild" and preset.get("shiny_only")=="1"
+            and preset.get("auto_catch") is True and preset.get("repeat")=="1"
+            and not str(preset.get("replay","")).strip()
+            and str(preset.get("species","")).strip().casefold() not in ("","any","0"))
+
+def route_run_order(jobs,available_names,direct=False):
     if available_names is None:raise ValueError("Current route data unavailable; cannot start a route queue.")
     if any(j["state"] in ("running","interrupted") for j in jobs):
         raise ValueError("Review interrupted or running entries before starting a new queue.")
-    return [j["id"] for j,label in route_queue_rows(jobs,available_names) if label.startswith("Ready")]
+    return [j["id"] for j,label in route_queue_rows(jobs,available_names) if label.startswith("Ready") and (not direct or direct_route_eligible(j["preset"]))]
 
 def route_sweep_presets(species,by_index,existing,quality="Balanced",shiny=False,horizon="1048576",attempts="8192",custom=None):
     """One new job per land species not already pending; preserve user builds."""

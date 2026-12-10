@@ -157,6 +157,7 @@ jobs:
       - run: python -m py_compile app/wireless_backend.py
       - run: python -m unittest discover -s release_tests -p test_trade_save_guard.py -v
       - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -k installed_direct_rng_policy -v
+      - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -k route_direct_rng_policy -v
       - run: python -m py_compile app/wireless_trade.py app/modules/gui/emulator_controls.py
       - run: python -m unittest discover -s release_tests -p test_intelligent_hunt.py -v
       - run: python -m unittest discover -s release_tests -p test_iv_inspector.py -v
