@@ -44,6 +44,7 @@ def build(out, modern, legacy, modern_license, legacy_license, pkhex=None, pkhex
         if pokeldn_archive is not None:
             add_bundle(z,PREFIX,pokeldn_archive,pokeldn_source)
         z.write(ROOT/"engine3"/"preview_start.py",PREFIX+"preview_start.py")
+        z.write(ROOT/"engine3"/"Ally-X-Driver-Preflight.ps1",PREFIX+"Ally-X-Driver-Preflight.ps1")
         z.writestr(PREFIX+"Start-RNG-Integration.cmd",'@echo off\r\ncd /d "%~dp0"\r\npy -X utf8 preview_start.py\r\nif errorlevel 1 pause\r\n')
         z.writestr(PREFIX+"README-RNG-Integration.txt","Private development preview. Extract into a NEW folder; do not overlay your installation. Run Start-RNG-Integration.cmd. Requires the existing verified local mGBA Python runtime and compatibility metadata. Missing Python packages are installed automatically on first launch into a private .preview-venv folder (internet required); installed app and global Python packages remain unchanged. Optional local test profile import copies a hunt source snapshot and ROM only. Cloud sync is disabled, no signed update feed. Not for distribution; existing third-party review gate remains.\n")
     verify(out, expected, modern, legacy, pokeldn_archive is not None)
@@ -67,7 +68,7 @@ def verify(out,expected,modern,legacy,bundled=False):
                 assert hashlib.sha256(z.read(PREFIX+DEST+name)).hexdigest()==digest
             assert PREFIX+DEST+"pokeldn/pokeldn.exe" in names
             assert hashlib.sha256(z.read(PREFIX+DEST+"pokeldn-source-"+manifest["version"]+".zip")).hexdigest()==manifest["source_archive_sha256"]
-        for n in ("pokebot.py","handheld_ui.py","modules/gui/emulator_screen.py","modules/gui/intelligent_hunt.py","wireless_trade.py","receiver_flash.py","ally_ldn_preflight.py","preview_start.py","Start-RNG-Integration.cmd"):
+        for n in ("pokebot.py","handheld_ui.py","modules/gui/emulator_screen.py","modules/gui/intelligent_hunt.py","wireless_trade.py","receiver_flash.py","ally_ldn_preflight.py","Ally-X-Driver-Preflight.ps1","preview_start.py","Start-RNG-Integration.cmd"):
             assert PREFIX+n in names
 
 if __name__=="__main__":
