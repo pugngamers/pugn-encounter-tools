@@ -38,6 +38,27 @@ class RadioTests(unittest.TestCase):
         self.assertEqual(r.handshake(p).revision,2)
         self.assertEqual(p.data,b'\0'+r.frame(r.HELLO))
 
+    def test_health(self):
+        class Port:
+            def __init__(self): self.n=0
+            def write(self,data):
+                self.n+=1
+                return len(data)
+            def read(self,n):
+                return r.frame(r.STATUS_REPLY,b"wire_dropped=0 wire_rx_bad=0 uart_overflow=0")
+        result=r.health_check(Port(),2,pause=lambda _:None)
+        self.assertEqual(result["status"],"health_pass")
+        self.assertEqual(result["samples"],2)
+        class Noisy(Port):
+            def read(self,n):
+                return r.frame(r.STATUS_REPLY,f"wire_dropped={self.n} wire_rx_bad=0".encode())
+        self.assertEqual(r.health_check(Noisy(),2,pause=lambda _:None)["status"],"health_warning")
+        class Reset(Port):
+            def read(self,n):
+                return r.frame(r.STATUS_REPLY,f"wire_dropped={2-self.n} wire_rx_bad=0".encode())
+        with self.assertRaises(ValueError):r.health_check(Reset(),2,pause=lambda _:None)
+        with self.assertRaises(ValueError):r.health_check(Port(),1,pause=lambda _:None)
+
     def test_timeout_and_short_write(self):
         class Port:
             def write(self,data):return len(data)

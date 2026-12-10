@@ -13,6 +13,8 @@ import zlib
 MAX_FRAME = 4096
 HELLO = 0x01
 INFO = 0x81
+STATUS_REQUEST = 0x0B
+STATUS_REPLY = 0x89
 
 def cobs_encode(raw):
     result = bytearray(b'\0')
@@ -120,7 +122,49 @@ def list_ports():
              "pid": None if p.pid is None else f"{p.pid:04x}"}
             for p in sorted(comports(), key=lambda p:p.device)]
 
-def probe(device, rates=(115200, 921600, 1500000)):
+def health_check(port, samples=30, clock=time.monotonic, pause=time.sleep):
+    """Poll idle-radio counters; never send RF traffic or store frame contents."""
+    if not 2 <= samples <= 120:
+        raise ValueError("Health samples must be 2-120")
+    import re
+    import statistics
+    decoder = Decoder()
+    elapsed = []
+    errors = {}
+    keys = ("wire_dropped", "wire_rx_bad", "uart_overflow", "uart_frame_err")
+    first = None
+    last = None
+    for _ in range(samples):
+        start = clock()
+        request = frame(STATUS_REQUEST)
+        if port.write(request) != len(request):
+            raise IOError("Incomplete STATUS write")
+        found = None
+        while clock() < start + 2.0 and found is None:
+            for kind, payload in decoder.feed(port.read(4096)):
+                if kind == STATUS_REPLY:
+                    found = payload.decode("ascii", errors="strict")
+        if found is None:
+            raise TimeoutError("Missing STATUS response; USB health test stopped")
+        counters = dict((k, int(v)) for k, v in re.findall(r"([a-zA-Z_][a-zA-Z_0-9]*)=(\d+)", found))
+        if not all(key in counters for key in keys[:2]):
+            raise ValueError("Required radio counters absent; inspect firmware compatibility")
+        current = {k: counters[k] for k in keys if k in counters}
+        if first is None:
+            first = current
+        if last is not None and (current.keys() != last.keys() or any(current[k] < last[k] for k in current)):
+            raise ValueError("Radio counters reset or changed during test")
+        last = current
+        elapsed.append((clock() - start) * 1000)
+        pause(.1)
+    errors = {k: last[k] - first[k] for k in first}
+    return {"status": "health_pass" if not any(errors.values()) else "health_warning",
+            "samples": samples, "median_ms": round(statistics.median(elapsed), 2),
+            "max_ms": round(max(elapsed), 2), "counter_deltas": errors,
+            "initial_counters": first, "final_counters": last}
+
+
+def probe(device, rates=(115200, 921600, 1500000), samples=None):
     import serial
     if device not in {p["port"] for p in list_ports()}:
         raise ValueError("Selected port is not currently enumerated")
@@ -136,9 +180,12 @@ def probe(device, rates=(115200, 921600, 1500000)):
             for _ in range(3):
                 try:
                     info = handshake(port)
-                    return {"port": device, "baud": baud,
-                            "protocol": info.protocol, "revision": info.revision,
-                            "firmware": info.firmware, "status": "radio_responded"}
+                    result = {"port": device, "baud": baud,
+                              "protocol": info.protocol, "revision": info.revision,
+                              "firmware": info.firmware, "status": "radio_responded"}
+                    if samples is not None:
+                        result.update(health_check(port, samples))
+                    return result
                 except TimeoutError:
                     continue
         finally:
@@ -148,14 +195,17 @@ def probe(device, rates=(115200, 921600, 1500000)):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", help="Explicit idle adapter port (may reset or end an active radio session)")
+    parser.add_argument("--health", type=int, metavar="SAMPLES", help="Poll idle status repeatedly (2-120)")
     args = parser.parse_args()
     try:
+        if args.health is not None and (not args.port or not 2 <= args.health <= 120):
+            raise ValueError("--health requires an explicit port and 2-120 samples")
         if args.port:
-            result = probe(args.port)
+            result = probe(args.port, samples=args.health)
         else:
             result = {"status": "ports_listed", "ports": list_ports()}
         print(json.dumps(result, indent=2))
-        return 0
+        return 1 if result["status"] == "health_warning" else 0
     except Exception as exc:
         print(json.dumps({"status": "error", "message": str(exc)}, indent=2))
         return 1

@@ -11,3 +11,6 @@ Install pyserial in an isolated Python environment; run app/local_radio.py witho
 3. Use a separate game-specific backend for FRLG; confirm ordinary two-way trades and actual save persistence, no automatic save edits. Preserve Celio fallback. Reuse existing cloud save guard and snapshot/import journal concepts; do not import foreign save formats without explicit validation.
 4. Add trade UI, cancellation, reconnection, and verification. No distribution until physical testing and upstream license review.
 5. Share transport interfaces with separate Ally controller/emulator projects; actual HID and LDN remain different. Generic emulator multiplayer has separate latency and protocol requirements.
+
+## Physical USB result (2026-12-09)
+Maintainer confirmed ESP32-S3 revision v0.2, 16 MiB flash, 8 MiB PSRAM, COM5 native USB. Full original flash backup retained locally. PokeLDN v0.69.24 radio image flashed and verified. HELLO/INFO succeeded with protocol 1, firmware 1.13.0 (reported radio revision 0), exit 0. No console communication tested. New optional --port COM5 --health 30 checks repeated STATUS replies and counter deltas without joining or sending Wi-Fi packets. Native USB ignores baud setting. Reference: https://decryptu.github.io/pokeldn/hardware_esp32.html .
