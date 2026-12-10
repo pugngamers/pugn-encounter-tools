@@ -23,7 +23,8 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(r.route(info,info["esp32_ports"])["port"],"COM5")
         self.assertEqual(r.route(info,[])["kind"],"unavailable")
         self.assertEqual(r.route(info,["COM5","COM6"])["kind"],"select_usb")
-        self.assertEqual(detected_ports(info),["COM5"] if not detected_ports() else sorted(set(detected_ports()+["COM5"])))
+        with patch("local_radio.list_ports",return_value=[{"port":"COM7","vid":"303a","pid":"1001"},{"port":"COM8","vid":"0000","pid":"0000"}]):
+            self.assertEqual(detected_ports(info),["COM5","COM7"])
     def test_no_false_native(self):
         info=r.summarize("ASUS","RC72LA","",[],error="timeout")
         self.assertFalse(info["internal_ldn_ready"])

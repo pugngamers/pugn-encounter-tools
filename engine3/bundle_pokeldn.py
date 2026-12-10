@@ -27,7 +27,11 @@ def checked_entries(z):
     seen=set()
     total=0
     for i in z.infolist():
-        name=i.filename
+        # ZipInfo normalizes backslashes on Windows and truncates NULs.
+        # Validate the original central-directory name before using filename.
+        name=i.orig_filename
+        if name!=i.filename or "\x00" in name:
+            raise ValueError("Noncanonical companion archive path: "+repr(name))
         p=PurePosixPath(name)
         if (not name.startswith("pokeldn/") or "\\" in name or ":" in name
                 or any(x in (".","..","") or x.endswith(("."," ")) for x in name.rstrip("/").split("/"))

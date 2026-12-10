@@ -6,6 +6,17 @@ on:
 permissions:
   contents: read
 jobs:
+  packaging-preflight:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m unittest discover -s release_tests -p test_pokeldn_bundle.py -v
+      - run: python -m unittest discover -s release_tests -p test_radio_platform.py -v
   windows-wheel:
     runs-on: windows-latest
     steps:
@@ -64,7 +75,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   preview:
-    needs: [rng, native, pkhex, windows-wheel]
+    needs: [rng, native, pkhex, windows-wheel, packaging-preflight]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

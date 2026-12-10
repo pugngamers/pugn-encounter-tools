@@ -22,10 +22,15 @@ class BundleTests(unittest.TestCase):
     def test_unsafe_paths(self):
         with tempfile.TemporaryDirectory() as t:
             path=Path(t)/"x.zip"
-            for name in ("pokeldn/../bad.exe","pokeldn/a\\b","other/a","pokeldn/prod.keys","pokeldn/a.gba","pokeldn/a:stream"):
-                with zipfile.ZipFile(path,"w") as z:z.writestr(name,b"x")
-                with zipfile.ZipFile(path) as z,self.assertRaises(ValueError):
-                    list(b.checked_entries(z))
+            for name in ("pokeldn/../bad.exe","pokeldn/a\\b","other/a","pokeldn/prod.keys","pokeldn/a.gba","pokeldn/a:stream","pokeldn/a\x00b"):
+                with self.subTest(name=name):
+                    # Preserve the raw central-directory filename on Windows;
+                    # writestr(str) silently changes backslashes to slashes.
+                    info=zipfile.ZipInfo("pokeldn/placeholder")
+                    info.filename=name
+                    with zipfile.ZipFile(path,"w") as z:z.writestr(info,b"x")
+                    with zipfile.ZipFile(path) as z,self.assertRaises(ValueError):
+                        list(b.checked_entries(z))
             with zipfile.ZipFile(path,"w") as z:
                 z.writestr("pokeldn/a",b"x");z.writestr("pokeldn/A",b"x")
             with zipfile.ZipFile(path) as z,self.assertRaises(ValueError):
