@@ -14,8 +14,8 @@ class TradeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp); before=b"original"; original=root/"current_save.sav"
             original.write_bytes(before)
-            with patch.object(w,"saved_offers",return_value=[offer]),patch.object(w,"check_record",return_value={"species":25}):
-                folder=w.prepare_export(root,before,offer,root/"checker.exe")
+            with patch.object(w,"saved_offers",return_value=[offer]),patch.object(w,"check_record",return_value={"species":25}),patch("received_pc.validate_destination"):
+                folder=w.prepare_export(root,before,offer,root/"checker.exe",mode="copy")
                 self.assertEqual((folder/"offer.pk3").read_bytes(),data)
                 self.assertEqual(original.read_bytes(),before)
                 incoming=root/"incoming.pk3";incoming.write_bytes(received)
@@ -24,6 +24,7 @@ class TradeTests(unittest.TestCase):
                 self.assertEqual((folder/"received.pk3").read_bytes(),received)
                 self.assertEqual(json.loads((folder/"session.json").read_text())["status"],"received_file_verified")
                 self.assertEqual(original.read_bytes(),before)
+                with self.assertRaises(ValueError):w.verified_exchange(folder,before)
                 with self.assertRaises(ValueError):w.archive_received(folder,incoming,root/"checker.exe")
     def test_reject_unknown_offer(self):
         with tempfile.TemporaryDirectory() as temp,patch.object(w,"saved_offers",return_value=[]):

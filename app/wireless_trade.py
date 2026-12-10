@@ -1,5 +1,5 @@
 """PugN Link preview: explicit file handoff to a separately installed reference app.
-No key access, game-memory writes or automatic deletion. Explicit staged PC import.
+No key access or game-memory writes. Explicit staged true/copy exchange.
 """
 from pathlib import Path
 import hashlib
@@ -60,10 +60,13 @@ def check_record(checker,path):
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
-def prepare_export(profile_path, before, offer, checker):
+def prepare_export(profile_path, before, offer, checker, mode="true"):
     """Archive saved record and backup in a unique private session; never change source."""
     if offer not in saved_offers(before):
         raise ValueError("Selected record is not in the saved collection.")
+    if mode not in ("true","copy"):raise ValueError("Invalid trade mode")
+    from received_pc import validate_destination
+    validate_destination(before,(offer.location,offer.data) if mode=="true" else None)
     root=Path(profile_path)/"wireless_trade_sessions"
     root.mkdir(exist_ok=True)
     folder=Path(tempfile.mkdtemp(prefix="trade-",dir=root))
@@ -72,14 +75,14 @@ def prepare_export(profile_path, before, offer, checker):
     path.write_bytes(offer.data)
     obj=check_record(checker,path)
     (folder/"session.json").write_text(json.dumps({
-        "schema":1,"status":"export_copy_verified","location":offer.location,
+        "schema":2,"status":"export_copy_verified","location":offer.location,"mode":mode,
         "offer_sha256":digest(offer.data),"baseline_sha256":digest(before),
         "identity":offer.data[:8].hex(),"species":obj["species"],
-        "note":"Copy only; source Pokemon is retained. Not a committed transfer."
+        "note":"Offer prepared only; no profile change until verified exchange is approved."
     },indent=2),encoding="utf-8")
     return folder
 
-def archive_received(folder,source,checker):
+def archive_received(folder,source,checker,*,clean_completion=False):
     """Validate and retain a separate received record; no automatic save promotion."""
     folder=Path(folder)
     manifest=json.loads((folder/"session.json").read_text(encoding="utf-8"))
@@ -107,10 +110,25 @@ def archive_received(folder,source,checker):
         target.rename(folder/"received-unverified.pk3")
         raise
     manifest.update(status="received_file_verified",received_sha256=digest(raw),
+                    clean_completion=clean_completion is True,
                     received_identity=raw[:8].hex(),received_species=obj["species"],
                     note="Files verified; console trade completion and save import not certified.")
     atomic_json(folder/"session.json",manifest)
     return obj
+
+def verified_exchange(folder,before):
+    """Only a clean backend result can authorize removal of an exact offer."""
+    folder=Path(folder)
+    m=json.loads((folder/"session.json").read_text(encoding="utf-8"))
+    if m.get("status")!="received_file_verified" or m.get("clean_completion") is not True:
+        raise ValueError("No verified completed session; manual file import is copy-only.")
+    if m.get("mode") not in ("true","copy"):
+        raise ValueError("Session mode not verified")
+    sent=(folder/"offer.pk3").read_bytes()
+    received=(folder/"received.pk3").read_bytes()
+    if (folder/"before.sav").read_bytes()!=before or digest(before)!=m["baseline_sha256"] or digest(sent)!=m["offer_sha256"] or digest(received)!=m["received_sha256"]:
+        raise ValueError("Session or active save changed; no exchange applied.")
+    return received,(m["location"],sent) if m["mode"]=="true" else None
 
 def open_dialog(parent):
     import tkinter as tk
@@ -151,12 +169,16 @@ def open_dialog(parent):
     # Start with a responsive window and fill hardware details via a worker.
     ports=detected_ports()
     port=tk.StringVar(sheet.box,value=ports[0] if len(ports)==1 else "")
+    mode=tk.StringVar(sheet.box,value="True Trade")
     game=tk.StringVar(sheet.box,value="leafgreen" if crc32(Path(profile.rom.file).read_bytes())==LEAFGREEN else "firered")
     try:
         emulator.set_inputs(0)
         sheet.label("Saved collection",section=True)
-        sheet.label("Select a saved Pokémon. Exporting makes a copy; the original remains in PokeBot. "
-                    "Do not treat this as a completed two-way transfer or use the preview to move irreplaceable Pokémon.")
+        sheet.label("True Trade replaces the selected Pokémon after a verified exchange and profile reopen. "
+                    "Copy Trade keeps it. Failed or cancelled sessions never remove Pokémon.")
+        ttk.Label(sheet.body,text="Trade mode").pack(anchor="w")
+        ttk.Combobox(sheet.body,textvariable=mode,values=("True Trade","Copy Trade"),state="readonly").pack(fill="x",pady=2)
+        sheet.label("Mode is locked when you prepare an offer. Use ordinary Pokémon for preview testing.")
         query=tk.StringVar(sheet.box)
         ttk.Entry(sheet.body,textvariable=query).pack(fill="x",pady=3)
         tree=ttk.Treeview(sheet.body,columns=("place","species","nature","ivs","shiny"),show="headings",height=9)
@@ -249,8 +271,10 @@ def open_dialog(parent):
                 if len(selected)!=1:raise ValueError("Select exactly one Pokémon.")
                 if context.profile is not profile or context.emulator is not emulator or snapshot(profile,emulator)!=before:
                     raise ValueError("Active save changed; close and reopen the dialog.")
-                if not messagebox.askyesno("Export copy","Export a copy for the reference app? The original remains in your save.",parent=sheet.box):return
-                state["folder"]=prepare_export(profile.path,before,entries[int(selected[0])],checker)
+                if (profile.path/".celio-pending.json").exists():raise ValueError("Reopen profile to finish the queued import.")
+                selected_mode="true" if mode.get()=="True Trade" else "copy"
+                if not messagebox.askyesno("Prepare offer",f"{mode.get()}: prepare this Pokémon? Nothing is removed until a completed exchange is verified and approved.",parent=sheet.box):return
+                state["folder"]=prepare_export(profile.path,before,entries[int(selected[0])],checker,selected_mode)
                 status.configure(text="Verified offer prepared. Select Become Leader on your own Switch and start wireless trade.")
             except Exception as exc:messagebox.showerror("Export stopped",str(exc),parent=sheet.box)
         def running():
@@ -288,7 +312,7 @@ def open_dialog(parent):
             sheet.box.after(200,poll_flash)
         flash_button=ttk.Button(sheet.body,text="Flash ESP32-S3 receiver",command=flash_receiver,style="Touch.TButton")
         flash_button.pack(fill="x",pady=5)
-        def queue_pc_import(source):
+        def queue_pc_import(source,session=None):
             from received_pc import stage_pc_record
             from celio_trade import prepare_import,PENDING
             from cloud_save import write_bytes
@@ -298,15 +322,23 @@ def open_dialog(parent):
                 raise ValueError("Profile changed; reopen the trading dialog after saving normally.")
             if (profile.path/PENDING).exists() or (profile.path/".cloud-import-pending.json").exists():
                 raise ValueError("A save import is already queued; reopen profile first.")
-            raw=Path(source).read_bytes()
+            offer=None
+            if session is not None:
+                session=Path(session).resolve()
+                if session.parent!=(profile.path/"wireless_trade_sessions").resolve():
+                    raise ValueError("Choose a session from this profile.")
+                raw,offer=verified_exchange(session,before)
+            else:
+                raw=Path(source).read_bytes()
             root=profile.path/"celio_sessions"
             root.mkdir(exist_ok=True)
             folder=Path(tempfile.mkdtemp(prefix="received-",dir=root))
             record=folder/"received.pk3"
             record.write_bytes(raw)
             obj=check_record(checker,record)
-            after,box,slot=stage_pc_record(before,raw)
-            if not messagebox.askyesno("Add received Pokemon",f"Add verified species #{obj['species']} to PC Box {box}, Slot {slot} on next profile open? Original offer and other Pokemon remain. This is a save import, not an in-game trade animation; Pokedex flags are not changed. Save on Switch first. Continue?",parent=sheet.box):
+            after,box,slot=stage_pc_record(before,raw,offer)
+            effect=("True Trade: remove the exact offered Pokémon at "+offer[0]+". " if offer else "Copy Trade: retain the original offer. ")
+            if not messagebox.askyesno("Apply verified exchange",effect+f"Add species #{obj['species']} to PC Box {box}, Slot {slot} on next profile open. All other Pokémon remain. Confirm Switch has saved the completed trade. Pokedex flags and evolution are not changed. Continue?",parent=sheet.box):
                 return
             write_bytes(folder/"before.sav",before)
             write_bytes(folder/"Trade.sav",after)
@@ -318,6 +350,16 @@ def open_dialog(parent):
                 chosen=filedialog.askopenfilename(parent=sheet.box,title="Choose a received Pokemon PK3",filetypes=[("Gen III Pokemon","*.pk3")])
                 if chosen:queue_pc_import(chosen)
             except Exception as exc:messagebox.showerror("PC import not queued",str(exc),parent=sheet.box)
+        def finalize_exchange():
+            try:
+                if running():raise ValueError("Finish the wireless session first.")
+                folder=state["folder"]
+                if folder is None or not (folder/"received.pk3").is_file():
+                    chosen=filedialog.askopenfilename(parent=sheet.box,title="Choose completed session.json",initialdir=profile.path/"wireless_trade_sessions",filetypes=[("Trade session","session.json")])
+                    if not chosen:return
+                    folder=Path(chosen).parent
+                queue_pc_import(folder/"received.pk3",session=folder)
+            except Exception as exc:messagebox.showerror("Exchange not queued",str(exc),parent=sheet.box)
         def poll_trade():
             proc=state["proc"]
             if proc is None:return
@@ -332,10 +374,13 @@ def open_dialog(parent):
             incoming=proc.folder/"backend-received.pk3"
             if code==0 and incoming.is_file() and not proc.stopping:
                 try:
-                    obj=archive_received(proc.folder,incoming,checker)
-                    status.configure(text=f"Trade backend finished; received species #{obj['species']} independently verified and archived. Save on Switch. Use Add received Pokémon to PC to import.")
-                    if messagebox.askyesno("Received Pokemon","Trade completed. After saving on Switch, add the verified received Pokemon to this profile on next open?",parent=sheet.box):
-                        queue_pc_import(proc.folder/"received.pk3")
+                    clean=proc.completed_exchange()
+                    obj=archive_received(proc.folder,incoming,checker,clean_completion=clean)
+                    if not clean:
+                        status.configure(text="Received record archived; clean completion not established. No removal. Review both sides.")
+                    else:
+                        status.configure(text="Verified exchange archived. Save on Switch and approve the profile update.")
+                        queue_pc_import(proc.folder/"received.pk3",session=proc.folder)
                 except Exception as exc:
                     status.configure(text="Received file needs review: "+str(exc))
             else:
@@ -359,7 +404,10 @@ def open_dialog(parent):
                 if not port.get().strip():
                     raise ValueError("Connect an ESP32-S3, refresh adapters and select its COM port. Internal Windows Wi-Fi trading is not available in this build.")
                 if state["keys"] is None:raise ValueError("Choose your own local keys first.")
-                if not messagebox.askyesno("Start wireless trade","Close any separate PokeLDN window. Only your own Switch should be hosting nearby. This offers a verified copy; upstream may normalize the record, and the original stays in PokeBot. Confirm the intended Pokémon on the Switch before accepting. Continue?",parent=sheet.box):return
+                if manifest.get("mode") not in ("true","copy"):raise ValueError("Prepare a new offer with a trade mode.")
+                selected_mode="True Trade" if manifest["mode"]=="true" else "Copy Trade"
+                if mode.get()!=selected_mode:raise ValueError("Mode changed; prepare the offer again.")
+                if not messagebox.askyesno("Start wireless trade",selected_mode+". Only your own Switch should be hosting. Confirm the intended Pokémon on Switch. Upstream may normalize the offered record. Profile changes require a verified completed exchange and your approval. Continue?",parent=sheet.box):return
                 state["proc"]=TradeProcess(exe,folder,state["keys"],port.get().strip(),game.get())
                 status.configure(text="Connecting to your Switch. Accept MewBrew, sit, select and confirm on the console.")
                 sheet.box.after(400,poll_trade)
@@ -391,12 +439,13 @@ def open_dialog(parent):
             if running():
                 messagebox.showinfo("Wireless trade active","Finish the trade or use Stop wireless session first.",parent=sheet.box);return
             sheet.box.destroy()
-        sheet.button("Prepare verified offer copy",prepare,True)
+        sheet.button("Prepare verified offer",prepare,True)
         sheet.button("Open session folder",show_folder)
         sheet.button("Start wireless trade",launch)
         sheet.button("Stop wireless session",stop_trade)
         sheet.button("Review received file manually",receive)
-        sheet.button("Add received Pokémon to PC",import_received)
+        sheet.button("Apply completed exchange",finalize_exchange)
+        sheet.button("Import PK3 (copy only)",import_received)
         sheet.button("Close",close)
         sheet.box.protocol("WM_DELETE_WINDOW",close)
         sheet.box.bind("<Escape>",lambda _: (close(),"break")[1])

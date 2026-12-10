@@ -144,3 +144,6 @@ A second independent Linux session rejoined without a reboot, reached trade menu
 
 ## Received PC import preview
 Set upstream --ot MewBrew (seven characters). Optional explicit import of independently checked received PK3 to first completely blank PC slot; original Pokemon retained, identity duplicates refused. Stages validated next-index bank and reuses Celio restart journal/backup and unchanged baseline guard. Does not update Pokedex or emulate trade animation/evolution. Requires real profile acceptance test; no Windows native radio changes.
+
+## True Trade default
+True Trade and Copy Trade selected before preparation; mode frozen in session. True exchange requires clean process exit, explicit commit/completion/closure log, independent received PK3 validation, exact unchanged saved baseline and user confirmation of Switch save. PC offer replaced in place; party offer removed and compacted only with another healthy party member and empty PC slot. Manual arbitrary PK3 import is copy-only. Existing backup/restart transaction applies the staged save. No automatic retry/deletion on ambiguous result. Physical verification pending; Windows internal backend unchanged.
