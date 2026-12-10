@@ -101,3 +101,5 @@ Both workflows at 2a4e8c9 completed successfully. Added separately licensed GPL-
 
 ## Helper hardening
 All three workflows at b2a0643 passed. Added exact PCI ID matching, retained child process object before start, ambiguous launch recovery refusal, upstream daemon --run-for 15 independent timer, and isolated offline manifest/recovery policy selftests in Windows CI. No hardware command is enabled; no driver or service change is performed. Actual trusted signature/manifest provisioning, independent crash ownership and recovery, and physical tests remain required.
+
+Added optional read-only active OEM driver backup audit with exact SHA256 comparison and reparse-point rejection; separate CI artifact PugN-AllyX-Backup-Audit contains the script, not a radio executable. Windows-reported signed status is not an independent catalog verification. No privileged hardware launch authorized.

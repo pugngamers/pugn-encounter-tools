@@ -42,3 +42,15 @@ jobs:
           if (-not $dll) { throw 'Compiled policy test assembly missing' }
           dotnet $dll.FullName --pugn-policy-selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validate audit script syntax
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path integrations/mtk_radio_helper/Verify-AllyRadioBackup.ps1).Path, [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PugN-AllyX-Backup-Audit
+          path: integrations/mtk_radio_helper/Verify-AllyRadioBackup.ps1
+          retention-days: 7
