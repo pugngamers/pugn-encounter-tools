@@ -1,0 +1,33 @@
+name: PugN MT7922 upstream file provenance
+on:
+  push:
+    branches: [feature/3.1-local-wireless]
+    paths:
+      - '.github/workflows/mtk-upstream-provenance.yml'
+      - 'integrations/mtk_radio_helper/check_upstream_installer.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install archive extraction tool
+        run: sudo apt-get update && sudo apt-get install -y innoextract
+      - name: Download and authenticate exact upstream archive digest
+        shell: bash
+        run: |
+          curl --fail --location --retry 3 --proto '=https' --tlsv1.2 --output "$RUNNER_TEMP/nekodrop-2.9.5-setup.exe" https://github.com/zheznanohana/nekodrop/releases/download/v2.9.5/nekodrop-2.9.5-setup.exe
+          echo "1dc65350aaef0cbbc3cfbc808471fc296b1f4057ef44b08084c45cd9363da75a  $RUNNER_TEMP/nekodrop-2.9.5-setup.exe" | sha256sum -c -
+      - name: Extract data without executing the installer
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/upstream-extracted"
+          innoextract --extract --output-dir "$RUNNER_TEMP/upstream-extracted" "$RUNNER_TEMP/nekodrop-2.9.5-setup.exe"
+      - name: Compare extracted files with maintainer observations
+        shell: bash
+        run: python integrations/mtk_radio_helper/check_upstream_installer.py "$RUNNER_TEMP/upstream-extracted"
