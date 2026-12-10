@@ -38,6 +38,39 @@ class RadioTests(unittest.TestCase):
         self.assertEqual(r.handshake(p).revision,2)
         self.assertEqual(p.data,b'\0'+r.frame(r.HELLO))
 
+    def test_advertisement_filter(self):
+        packet=bytes([0xd0])+bytes(23)+b'\x7f\x00\x22\xaa'
+        payload=bytes([6,196])+packet
+        self.assertEqual(r.advertisement_rssi(payload,6),-60)
+        self.assertIsNone(r.advertisement_rssi(payload,1))
+        self.assertIsNone(r.advertisement_rssi(payload[:-1],6))
+        self.assertIsNone(r.advertisement_rssi(payload[:-1]+b'\x00',6))
+        self.assertIsNone(r.advertisement_rssi(bytes([6,196,0x80])+packet[1:],6))
+
+    def test_passive_scan(self):
+        import struct
+        class Port:
+            in_waiting=4096
+            def write(self,data):
+                kind,payload=r.decode(data[:-1])
+                if kind!=r.CHANNEL:raise AssertionError("Unexpected command")
+                self.ch=payload[0];self.sent=False
+                return len(data)
+            def read(self,n):
+                if self.sent:return b''
+                self.sent=True
+                return r.frame(r.RESULT,bytes([r.CHANNEL])+struct.pack('<i',0))+r.frame(r.RX_MGMT,bytes([self.ch,196,0xd0])+bytes(23)+b'\x7f\x00\x22\xaa')
+        class Clock:
+            t=0
+            def __call__(self):
+                self.t+=.2
+                return self.t
+        self.assertEqual(r.passive_scan(Port(),1,1,Clock())['total_advertisements'],3)
+        class Refused(Port):
+            def read(self,n):
+                return r.frame(r.RESULT,bytes([r.CHANNEL])+struct.pack('<i',1))
+        with self.assertRaises(ValueError):r.passive_scan(Refused(),1,1,Clock())
+
     def test_health(self):
         class Port:
             def __init__(self): self.n=0

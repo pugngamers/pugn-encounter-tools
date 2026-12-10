@@ -15,6 +15,9 @@ HELLO = 0x01
 INFO = 0x81
 STATUS_REQUEST = 0x0B
 STATUS_REPLY = 0x89
+CHANNEL = 0x03
+RESULT = 0x82
+RX_MGMT = 0x84
 
 def cobs_encode(raw):
     result = bytearray(b'\0')
@@ -164,7 +167,57 @@ def health_check(port, samples=30, clock=time.monotonic, pause=time.sleep):
             "initial_counters": first, "final_counters": last}
 
 
-def probe(device, rates=(115200, 921600, 1500000), samples=None):
+def advertisement_rssi(payload, channel):
+    """Count only Nintendo vendor action frames, retaining no identifiers."""
+    if len(payload) < 30 or payload[0] != channel:
+        return None
+    packet = payload[2:]
+    if packet[0] & 0xfc != 0xd0 or packet[24:28] != b'\x7f\x00\x22\xaa':
+        return None
+    return struct.unpack("b", payload[1:2])[0]
+
+
+def passive_scan(port, rounds=2, dwell=3.0, clock=time.monotonic):
+    """Idle receive only. No SNIFF, join, transmit, keys or raw frame logging."""
+    if not 1 <= rounds <= 5 or not 1 <= dwell <= 10:
+        raise ValueError("Scan limits exceeded")
+    channels = (1, 6, 11)
+    stats = {ch: {"channel": ch, "advertisements": 0, "best_rssi_dbm": None} for ch in channels}
+    decoder = Decoder()
+    for _ in range(rounds):
+        for ch in channels:
+            request = frame(CHANNEL, bytes([ch]))
+            if port.write(request) != len(request):
+                raise IOError("Incomplete CHANNEL write")
+            acknowledged = False
+            deadline = clock() + 2.0
+            while clock() < deadline:
+                chunk = port.read(min(4096, max(1, port.in_waiting)))
+                for kind, payload in decoder.feed(chunk):
+                    if kind == RESULT and len(payload) == 5 and payload[0] == CHANNEL:
+                        if acknowledged:
+                            raise ValueError("Duplicate channel acknowledgement")
+                        error = struct.unpack("<i", payload[1:])[0]
+                        if error:
+                            raise ValueError(f"Radio refused channel {ch}: {error}")
+                        acknowledged = True
+                        deadline = clock() + dwell
+                    elif acknowledged and kind == RX_MGMT:
+                        rssi = advertisement_rssi(payload, ch)
+                        if rssi is not None:
+                            row = stats[ch]
+                            row["advertisements"] += 1
+                            best = row["best_rssi_dbm"]
+                            row["best_rssi_dbm"] = rssi if best is None else max(best, rssi)
+            if not acknowledged:
+                raise TimeoutError(f"No channel {ch} acknowledgement")
+    total = sum(row["advertisements"] for row in stats.values())
+    return {"status": "advertisements_detected" if total else "scan_no_advertisements",
+            "rounds": rounds, "seconds_per_channel": dwell, "total_advertisements": total,
+            "channels": list(stats.values())}
+
+
+def probe(device, rates=(115200, 921600, 1500000), samples=None, scan=False):
     import serial
     if device not in {p["port"] for p in list_ports()}:
         raise ValueError("Selected port is not currently enumerated")
@@ -180,14 +233,16 @@ def probe(device, rates=(115200, 921600, 1500000), samples=None):
             for _ in range(3):
                 try:
                     info = handshake(port)
-                    result = {"port": device, "baud": baud,
-                              "protocol": info.protocol, "revision": info.revision,
-                              "firmware": info.firmware, "status": "radio_responded"}
-                    if samples is not None:
-                        result.update(health_check(port, samples))
-                    return result
                 except TimeoutError:
                     continue
+                result = {"port": device, "baud": baud,
+                              "protocol": info.protocol, "revision": info.revision,
+                              "firmware": info.firmware, "status": "radio_responded"}
+                if samples is not None:
+                    result.update(health_check(port, samples))
+                if scan:
+                    result.update(passive_scan(port))
+                return result
         finally:
             port.close()
     raise TimeoutError("No radio response. Confirm compatible firmware, USB data cable, and idle board.")
@@ -196,12 +251,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", help="Explicit idle adapter port (may reset or end an active radio session)")
     parser.add_argument("--health", type=int, metavar="SAMPLES", help="Poll idle status repeatedly (2-120)")
+    parser.add_argument("--scan", action="store_true", help="Listen for LDN advertisements on 1, 6, 11; no association")
     args = parser.parse_args()
     try:
+        if args.scan and (not args.port or args.health is not None):
+            raise ValueError("--scan requires an explicit port and cannot be combined with --health")
         if args.health is not None and (not args.port or not 2 <= args.health <= 120):
             raise ValueError("--health requires an explicit port and 2-120 samples")
         if args.port:
-            result = probe(args.port, samples=args.health)
+            result = probe(args.port, samples=args.health, scan=args.scan)
         else:
             result = {"status": "ports_listed", "ports": list_ports()}
         print(json.dumps(result, indent=2))

@@ -14,3 +14,6 @@ Install pyserial in an isolated Python environment; run app/local_radio.py witho
 
 ## Physical USB result (2026-12-09)
 Maintainer confirmed ESP32-S3 revision v0.2, 16 MiB flash, 8 MiB PSRAM, COM5 native USB. Full original flash backup retained locally. PokeLDN v0.69.24 radio image flashed and verified. HELLO/INFO succeeded with protocol 1, firmware 1.13.0 (reported radio revision 0), exit 0. No console communication tested. New optional --port COM5 --health 30 checks repeated STATUS replies and counter deltas without joining or sending Wi-Fi packets. Native USB ignores baud setting. Reference: https://decryptu.github.io/pokeldn/hardware_esp32.html .
+
+## Physical health result
+30 STATUS responses passed; median host-observed 103.44 ms, max 116.59 ms (includes read timeout), all four error counter deltas zero. Next: --port COM5 --scan listens on 1, 6 and 11 twice, three seconds each, counts only vendor action advertisements and RSSI; no identifiers logged, no keys or association. Compare own console menu closed vs hosting. No advertisements is inconclusive; detection is not proof of device identity or connection.
