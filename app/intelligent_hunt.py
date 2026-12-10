@@ -570,8 +570,10 @@ def route_sweep_presets(species,by_index,existing,quality="Balanced",shiny=False
         already.add(sp.name.casefold())
     return rows
 
-def search_exhausted(summary,returncode):
+def search_exhausted(summary,returncode,direct=False):
     """Only explicit successful no-match summaries can be deferred."""
+    if direct:
+        return returncode==0 and summary.split()[:2]==["WILD_TARGET_SUMMARY","status=NO_DIRECT_MATCH"]
     return returncode==0 and summary.split()[:2] in [
         ["WILD_TARGET_SUMMARY","status=NO_TARGET_IN_SEARCH"],
         ["WILD_TARGET_SUMMARY","status=ATTEMPT_LIMIT"],

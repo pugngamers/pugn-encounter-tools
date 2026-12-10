@@ -496,6 +496,18 @@ def cloud_hunt_block_reason(profile_path):
         return "Isolated previews require local test profiles with cloud synchronization disabled."
     return None
 
+def calibration_retry_args(args,summary,returncode,retried,output):
+    """One alternative movement axis on the same isolated checkpoint, never bypass calibration."""
+    if (retried or returncode!=2 or summary.strip()!="WILD_TARGET_SUMMARY status=SKIPPED reason=calibration_gate"
+        or "--wild-direct" not in args or "--wild-axis" not in args or "--target-output-dir" not in args):
+        return None
+    retry=list(args)
+    i=retry.index("--wild-axis")+1
+    if retry[i] not in ("0","1"):return None
+    retry[i]="1" if retry[i]=="0" else "0"
+    retry[retry.index("--target-output-dir")+1]=str(output)
+    return retry
+
 def route_direct_authorized(session,job_id,preset,profile,emulator,map_key):
     from intelligent_hunt import direct_route_eligible
     return bool(session is not None and session.get("direct") is True
@@ -1028,7 +1040,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 process.terminate()
             win.destroy()
         def poll():
-            nonlocal queue_deferred
+            nonlocal queue_deferred,process,log
             if process is None or not win.winfo_exists():return
             if process.poll() is None:
                 try:
@@ -1109,8 +1121,44 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 status.set("Experimental Direct RNG control failed. Original game unchanged. Disable Direct RNG to use natural hunting.")
                 return
             if "reason=calibration_gate" in summary:
-                run.configure(state="normal")
-                status.set("Calibration could not be verified. No game changes or capture attempted. See hunt.log for failed schedule: "+str(result["log"]))
+                # A previous capture may leave the player near a grass edge or
+                # facing an unsuitable movement path. Retry only the other axis,
+                # using the identical backed-up source and exact target filters.
+                out=result["out"].parent/"target-alternate-axis"
+                retry=calibration_retry_args(result["args"],summary,process.returncode,result.get("calibration_retried",False),out) if route_direct else None
+                if retry is not None and not (result["out"]/"verification.txt").exists():
+                    try:
+                        cfg=result["settings"]
+                        if (context.profile is not profile or context.emulator is not emulator
+                            or context.bot_mode!="Manual" or emulator.get_frame_count()!=result["frame"]
+                            or bytes(emulator.get_save_state())!=result["source"]
+                            or not route_direct_authorized(queue_run,queue_job,cfg,profile,emulator,route_context()[2])):
+                            raise ValueError("Checkpoint or route authorization changed.")
+                        from trade_save_guard import ensure_no_trade
+                        ensure_no_trade()
+                        if cloud_hunt_block_reason(profile.path):raise ValueError("Cloud save guard blocked retry.")
+                        original_log=result["log"]
+                        retry_log=original_log.parent/"hunt-alternate-axis.log"
+                        if out.exists() or retry_log.exists():raise ValueError("Retry evidence already exists.")
+                        log=open(retry_log,"xb")
+                        try:
+                            process=subprocess.Popen(retry,stdout=log,stderr=subprocess.STDOUT,cwd=Path(retry[0]).parent,
+                                                     creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+                        except Exception:
+                            log.close()
+                            raise
+                        for key in ("last_line","pool_line","progress","metrics","replay_line","meter","usage","next_meter"):
+                            result.pop(key,None)
+                        result.update(args=retry,out=out,log=retry_log,log_cursor=HuntLogCursor(),calibration_retried=True)
+                        progress_value.set(0)
+                        metrics_text.set("Retrying native calibration on alternate movement axis.")
+                        status.set("First calibration failed. Retrying safely from the same checkpoint; original game unchanged.")
+                        win.after(250,poll)
+                        return
+                    except Exception as exc:
+                        status.set("Calibration retry stopped: "+str(exc)+". Original game unchanged.")
+                        return
+                status.set(("Both movement axes failed calibration. " if result.get("calibration_retried") else "Calibration could not be verified. ")+"No game changes or capture attempted. Close, move to open grass, save, and retry after reviewing the queue. Logs: "+str(result["log"].parent))
                 return
             if process.returncode!=0:
                 run.configure(state="normal")
@@ -1118,7 +1166,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 return
             if not (result["out"]/"verification.txt").is_file():
                 from intelligent_hunt import search_exhausted
-                if queue_run is not None and search_exhausted(summary,process.returncode):
+                if queue_run is not None and search_exhausted(summary,process.returncode,direct=route_direct):
                     try:
                         queue.transition(queue_job,"pending","Search limit: "+summary[:300])
                         queue_deferred=True
@@ -1620,7 +1668,7 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         if not order:raise ValueError("No eligible shiny competitive jobs in this route. Disable Direct RNG or add shiny jobs." if direct else "No queued Pokémon available in this route.")
         skipped=sum(j["state"]=="pending" and j["id"] not in local for j in jobs)
         ineligible=len(local)-len(order)
-        detail=(f"Direct RNG (manipulated, not natural): {ineligible} incompatible local jobs will be retained unchanged. Every target is independently checked before loading, caught with balls and saved/checked before the next job. " if direct else "")
+        detail=(f"Direct RNG (manipulated, not natural): {ineligible} incompatible local jobs will be retained unchanged. One alternate movement-axis calibration retry is allowed from the same checkpoint. Every target is independently checked before loading, caught with balls and saved/checked before the next job. " if direct else "")
         if not messagebox.askyesno("Run competitive queue",f"{label}: run {len(order)} local jobs, skip {skipped} unavailable entries (retained). "+detail+"Each hunt uses its own saved limits. No-match limits are deferred; capture or save failures stop the run. Keep this PC awake and plugged in.",parent=self.window):return
         session={"profile":context.profile,"emulator":context.emulator,"map":key,"remaining":list(order),"presets":{j["id"]:j["preset"] for j in jobs if j["id"] in order},"caught":[],"deferred":[],"skipped":skipped,"direct":direct,"ineligible":ineligible}
         work_queue.put_nowait(lambda:continue_route_run(self.window,self.queue,session))

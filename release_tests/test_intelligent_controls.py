@@ -52,6 +52,19 @@ class Controls(unittest.TestCase):
             with self.assertRaises(ValueError):gui.validate_direct_request("wild",**{**opts,**change})
         self.assertIn("--wild-direct",command("engine","rom","state","out","wild",direct=True))
         self.assertNotIn("--wild-direct",command("engine","rom","state","out","wild"))
+        from intelligent_hunt import search_exhausted
+        failure="WILD_TARGET_SUMMARY status=SKIPPED reason=calibration_gate"
+        args=command("engine","rom","state","out","wild",direct=True)
+        retry=gui.calibration_retry_args(args,failure,2,False,"alternate")
+        self.assertIsNotNone(retry)
+        self.assertEqual(retry[retry.index("--wild-axis")+1],"1")
+        self.assertEqual(retry[retry.index("--target-output-dir")+1],"alternate")
+        self.assertEqual(args[args.index("--wild-axis")+1],"0")
+        self.assertIsNone(gui.calibration_retry_args(args,failure,2,True,"alternate"))
+        self.assertIsNone(gui.calibration_retry_args(args,failure,1,False,"alternate"))
+        self.assertFalse(search_exhausted(failure,2,direct=True))
+        self.assertTrue(search_exhausted("WILD_TARGET_SUMMARY status=NO_DIRECT_MATCH attempts=10",0,direct=True))
+        self.assertFalse(search_exhausted("WILD_TARGET_SUMMARY status=NO_DIRECT_MATCH attempts=10",0))
 
     def test_mode_specific_limit_migration(self):
         for name in gui.SEARCH_LIMIT_PRESETS:
