@@ -1,4 +1,4 @@
-"""Private preview launcher. Reads existing dependencies, never changes the installed app."""
+"""Private preview launcher. Repairs dependencies only in a preview-local venv."""
 from pathlib import Path
 import hashlib
 import json
@@ -6,9 +6,47 @@ import os
 import shutil
 import subprocess
 import sys
+import struct
 
 ROOT=Path(__file__).resolve().parent
-INSTALLED=Path(os.environ["LOCALAPPDATA"])/"Programs"/"PokeBotTurbo"
+INSTALLED=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"Programs"/"PokeBotTurbo"
+PRIVATE=ROOT/".preview-venv"
+PRIVATE_PYTHON=PRIVATE/"Scripts"/"python.exe"
+
+
+def private_environment():
+    return Path(sys.prefix).resolve()==PRIVATE.resolve() and sys.prefix!=sys.base_prefix
+
+
+def dependency_action(missing,in_private,private_exists,after_repair):
+    """Never install packages into the global or installed app environment."""
+    if after_repair and missing:raise RuntimeError("Packages still missing after private repair: "+", ".join(missing))
+    if not in_private and (private_exists or missing):return "private"
+    if missing:return "install"
+    return "ready"
+
+
+def private_child(*flags):
+    if not PRIVATE_PYTHON.is_file():raise RuntimeError("Preview Python environment is incomplete. Remove only .preview-venv and restart.")
+    env=os.environ.copy()
+    env.pop("PYTHONHOME",None);env.pop("PYTHONPATH",None)
+    env["PYTHONNOUSERSITE"]="1"
+    return subprocess.call([str(PRIVATE_PYTHON),"-X","utf8",str(Path(__file__).resolve()),*flags],cwd=ROOT,env=env)
+
+
+def repair_dependencies(requirements):
+    if not private_environment():raise RuntimeError("Dependency repair is restricted to the preview environment.")
+    print("Installing required packages into the preview-local environment. Internet access required.",flush=True)
+    log=ROOT/"preview-dependency-install.log"
+    env=os.environ.copy();env.pop("PYTHONHOME",None);env.pop("PYTHONPATH",None)
+    env["PYTHONNOUSERSITE"]="1";env["PIP_REQUIRE_VIRTUALENV"]="1"
+    # Use the existing requirement list as one resolver transaction, not 22 separate pip invocations.
+    with log.open("w",encoding="utf-8") as out:
+        cmd=[sys.executable,"-m","pip","--disable-pip-version-check","--no-input","install",*requirements]
+        rc=subprocess.call(cmd,cwd=ROOT,env=env,stdout=out,stderr=subprocess.STDOUT)
+    if rc:raise RuntimeError("Private dependency installation failed. Details: "+str(log))
+    # Re-exec for .pth startup hooks (pywin32 etc.).
+    return private_child("--after-private-repair")
 
 def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -77,6 +115,8 @@ def seed(name):
 def main():
     if ROOT.resolve()==INSTALLED.resolve() or INSTALLED.resolve() in ROOT.resolve().parents:
         raise RuntimeError("Extract this preview outside the existing installation.")
+    if os.name!="nt" or struct.calcsize("P")!=8 or not (sys.version_info.major==3 and 11<=sys.version_info.minor<=15):
+        raise RuntimeError("Preview requires a supported 64-bit Windows Python (3.11–3.15).")
     os.environ["PUGN_ISOLATED_PREVIEW"]="1"
     os.chdir(ROOT)
     for folder in ("profiles","roms"):
@@ -87,8 +127,13 @@ def main():
     from bootstrap_installed import missing_requirements
     from requirements import required_modules,get_requirements_hash
     missing=missing_requirements(required_modules)
-    if missing:
-        raise RuntimeError("Existing Python dependencies need repair: "+", ".join(missing)+"; this preview will not install them automatically.")
+    action=dependency_action(missing,private_environment(),PRIVATE_PYTHON.is_file(),"--after-private-repair" in sys.argv)
+    if action=="private":
+        if not PRIVATE_PYTHON.is_file():
+            print("Creating a private Python environment for this preview...",flush=True)
+            subprocess.check_call([sys.executable,"-m","venv",str(PRIVATE)],cwd=ROOT)
+        return private_child()
+    if action=="install":return repair_dependencies(required_modules)
     import mgba, win32api, PIL.ImageTk, sounddevice
     (ROOT/".last-requirements-check").write_text(get_requirements_hash(),encoding="utf-8")
     if not any((ROOT/"profiles").glob("*/metadata.yml")):

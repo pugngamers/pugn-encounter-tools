@@ -45,7 +45,7 @@ def build(out, modern, legacy, modern_license, legacy_license, pkhex=None, pkhex
             add_bundle(z,PREFIX,pokeldn_archive,pokeldn_source)
         z.write(ROOT/"engine3"/"preview_start.py",PREFIX+"preview_start.py")
         z.writestr(PREFIX+"Start-RNG-Integration.cmd",'@echo off\r\ncd /d "%~dp0"\r\npy -X utf8 preview_start.py\r\nif errorlevel 1 pause\r\n')
-        z.writestr(PREFIX+"README-RNG-Integration.txt","Private development preview. Extract into a NEW folder; do not overlay your installation. Run Start-RNG-Integration.cmd. Requires the existing verified local mGBA Python runtime and compatibility metadata; no automatic dependency installs. Optional local test profile import copies a hunt source snapshot and ROM only. Cloud sync is disabled, no signed update feed. Not for distribution; existing third-party review gate remains.\n")
+        z.writestr(PREFIX+"README-RNG-Integration.txt","Private development preview. Extract into a NEW folder; do not overlay your installation. Run Start-RNG-Integration.cmd. Requires the existing verified local mGBA Python runtime and compatibility metadata. Missing Python packages are installed automatically on first launch into a private .preview-venv folder (internet required); installed app and global Python packages remain unchanged. Optional local test profile import copies a hunt source snapshot and ROM only. Cloud sync is disabled, no signed update feed. Not for distribution; existing third-party review gate remains.\n")
     verify(out, expected, modern, legacy, pokeldn_archive is not None)
     print("PREVIEW_PACKAGE",out,hashlib.sha256(out.read_bytes()).hexdigest())
 
