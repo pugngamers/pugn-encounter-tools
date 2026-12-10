@@ -52,6 +52,7 @@ jobs:
       - run: python -m unittest discover -s release_tests -p test_preview_dependency_repair.py -v
       - run: python -m unittest discover -s release_tests -p test_receiver_flash.py -v
       - run: python -m unittest discover -s release_tests -p test_ally_ldn_preflight.py -v
+      - run: python -m unittest discover -s release_tests -p test_mtk_radio_link.py -v
       - run: python -m py_compile app/receiver_flash.py app/wireless_trade.py app/ally_ldn_preflight.py
       - run: python -m py_compile engine3/preview_start.py
       - run: python -m unittest discover -s release_tests -p test_handheld_ui.py -v
