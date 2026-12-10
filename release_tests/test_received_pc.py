@@ -38,6 +38,32 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(sum(collection_ids(after)[1].values()),1)
         with self.assertRaises(ValueError):stage_pc_record(before,mon(21),("Box 1 / 1",mon(20)[:80]))
         with self.assertRaises(ValueError):stage_pc_record(before,mon(),("Box 1 / 1",mon()[:80]))
+    def test_party_exchange(self):
+        # Construct a checksummed baseline with two healthy party members.
+        from turbo_common import _SECTION_SIZES
+        seeded,_,_=stage_pc_record(fixture(),mon())
+        seeded,_,_=stage_pc_record(seeded,mon(20))
+        _,secs=flash_sections(seeded)
+        pc=b"".join(secs[i] for i in range(5,14))
+        party=bytearray(secs[1])
+        struct.pack_into("<I",party,0x34,2)
+        for i in range(2):
+            start=0x38+i*100
+            party[start:start+80]=pc[4+i*80:4+(i+1)*80]
+            struct.pack_into("<H",party,start+86,15)
+        raw=bytearray(fixture())
+        raw[4096:4096+len(party)]=party
+        total=sum(x[0] for x in struct.iter_unpack("<I",party))&0xffffffff
+        struct.pack_into("<H",raw,4096+0xff6,((total>>16)+total)&0xffff)
+        before=bytes(raw)
+        after,box,slot=stage_pc_record(before,mon(21),("Party 1",mon()[:80]))
+        self.assertEqual((box,slot),(1,1))
+        _,s=flash_sections(after)
+        self.assertEqual(s[1][0x34],1)
+        self.assertEqual(s[1][0x38:0x38+100],party[0x38+100:0x38+200])
+        self.assertEqual(saved_exports(after,mon()[:8].hex()),[])
+        self.assertEqual(sum(collection_ids(after)[1].values()),2)
+        with self.assertRaises(ValueError):validate_destination(after,("Party 1",mon(20)[:80]))
     def test_wrap(self):
         after,_,_=stage_pc_record(fixture(0xffffffff),mon())
         self.assertEqual(flash_sections(after)[0],0)

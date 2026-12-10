@@ -130,9 +130,9 @@ class TradeProcess:
         try:
             if self.log_path.stat().st_size>8*1024*1024:return False
             text=self.log_path.read_text(encoding="utf-8",errors="replace")
-            confirmed=re.search(r"(?m)^\\[\\s*\\d+(?:\\.\\d+)?s\\] Trade confirmed\\.\\s*$",text)
-            done=re.search(r"(?m)^\\[done\\] trade 1 complete\\s*$",text)
-            closed=re.search(r"(?m)^\\[\\s*\\d+(?:\\.\\d+)?s\\] Link closed\\.\\s*$",text)
+            confirmed=re.search(r"(?m)^\[\s*\d+(?:\.\d+)?s\] Trade confirmed\.\s*$",text)
+            done=re.search(r"(?m)^\[done\] trade 1 complete\s*$",text)
+            closed=re.search(r"(?m)^\[\s*\d+(?:\.\d+)?s\] Link closed\.\s*$",text)
             return bool(confirmed and done and closed and confirmed.start()<done.start()<closed.start())
         except OSError:return False
     def finish(self):

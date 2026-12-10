@@ -22,7 +22,7 @@ def _plan(before, offer=None):
             raise ValueError("Invalid offered record")
         if 121<=struct.unpack_from("<H",expected,34)[0]<=132:
             raise ValueError("Remove held mail before a True Trade")
-        match=re.fullmatch(r"Box (\\d+) / (\\d+)",location)
+        match=re.fullmatch(r"Box (\d+) / (\d+)",location)
         if match:
             box,pos=map(int,match.groups())
             if not 1<=box<=14 or not 1<=pos<=30:
@@ -33,7 +33,7 @@ def _plan(before, offer=None):
             if decode_record(actual)!=expected:
                 raise ValueError("Offered PC slot changed")
         else:
-            match=re.fullmatch(r"Party (\\d+)",location)
+            match=re.fullmatch(r"Party (\d+)",location)
             count=party[0x34]
             if not match or not 1<=int(match.group(1))<=count<=6:
                 raise ValueError("Invalid party offer")
