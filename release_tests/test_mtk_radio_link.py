@@ -39,6 +39,15 @@ class RadioLinkTests(unittest.TestCase):
             decoder.feed(HELLO)
             with self.assertRaises(ValueError):decoder.feed(packet(r.RX,tap+FRAME))
 
+    def test_nekodrop_shared_memory_capabilities(self):
+        for cap in (0,r.CAP_SHM_GLOBAL,r.CAP_SHM_LOCAL):
+            decoder=r.ReceiveDecoder()
+            hello=packet(r.HELLO,struct.pack("<IBBBB",3,6,20,cap,0))
+            self.assertEqual(decoder.feed(hello+RX),[(r.HELLO,r.RadioHello(3,6,20,cap)),(r.RX,(TAP,FRAME))])
+        for flags in ((4,0),(0,1)):
+            with self.assertRaises(ValueError):
+                r.ReceiveDecoder().feed(packet(r.HELLO,struct.pack("<IBBBB",3,6,20,*flags)))
+
     def test_repeated_hello(self):
         decoder=r.ReceiveDecoder()
         decoder.feed(HELLO)

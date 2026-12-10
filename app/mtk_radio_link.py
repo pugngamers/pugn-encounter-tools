@@ -2,12 +2,18 @@
 
 Protocol reference: src/common/radio_link.h (MIT), YiHoooong/mtkradio
 commit 6d3e66bce5fe2561b13fdbf4e2d259acec5a3a8e.
+NekoDrop 2.9.5 source b8173a9ac5766c9a1c46d295ccb93404c7dcbef2,
+iwxradio/src/radio_shm.h: HELLO byte 6 advertises optional SHM capability.
+This codec never opens SHM or marks client_ready; pipe fallback only.
 No pipe opening, device ownership, driver changes or RF I/O.
 """
 import struct
 from dataclasses import dataclass
 
 VERSION=3
+CAP_SHM_GLOBAL=1
+CAP_SHM_LOCAL=2
+KNOWN_CAPABILITIES=CAP_SHM_GLOBAL | CAP_SHM_LOCAL
 MAX_PAYLOAD=16384
 HEADER=struct.Struct("<HHI")
 HELLO=1
@@ -23,14 +29,15 @@ class RadioHello:
     version:int
     channel:int
     width_mhz:int
+    capabilities:int=0
 
 def parse_hello(payload):
     if len(payload)!=8:
         raise ValueError("Invalid radio HELLO length")
     version,channel,width,r1,r2=struct.unpack("<IBBBB",payload)
-    if version!=VERSION or r1 or r2 or not 1<=channel<=196 or width not in (20,40,80):
+    if version!=VERSION or (r1 & ~KNOWN_CAPABILITIES) or r2 or not 1<=channel<=196 or width not in (20,40,80):
         raise ValueError("Unsupported radio HELLO")
-    return RadioHello(version,channel,width)
+    return RadioHello(version,channel,width,r1)
 
 def split_radiotap(payload):
     """Separate the opaque radiotap metadata and 802.11 frame; no RX interpretation."""
