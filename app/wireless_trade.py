@@ -94,7 +94,7 @@ def archive_received(folder,source,checker):
         raise ValueError("Invalid or same-identity received record.")
     from turbo_common import collection_ids, atomic_json
     _, ids=collection_ids(baseline)
-    if ids[raw[:8].hex()]:
+    if ids.get(raw[:8].hex(),0):
         raise ValueError("Received identity already exists in baseline; review manually.")
     target=folder/"received.pk3"
     if target.exists():
@@ -122,11 +122,11 @@ def open_dialog(parent):
     from trade_save_guard import ensure_no_trade
     from responsive_ui import Sheet
     from turbo_worker import ACTIVE
-    from intelligent_hunt import crc32,rom_hunt_modes
+    from intelligent_hunt import rom_hunt_modes
     try:
         if ACTIVE or context.bot_mode!="Manual" or get_game_state()!=GameState.OVERWORLD:
             raise ValueError("Use one local profile in Manual mode in the overworld.")
-        if not rom_hunt_modes(crc32(Path(context.profile.rom.file).read_bytes())):
+        if not rom_hunt_modes(Path(context.profile.rom.file).read_bytes()):
             raise ValueError("Unsupported ROM revision.")
         ensure_no_trade()
         profile, emulator=context.profile,context.emulator
@@ -180,6 +180,7 @@ def open_dialog(parent):
         status=sheet.label("Select one Pokémon to prepare a verified file.",section=True,pady=5)
         def prepare():
             try:
+                if running():raise ValueError("Close the reference app before preparing another offer.")
                 selected=tree.selection()
                 if len(selected)!=1:raise ValueError("Select exactly one Pokémon.")
                 if context.profile is not profile or context.emulator is not emulator or snapshot(profile,emulator)!=before:
