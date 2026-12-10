@@ -1,0 +1,25 @@
+name: PugN Linux native reference trial syntax
+on:
+  push:
+    branches: [feature/3.1-local-wireless]
+    paths:
+      - 'integrations/mtk_radio_helper/native-linux-trial.sh'
+      - '.github/workflows/mtk-linux-reference-trial.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  syntax:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash -n integrations/mtk_radio_helper/native-linux-trial.sh
+      - name: Confirm non-live host refused
+        run: |
+          set +e
+          bash integrations/mtk_radio_helper/native-linux-trial.sh
+          code=$?
+          set -e
+          test "$code" -eq 2
