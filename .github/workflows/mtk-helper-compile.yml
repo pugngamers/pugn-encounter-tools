@@ -82,8 +82,15 @@ jobs:
           $errors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path integrations/mtk_radio_helper/Verify-AllyRadioBackup.ps1).Path, [ref]$tokens, [ref]$errors)
           if ($errors.Count) { throw ($errors | Out-String) }
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path integrations/mtk_radio_helper/Check-AllyBenchReadiness.ps1).Path, [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
       - uses: actions/upload-artifact@v4
         with:
           name: PugN-AllyX-Backup-Audit
           path: integrations/mtk_radio_helper/Verify-AllyRadioBackup.ps1
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PugN-AllyX-Deployment-Audit
+          path: integrations/mtk_radio_helper/Check-AllyBenchReadiness.ps1
           retention-days: 7

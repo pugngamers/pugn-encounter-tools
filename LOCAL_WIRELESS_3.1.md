@@ -118,3 +118,6 @@ Added GPL-2.0-only PugNPackageTrust, RSA-PSS/SHA256 detached signature over doma
 
 ## Supervised session composition and signing tool
 Added trust/preflight/journal gated session integration and fixture tests, offline signing CLI matching RSA-PSS verifier, and off-bus log evidence preservation. Still requires a separately provisioned publisher key and reviewed protected runtime, actual independent recovery of an interrupted hardware lease, and physical entrypoint. No release or hardware test is authorized. Do not ask maintainer to rerun prior diagnostics.
+
+## Deployment readiness audit
+31548c1 privileged helper and USB diagnostics passed; preview still running when checked. Added read-only host audit for actual installed runtime, original driver catalog status, official v2.9.5 installer digest, firmware hashes and recovery prerequisites. Only file hashes/status and booleans are reported; no network identifiers or secrets. This is a new deployment prerequisite, not a repeated backup integrity or synthetic pipe test. Upstream restore.ps1 force-kills radio processes and removes driver packages; it must not be invoked as an automatic recovery path after an uncertain DMA shutdown. No hardware launch authorization or signed runtime is available. Actual manual handshake remains blocked on trusted staging and safe private recovery conditions.
