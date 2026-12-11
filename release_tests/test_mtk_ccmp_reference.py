@@ -177,15 +177,24 @@ class ComposedRadioTests(unittest.TestCase):
         self.assertEqual(s.state,"associated_unverified")
         s.feed(self.tx_events(5001),2.6)
 
+    def authorize(self,s):
+        self.assertEqual(s.state,"fixture_control")
+        s.send_control(b"request",3.01)
+        s.feed(self.tx_events(5002),3.02)
+        reply=LDNKeyEpochTests().downlink(STA,PEER,bytes.fromhex("88b7"),b"reply",1,0)
+        self.assertEqual(s.feed(self.rx(reply),3.03),[("control",PEER,b"reply")])
+        s.authorize_fixture(3.04)
+        self.assertEqual(s.state,"fixture_data")
+
     def test_full_offline_transcript(self):
         s=self.session()
         self.join(s)
         s.install_fixture_key(KEY,1,3)
-        self.assertEqual(s.state,"fixture_data")
+        self.authorize(s)
         tx=s.send_ethernet(OTHER+STA+bytes.fromhex("0800")+b"test",3.1)
         self.assertEqual(tx[16:38],UPLINK[:22])
-        self.assertEqual(tx[40:],UPLINK[24:])
-        s.feed(self.tx_events(5002),3.15)
+        self.assertEqual(tx[40:48],bytes.fromhex("0200002000000000"))
+        s.feed(self.tx_events(5003),3.15)
         self.assertEqual(s.feed(self.rx(DOWN9),3.2),[STA+OTHER+bytes.fromhex("0800")+b"test"])
         self.assertEqual(s.feed(self.rx(DOWN9),3.3),[])
         self.assertEqual(s.feed(self.rx(DOWN10[:-1]+bytes([DOWN10[-1]^1])),3.4),[])
@@ -206,6 +215,22 @@ class ComposedRadioTests(unittest.TestCase):
         with self.assertRaises(ValueError):s.install_fixture_key(KEY,1,3.1)
         self.assertTrue(s.bridge.ccmp.closed)
 
+    def test_control_and_authorization_gate(self):
+        for action in ("authorize_without_control","data_before_authorization","control_tx_unresolved"):
+            s=self.session()
+            self.join(s)
+            s.install_fixture_key(KEY,1,3)
+            with self.assertRaises(ValueError):
+                if action=="authorize_without_control":s.authorize_fixture(3.1)
+                elif action=="data_before_authorization":s.send_ethernet(OTHER+STA+bytes.fromhex("0800")+b"x",3.1)
+                else:
+                    s.send_control(b"request",3.1)
+                    reply=LDNKeyEpochTests().downlink(STA,PEER,bytes.fromhex("88b7"),b"reply",1,0)
+                    s.feed(self.rx(reply),3.2)
+                    s.authorize_fixture(3.3)
+            self.assertEqual(s.state,"failed")
+            self.assertTrue(s.epoch.direct.closed and s.epoch.group.closed)
+
     def test_prior_tx_completion_required(self):
         s=self.session()
         self.tune(s)
@@ -220,10 +245,11 @@ class ComposedRadioTests(unittest.TestCase):
             s=self.session()
             self.join(s)
             s.install_fixture_key(KEY,1,3)
+            self.authorize(s)
             frame=OTHER+STA+bytes.fromhex("0800")+b"test"
             s.send_ethernet(frame,3.1)
             with self.assertRaises(ValueError):
-                if action=="failure":s.feed(self.tx_events(5002,False),3.2)
+                if action=="failure":s.feed(self.tx_events(5003,False),3.2)
                 elif action=="timeout":s.feed(b"",5.1)
                 elif action=="disconnect":s.feed(self.rx(self.response(12,struct.pack("<H",3))),3.2)
                 elif action=="overlap":s.send_ethernet(frame,3.2)
@@ -286,6 +312,9 @@ class LDNKeyEpochTests(unittest.TestCase):
         with self.assertRaises(ValueError):e.decode(wrong)
         frame=self.downlink(broadcast,OTHER,arp,b"arp",7,1)
         self.assertEqual(e.decode(frame),("ethernet",broadcast+OTHER+arp+b"arp"))
+        # Same key/transmitter/TID means the key slot alone cannot separate replay domains.
+        with self.assertRaises(ValueError):e.decode(self.downlink(STA,OTHER,arp,b"x",7,0))
+        self.assertEqual(e.decode(self.downlink(STA,OTHER,arp,b"x",8,0)),("ethernet",STA+OTHER+arp+b"x"))
         with self.assertRaises(ValueError):e.decode(frame)
         with self.assertRaises(ValueError):e.decode(self.downlink(STA,OTHER,arp,b"x",8,1))
         with self.assertRaises(ValueError):e.group.encode_station_data(OTHER,b"x")
