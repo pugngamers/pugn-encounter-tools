@@ -20,3 +20,20 @@ jobs:
         run: cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -o /tmp/pugn-kmdf-fixtures integrations/mtk_kmdf/test_plan_lifecycle.c
       - name: Run bounded hardware-free fixtures
         run: timeout 15s /tmp/pugn-kmdf-fixtures
+
+  wdk-compile:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restore pinned official WDK headers
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Windows.WDK.x64 -Version 10.0.26100.6584 -Source https://api.nuget.org/v3/index.json -IgnoreDependencies -OutputDirectory "$env:RUNNER_TEMP/pugn-wdk" -NonInteractive
+          if ($LASTEXITCODE -ne 0) { throw 'WDK restore failed' }
+      - name: Compile real kernel allocation and storage objects
+        shell: pwsh
+        run: ./integrations/mtk_kmdf/Compile-Objects.ps1 -PackageRoot "$env:RUNNER_TEMP/pugn-wdk"
+      # No linking, INF, signing, device access or artifact upload.

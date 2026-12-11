@@ -47,13 +47,13 @@ static inline int PugNMaySubmit(const PugNLifecycle *s) {
 }
 static inline int PugNBeginStop(PugNLifecycle *s, enum PugNStopReason reason) {
     if (reason<PugnNormalStop || reason>PugnRemoved) return 0;
-    if (s->phase!=PugnPrepared && s->phase!=PugnPublishing &&
-        s->phase!=PugnActive && s->phase!=PugnStopping) return 0;
-    /* Removal during stop invalidates prior in-flight evidence. No rebind.
+    /* Removal invalidates even previously completed stop evidence.
      * Physical removal handling still belongs to the future PnP driver. */
     if (reason==PugnRemoved) {
         s->reason=reason; s->phase=PugnFault; return 0;
     }
+    if (s->phase!=PugnPrepared && s->phase!=PugnPublishing &&
+        s->phase!=PugnActive && s->phase!=PugnStopping) return 0;
     if (s->phase==PugnStopping) return 0;
     s->reason=reason;
     s->phase=PugnStopping;

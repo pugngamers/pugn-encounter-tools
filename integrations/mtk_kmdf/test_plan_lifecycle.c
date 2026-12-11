@@ -72,6 +72,11 @@ int main(void) {
       assert(PugNBeginStop(&s,PugnClientLost));
       assert(!PugNBeginStop(&s,PugnRemoved));
       assert(!PugNCompleteStop(&s,&e) && s.phase==PugnFault); }
-    printf("PASS: %u allocation failure positions, 160 stop cases, removal during stop\n",PUGN_LAYOUT_OBJECTS);
+    { PugNLifecycle s={0}; PugNStopEvidence e={1,1,1,1,1};
+      assert(PugNPreparedReady(&s,1)); assert(PugNBeginPublication(&s));
+      assert(PugNBeginStop(&s,PugnNormalStop)); assert(PugNCompleteStop(&s,&e));
+      assert(PugNHasCleanStop(&s)); assert(!PugNBeginStop(&s,PugnRemoved));
+      assert(!PugNHasCleanStop(&s) && s.phase==PugnFault); }
+    printf("PASS: %u allocation failure positions, 160 stop cases, removal during and after stop\n",PUGN_LAYOUT_OBJECTS);
     return 0;
 }
