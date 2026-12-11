@@ -41,6 +41,7 @@ jobs:
           Copy-Item integrations/mtk_radio_helper/PugNRawPipe.cs upstream-nekodrop/app/service/
           Copy-Item integrations/mtk_radio_helper/PugNDeploymentGate.cs upstream-nekodrop/app/service/
           Copy-Item integrations/mtk_radio_helper/PugNDriverBackup.cs upstream-nekodrop/app/service/
+          Copy-Item integrations/mtk_radio_helper/PugNBenchCoordinator.cs upstream-nekodrop/app/service/
           # Isolate experimental service settings from the installed NekoDrop service.
           $config = 'upstream-nekodrop/app/service/Config.cs'
           $cfg = Get-Content -LiteralPath $config -Raw
@@ -48,9 +49,9 @@ jobs:
           if (-not $cfg.Contains($old)) { throw 'Pinned config anchor missing' }
           [IO.File]::WriteAllText((Resolve-Path $config).Path, $cfg.Replace($old, $old.Replace('"nekodrop"', '"PugN-MT7922-Bench"')))
           Copy-Item integrations/mtk_radio_helper/LocalBench.Program.cs.in upstream-nekodrop/app/service/Program.cs -Force
-          dotnet build upstream-nekodrop/app/service/NekoDrop.Service.csproj -c Release
+          dotnet build upstream-nekodrop/app/service/NekoDrop.Service.csproj -c Release -p:AssemblyName=PugNBenchHelper
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $dll = Get-ChildItem upstream-nekodrop/app/service/bin/Release -Filter NekoDropService.dll -Recurse | Select-Object -First 1
+          $dll = Get-ChildItem upstream-nekodrop/app/service/bin/Release -Filter PugNBenchHelper.dll -Recurse | Select-Object -First 1
           if (-not $dll) { throw 'Compiled policy test assembly missing' }
           dotnet $dll.FullName --pugn-selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

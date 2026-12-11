@@ -19,7 +19,7 @@ public sealed partial class Supervisor
     // failures independently. This prototype is intentionally not callable
     // by the stock service or production PokeBot. No Supervisor.Dispose after
     // an ambiguous shutdown: it could attempt another driver bind.
-    internal PugNBenchResult PugNBench(string expectedInf, string verifiedBackupFolder)
+    internal PugNBenchResult PugNBench(string expectedInf, string verifiedBackupFolder, CancellationToken supervisorLifetime)
     {
         if (!WindowsIdentity.GetCurrent().IsSystem)
             throw new InvalidOperationException("Dedicated LocalSystem helper required");
@@ -29,12 +29,13 @@ public sealed partial class Supervisor
         if (!mutex.WaitOne(0)) throw new InvalidOperationException("Radio lease already held");
         try
         {
-            return PugNBenchLocked(expectedInf, verifiedBackupFolder);
+            supervisorLifetime.ThrowIfCancellationRequested();
+            return PugNBenchLocked(expectedInf, verifiedBackupFolder, supervisorLifetime);
         }
         finally { mutex.ReleaseMutex(); }
     }
 
-    PugNBenchResult PugNBenchLocked(string expectedInf, string verifiedBackupFolder)
+    PugNBenchResult PugNBenchLocked(string expectedInf, string verifiedBackupFolder, CancellationToken supervisorLifetime)
     {
         using var bios = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS");
         var maker = bios?.GetValue("SystemManufacturer") as string ?? "";
@@ -86,6 +87,7 @@ public sealed partial class Supervisor
             };
             ServiceConfig.WriteSecureAtomic(latch, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(entry));
         }
+        supervisorLifetime.ThrowIfCancellationRequested();
         Record("acquisition_pending");
         bool hello = false, clean = true, restored = false, connected = false;
         bool launchAttempted = false, proxyConfirmed = false;
@@ -103,11 +105,13 @@ public sealed partial class Supervisor
         {
             _wanted = true;
             _cfg.Mode = NetMode.OnDemand;
+            supervisorLifetime.ThrowIfCancellationRequested();
             TakeCard(card); // Bench-only upstream overlay, exact identity, no implicit rebind.
             if (Card.Find(card.InstanceId) is not { Started: true } taken || !Card.TakenByProxy(taken))
                 throw new InvalidOperationException("Register proxy did not start");
             proxyConfirmed=true;
             Record("proxy_bound");
+            supervisorLifetime.ThrowIfCancellationRequested();
             // No AWDL process or concurrent station is started. This is the
             // physical HELLO prototype, not a Nintendo frame transmitter.
             // Register the Process object before starting it, so an exception
@@ -122,6 +126,7 @@ public sealed partial class Supervisor
                 "--firmware", firmware, "--pugn-ldn-passive", "--no-block-ack", "--run-for", "30" })
                 startInfo.ArgumentList.Add(arg);
             child = _radio = new Process { StartInfo = startInfo };
+            supervisorLifetime.ThrowIfCancellationRequested();
             Record("launch_pending");
             launchAttempted = true;
             if (!child.Start()) throw new InvalidOperationException("Radio launch not confirmed");
@@ -132,7 +137,8 @@ public sealed partial class Supervisor
             child.BeginErrorReadLine();
             // First physical milestone: isolated pipe and driver-reported
             // channel transitions, with raw TX rejected by the daemon.
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(24));
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(supervisorLifetime);
+            deadline.CancelAfter(TimeSpan.FromSeconds(24));
             using (var link = PugNRawPipe.ConnectAsync(child,deadline.Token).GetAwaiter().GetResult())
             {
                 if (link.InitialChannel!=6) throw new IOException("Unexpected initial channel");

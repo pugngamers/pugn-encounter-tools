@@ -50,7 +50,7 @@ if ($LASTEXITCODE -ne 0 -or $actual -ne $rev) { throw 'Upstream revision mismatc
 $service = Join-Path $source 'app\service'
 $extensions = @('Supervisor.PugNBench.cs','PugNBenchPolicy.cs','PugNRecoveryGuard.cs',
     'PugNRestorationVerifier.cs','PugNPackageTrust.cs','PugNSupervisedSession.cs',
-    'PugNRawPipe.cs','PugNDeploymentGate.cs','PugNDriverBackup.cs')
+    'PugNRawPipe.cs','PugNDeploymentGate.cs','PugNDriverBackup.cs','PugNBenchCoordinator.cs')
 foreach ($name in $extensions) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $service }
 $config = Join-Path $service 'Config.cs'
 $cfg = [IO.File]::ReadAllText($config)
@@ -62,7 +62,7 @@ if ($cfg.IndexOf($old) -lt 0 -or $cfg.IndexOf($old) -ne $cfg.LastIndexOf($old)) 
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LocalBench.Program.cs.in') -Destination (Join-Path $service 'Program.cs') -Force
 Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'patch_helper_reference.py'),(Join-Path $service 'Supervisor.Launch.cs'))
 Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'patch_raw_reference.py'),(Join-Path $source 'mtkradio\src\mtk_main.cpp'))
-Invoke-Checked 'dotnet' @('publish',(Join-Path $service 'NekoDrop.Service.csproj'),'-c','Release','-r','win-x64','--self-contained','false','-o',$candidate)
+Invoke-Checked 'dotnet' @('publish',(Join-Path $service 'NekoDrop.Service.csproj'),'-c','Release','-r','win-x64','--self-contained','false','-p:AssemblyName=PugNBenchHelper','-o',$candidate)
 Invoke-Checked 'cmake' @('-S',(Join-Path $source 'mtkradio'),'-B',$build,'-G',$generator,'-A','x64')
 Invoke-Checked 'cmake' @('--build',$build,'--config','Release','--target','nekodrop-radio-mtk')
 $radio = Join-Path $candidate 'radio'
