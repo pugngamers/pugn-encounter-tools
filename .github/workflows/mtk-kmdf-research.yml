@@ -31,7 +31,7 @@ jobs:
       - name: Restore pinned official WDK headers
         shell: pwsh
         run: |
-          nuget install Microsoft.Windows.WDK.x64 -Version 10.0.26100.6584 -Source https://api.nuget.org/v3/index.json -IgnoreDependencies -OutputDirectory "$env:RUNNER_TEMP/pugn-wdk" -NonInteractive
+          nuget install Microsoft.Windows.WDK.x64 -Version 10.0.26100.6584 -Source https://api.nuget.org/v3/index.json -OutputDirectory "$env:RUNNER_TEMP/pugn-wdk" -NonInteractive
           if ($LASTEXITCODE -ne 0) { throw 'WDK restore failed' }
       - name: Compile real kernel allocation and storage objects
         shell: pwsh
