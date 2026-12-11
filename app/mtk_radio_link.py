@@ -23,6 +23,7 @@ TX=3
 SET_CHANNEL=4
 SET_BSSID_FILTER=5
 SET_ADDRESS=6
+CHANNEL_RESULT=0x104  # Private raw-reference extension, not stock MTKRadio.
 KINDS=frozenset((HELLO,RX,TX,SET_CHANNEL,SET_BSSID_FILTER,SET_ADDRESS))
 
 @dataclass(frozen=True)
@@ -32,6 +33,26 @@ class RadioHello:
     width_mhz:int
     capabilities:int=0
     raw_reference:bool=False
+
+@dataclass(frozen=True)
+class ChannelResult:
+    requested:int
+    reported:int
+    width_mhz:int
+    driver_ok:bool
+
+
+def parse_channel_result(payload):
+    """Driver-reported tuning outcome, never independent RF confirmation."""
+    if len(payload)!=4:
+        raise ValueError("Invalid channel result length")
+    requested,reported,width,status=payload
+    if not 1<=requested<=11 or status not in (0,1):
+        raise ValueError("Invalid channel result")
+    if status and (requested!=reported or width!=20):
+        raise ValueError("Inconsistent successful channel result")
+    return ChannelResult(requested,reported,width,bool(status))
+
 
 def parse_hello(payload, *, require_raw=False):
     if len(payload)!=8:
@@ -67,7 +88,8 @@ def split_radiotap(payload):
 class ReceiveDecoder:
     """Bounded decoder for daemon-to-client messages, including partial reads.
 
-    First message must be HELLO, later messages must be RX.
+    First message must be HELLO, later messages must be RX or (raw only)
+    a channel result.
     A protocol error poisons the decoder; reconnect rather than resynchronize.
     """
     def __init__(self, *, require_raw=False):
@@ -90,12 +112,13 @@ class ReceiveDecoder:
                     if len(self.pending)<HEADER.size:
                         break
                 kind,reserved,length=HEADER.unpack_from(self.pending)
-                if reserved or length>MAX_PAYLOAD or kind not in (HELLO,RX):
+                if reserved or length>MAX_PAYLOAD or kind not in ((HELLO,RX,CHANNEL_RESULT) if self.require_raw else (HELLO,RX)):
                     raise ValueError("Invalid daemon message header")
                 if self.hello is None and (kind!=HELLO or length!=8):
                     raise ValueError("Expected radio HELLO")
-                if self.hello is not None and (kind!=RX or length<10):
-                    raise ValueError("Expected radio RX")
+                if self.hello is not None and not ((kind==RX and length>=10) or
+                                                   (self.require_raw and kind==CHANNEL_RESULT and length==4)):
+                    raise ValueError("Expected radio RX or raw channel result")
                 n=min(HEADER.size+length-len(self.pending),len(view)-pos)
                 self.pending.extend(view[pos:pos+n]);pos+=n
                 if len(self.pending)<HEADER.size+length:
@@ -105,6 +128,8 @@ class ReceiveDecoder:
                 if kind==HELLO:
                     self.hello=parse_hello(payload,require_raw=self.require_raw)
                     messages.append((kind,self.hello))
+                elif kind==CHANNEL_RESULT:
+                    messages.append((kind,parse_channel_result(payload)))
                 else:
                     messages.append((kind,split_radiotap(payload)))
         except ValueError:
