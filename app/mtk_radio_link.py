@@ -187,3 +187,98 @@ def inspect_raw_capture(payload, expected_channel):
         "reported_includes_fcs": None if flags is None else bool(flags & 0x10),
         "mpdu": frame,
     }
+
+
+class RawTuningSession:
+    """Offline pre-TX state machine. No live transport or trade authorization.
+
+    A caller supplies monotonic timestamps. One outstanding tune request is
+    allowed, with a bounded deadline. The driver result is not an RF test.
+    Frames during a tune are discarded, never attributed to the new channel.
+    """
+    def __init__(self):
+        self.decoder=ReceiveDecoder(require_raw=True)
+        self.state="await_hello"
+        self.channel=None
+        self.requested=None
+        self.deadline=None
+        self.last_time=None
+
+    def _fail(self, reason):
+        self.state="failed"
+        self.requested=None
+        self.deadline=None
+        raise ValueError(reason)
+
+    def _time(self, now):
+        import math
+        if self.state in ("failed","closed"):
+            raise ValueError("Raw session is not usable")
+        if type(now) not in (int,float) or not math.isfinite(now) or now<0:
+            self._fail("Invalid monotonic timestamp")
+        if self.last_time is not None and now<self.last_time:
+            self._fail("Monotonic timestamp regressed")
+        self.last_time=now
+        if self.deadline is not None and now>=self.deadline:
+            self._fail("Channel result timed out")
+
+    def begin_tune(self, channel, now, timeout=2.0):
+        """Record an intended request; never send it to a radio."""
+        self._time(now)
+        if self.state!="idle":
+            self._fail("No new tune allowed in current state")
+        if type(channel) is not int or not 1<=channel<=11:
+            self._fail("Invalid raw channel")
+        import math
+        if type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0<timeout<=5:
+            self._fail("Invalid tune timeout")
+        self.requested=channel
+        self.deadline=now+timeout
+        self.state="tuning"
+
+    def tick(self, now):
+        self._time(now)
+
+    def feed(self, chunk, now):
+        self._time(now)
+        accepted=[]
+        try:
+            for kind,value in self.decoder.feed(chunk):
+                if kind==HELLO:
+                    if self.state!="await_hello":
+                        self._fail("Unexpected raw HELLO")
+                    self.channel=value.channel
+                    self.state="idle"
+                elif kind==CHANNEL_RESULT:
+                    if self.state!="tuning" or value.requested!=self.requested or not value.driver_ok:
+                        self._fail("Unsolicited, mismatched or failed tune")
+                    self.channel=value.reported
+                    self.requested=None
+                    self.deadline=None
+                    self.state="idle"
+                elif kind==RX and self.state=="idle":
+                    evidence=inspect_raw_capture(value[0]+value[1],self.channel)
+                    if evidence["reported_channel_matches"] is True and evidence["reported_bad_fcs"] is not True:
+                        accepted.append(evidence)
+        except ValueError:
+            self.state="failed"
+            self.requested=None
+            self.deadline=None
+            raise
+        return accepted
+
+    def close(self):
+        if self.state=="closed":
+            return
+        if self.state=="failed":
+            raise ValueError("Raw session failed")
+        try:
+            self.decoder.finish()
+            if self.state!="idle":
+                self._fail("Raw session closed during unresolved operation")
+        except ValueError:
+            self.state="failed"
+            self.requested=None
+            self.deadline=None
+            raise
+        self.state="closed"
