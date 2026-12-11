@@ -307,4 +307,41 @@ class RadioLinkTests(unittest.TestCase):
         self.assertEqual(evidence["mpdu"],frame)
         self.assertFalse(r.inspect_raw_capture(tap+frame,1)["reported_channel_matches"])
 
+
+    def test_raw_tx_evidence_decode_and_track(self):
+        raw=packet(r.HELLO,struct.pack("<IBBBB",3,6,20,0,r.RAW_REFERENCE_MARKER))
+        submitted=packet(r.TX_RESULT,struct.pack("<HBBBB",5000,0,1,0,0))
+        completed=packet(r.TX_RESULT,struct.pack("<HBBBB",5000,1,1,2,0))
+        d=r.ReceiveDecoder(require_raw=True)
+        d.feed(raw)
+        self.assertEqual(d.feed(submitted[:9]),[])
+        events=d.feed(submitted[9:]+completed)
+        self.assertEqual(len(events),2)
+        tracker=r.TxEvidenceTracker()
+        tracker.begin(0)
+        self.assertIsNone(tracker.observe(events[0][1],0.1))
+        self.assertEqual(tracker.observe(events[1][1],0.2).tries,2)
+        tracker.finish()
+        tracker.begin(1)
+        with self.assertRaises(ValueError):tracker.observe(events[0][1],1.1)
+
+    def test_raw_tx_evidence_fail_closed(self):
+        for operation in ("early","wrong","failure","timeout","eof","overlap"):
+            tracker=r.TxEvidenceTracker()
+            tracker.begin(0)
+            submit=r.TxResult(5000,0,True,0)
+            complete=r.TxResult(5000,1,True,1)
+            with self.assertRaises(ValueError):
+                if operation=="early":tracker.observe(complete,0.1)
+                else:
+                    tracker.observe(submit,0.1)
+                    if operation=="wrong":tracker.observe(r.TxResult(5001,1,True,1),0.2)
+                    elif operation=="failure":tracker.observe(r.TxResult(5000,1,False,15),0.2)
+                    elif operation=="timeout":tracker.tick(2.1)
+                    elif operation=="eof":tracker.finish()
+                    else:tracker.begin(0.2)
+            self.assertEqual(tracker.state,"failed")
+        for values in ((0,0,1,0,0),(8192,0,1,0,0),(5000,2,1,0,0),(5000,0,0,0,0),(5000,0,1,1,0),(5000,1,1,1,1)):
+            with self.assertRaises(ValueError):r.parse_tx_result(struct.pack("<HBBBB",*values))
+
 if __name__=="__main__":unittest.main()
