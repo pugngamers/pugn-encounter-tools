@@ -20,6 +20,16 @@ foreach ($name in $required) {
 }
 $dotnet = @( & dotnet --list-sdks )
 if (-not ($dotnet | Where-Object { $_ -match '^8\.' })) { throw 'Install the .NET 8 SDK before building.' }
+# Detect installed Visual Studio before downloading or building anything.
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+if (-not (Test-Path -LiteralPath $vswhere)) { throw 'Visual Studio C++ Build Tools not detected. Install Desktop development with C++.' }
+$instances = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json | ConvertFrom-Json)
+if ($LASTEXITCODE -ne 0 -or $instances.Count -ne 1 -or -not $instances[0]) { throw 'No installed MSVC x64/x86 compiler found. Check the C++ workload in Visual Studio Installer.' }
+$major = ([version]$instances[0].installationVersion).Major
+$generator = switch ($major) { 17 {'Visual Studio 17 2022'} 18 {'Visual Studio 18 2026'} default {throw "Unsupported Visual Studio major version: $major"} }
+$cmakeHelp = (& cmake --help | Out-String)
+if (-not $cmakeHelp.Contains($generator)) { throw "Installed CMake does not support $generator." }
+Write-Host "Using CMake generator: $generator"
 $rev = 'b8173a9ac5766c9a1c46d295ccb93404c7dcbef2'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $ownRev = (& git -C $repo rev-parse HEAD).Trim()
@@ -52,7 +62,7 @@ if ($cfg.IndexOf($old) -lt 0 -or $cfg.IndexOf($old) -ne $cfg.LastIndexOf($old)) 
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LocalBench.Program.cs.in') -Destination (Join-Path $service 'Program.cs') -Force
 Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'patch_raw_reference.py'),(Join-Path $source 'mtkradio\src\mtk_main.cpp'))
 Invoke-Checked 'dotnet' @('publish',(Join-Path $service 'NekoDrop.Service.csproj'),'-c','Release','-r','win-x64','--self-contained','false','-o',$candidate)
-Invoke-Checked 'cmake' @('-S',(Join-Path $source 'mtkradio'),'-B',$build,'-A','x64')
+Invoke-Checked 'cmake' @('-S',(Join-Path $source 'mtkradio'),'-B',$build,'-G',$generator,'-A','x64')
 Invoke-Checked 'cmake' @('--build',$build,'--config','Release','--target','nekodrop-radio-mtk')
 $radio = Join-Path $candidate 'radio'
 [void](New-Item -ItemType Directory -Path $radio)
