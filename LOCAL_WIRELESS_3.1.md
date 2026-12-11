@@ -156,3 +156,6 @@ Responsive game/control proportions, bounded desktop sidebar, compact stack, fix
 
 ## Handheld touch pass
 Scoped primary-pointer drag scroll for noninteractive form backgrounds and opted-in collection/profile/species/queue lists; retain ordinary taps and preserve list selection on swipe. Larger handheld form targets, dropdown arrows, tree rows and IV range handles. Explicit Windows on-screen keyboard button in shared sheets, hunt, and profile pages; no automatic launch, global pointer hooks or changes to gameplay canvas. Tk smoke tests simulate pointer input; actual Ally X Windows touch and native dialogs require physical acceptance testing.
+
+## Physical USB acceptance update (2026-12-10)
+Maintainer reports successful integrated adapter flashing and multi-trade operation. Mark both as user-verified hardware milestones. Exact tested build, trade modes, individual save reconciliation, cancellation cases and number of exchanges were not specified; do not infer those details or claim full release acceptance. Latest touch-pass UI smoke and USB diagnostics CI passed; combined preview was still running at time of report. Internal Windows radio remains disabled; no native Windows chipset acceptance implied.
