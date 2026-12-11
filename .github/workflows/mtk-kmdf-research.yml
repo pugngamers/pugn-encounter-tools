@@ -20,6 +20,10 @@ jobs:
         run: cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -o /tmp/pugn-kmdf-fixtures integrations/mtk_kmdf/test_plan_lifecycle.c
       - name: Run bounded hardware-free fixtures
         run: timeout 15s /tmp/pugn-kmdf-fixtures
+      - name: Compile and exercise bounded stop sequence with simulated registers
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -o /tmp/pugn-stop integrations/mtk_kmdf/PugNStop.c integrations/mtk_kmdf/test_stop.c
+          timeout 15s /tmp/pugn-stop
 
   wdk-compile:
     runs-on: windows-2025
