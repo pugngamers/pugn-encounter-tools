@@ -9,6 +9,8 @@ on:
       - 'release_tests/test_mtk_radio_link.py'
       - 'app/mtk_ccmp_reference.py'
       - 'app/mtk_pokeldn_adapter.py'
+      - 'app/mtk_discovery_transport.py'
+      - 'release_tests/test_mtk_discovery_transport.py'
       - 'release_tests/test_mtk_ccmp_reference.py'
   workflow_dispatch:
 permissions:
@@ -40,7 +42,8 @@ jobs:
       # Match the pinned PokeLDN runtime's AES provider; fixtures only.
       - run: python -m pip install pycryptodome==3.24.1 trio==0.35.0
       - run: python -c "from Crypto.Cipher import AES; assert AES.MODE_CCM"
-      - run: python -m py_compile app/mtk_pokeldn_adapter.py
+      - run: python -m py_compile app/mtk_pokeldn_adapter.py app/mtk_discovery_transport.py
+      - run: python -m unittest discover -s release_tests -p test_mtk_discovery_transport.py -v
       - run: python -m unittest discover -s release_tests -p test_mtk_ccmp_reference.py -v
         env:
           PUGN_PINNED_IP_MODULE: upstream-pokeldn/pokeldn/ldn/userspace_ip.py
