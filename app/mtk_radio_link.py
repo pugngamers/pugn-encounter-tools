@@ -112,3 +112,53 @@ class ReceiveDecoder:
             self.pending.clear()
             raise
         return messages
+
+
+    def finish(self):
+        """Reject a truncated or empty transcript on end-of-stream."""
+        if self.failed:
+            raise ValueError("Radio stream already failed")
+        if self.hello is None or self.pending:
+            self.failed=True
+            self.pending.clear()
+            raise ValueError("Incomplete radio transcript")
+
+
+def inspect_raw_capture(payload, expected_channel):
+    """Offline radiotap evidence, not proof of channel tuning or TX ACK.
+
+    Unknown or missing channel metadata remains unverified. Never strip FCS
+    or rewrite an MPDU. This helper performs no radio or device I/O.
+    """
+    if type(expected_channel) is not int or not 1 <= expected_channel <= 11:
+        raise ValueError("Expected US 2.4GHz channel 1-11")
+    tap, frame = split_radiotap(payload)
+    if len(frame) < 24:
+        raise ValueError("Raw reference MPDU too short")
+    present = struct.unpack_from("<I", tap, 4)[0]
+    # All presence words precede the aligned field area.
+    pos = 4
+    while True:
+        word = struct.unpack_from("<I", tap, pos)[0]
+        pos += 4
+        if not word & (1 << 31):
+            break
+    flags = frequency = None
+    for bit, alignment, size in ((0,8,8),(1,1,1),(2,1,1),(3,2,4)):
+        if not present & (1 << bit):
+            continue
+        pos = (pos + alignment - 1) & ~(alignment - 1)
+        if pos + size > len(tap):
+            raise ValueError("Truncated standard radiotap field")
+        if bit == 1:
+            flags = tap[pos]
+        elif bit == 3:
+            frequency = struct.unpack_from("<H", tap, pos)[0]
+        pos += size
+    return {
+        "reported_frequency_mhz": frequency,
+        "reported_channel_matches": None if frequency is None else frequency == 2407 + 5 * expected_channel,
+        "reported_bad_fcs": None if flags is None else bool(flags & 0x40),
+        "reported_includes_fcs": None if flags is None else bool(flags & 0x10),
+        "mpdu": frame,
+    }
