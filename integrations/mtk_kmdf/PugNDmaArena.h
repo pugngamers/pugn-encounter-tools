@@ -7,7 +7,17 @@
  */
 #pragma once
 #include <ntddk.h>
+/* KMDF 1.35 wdfrequest.h uses explicitly aligned framework structs.
+ * Suppress MSVC padding diagnostic only while parsing that SDK header.
+ * All diagnostics remain enabled for our own source. */
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable:4324)
+#endif
 #include <wdf.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 typedef struct _PUGN_DMA_ARENA {
     WDFDMAENABLER Enabler;
