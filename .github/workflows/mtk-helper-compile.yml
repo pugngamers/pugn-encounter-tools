@@ -55,8 +55,20 @@ jobs:
           dotnet $dll.FullName --pugn-selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The actual candidate must refuse the stock driver-changing entrypoint.
-          dotnet $dll.FullName --give-back
-          if ($LASTEXITCODE -ne 2) { throw 'Restricted entrypoint failed' }
+          # Capture expected failure using Process rather than native shell
+          # invocation, so Actions does not propagate its exit code.
+          $psi = [System.Diagnostics.ProcessStartInfo]::new()
+          $psi.FileName = (Get-Command dotnet).Source
+          $psi.UseShellExecute = $false
+          $psi.ArgumentList.Add($dll.FullName)
+          $psi.ArgumentList.Add('--give-back')
+          $refusal = [System.Diagnostics.Process]::Start($psi)
+          try {
+              $refusal.WaitForExit()
+              if ($refusal.ExitCode -ne 2) { throw "Restricted entrypoint failed: $($refusal.ExitCode)" }
+              Write-Host 'Restricted entrypoint correctly refused hardware command (exit 2).'
+          } finally { $refusal.Dispose() }
+          exit 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
