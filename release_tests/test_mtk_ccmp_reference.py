@@ -156,6 +156,9 @@ class ComposedRadioTests(unittest.TestCase):
     def response(self,subtype,body):
         return struct.pack("<HH",subtype<<4,0)+STA+PEER+PEER+bytes(2)+body
 
+    def tx_events(self,token,ok=True):
+        return self.packet(0x105,struct.pack('<HBBBB',token,0,1,0,0))+self.packet(0x105,struct.pack('<HBBBB',token,1,int(ok),1,0))
+
     def join(self,s):
         self.tune(s)
         auth=s.authenticate(2)
@@ -167,10 +170,12 @@ class ComposedRadioTests(unittest.TestCase):
         self.assertEqual(s.state,"authenticating")
         self.assertEqual(s.feed(self.rx(response),2.3),[])
         self.assertEqual(s.state,"auth_observed")
+        s.feed(self.tx_events(5000),2.35)
         assoc=s.associate(2.4)
         self.assertEqual(assoc[16:18],bytes(2))
         s.feed(self.rx(self.response(1,struct.pack("<HHH",1,0,0xc007))),2.5)
         self.assertEqual(s.state,"associated_unverified")
+        s.feed(self.tx_events(5001),2.6)
 
     def test_full_offline_transcript(self):
         s=self.session()
@@ -180,6 +185,7 @@ class ComposedRadioTests(unittest.TestCase):
         tx=s.send_ethernet(OTHER+STA+bytes.fromhex("0800")+b"test",3.1)
         self.assertEqual(tx[16:38],UPLINK[:22])
         self.assertEqual(tx[40:],UPLINK[24:])
+        s.feed(self.tx_events(5002),3.15)
         self.assertEqual(s.feed(self.rx(DOWN9),3.2),[STA+OTHER+bytes.fromhex("0800")+b"test"])
         self.assertEqual(s.feed(self.rx(DOWN9),3.3),[])
         self.assertEqual(s.feed(self.rx(DOWN10[:-1]+bytes([DOWN10[-1]^1])),3.4),[])
@@ -199,6 +205,31 @@ class ComposedRadioTests(unittest.TestCase):
         s.install_fixture_key(KEY,1,3)
         with self.assertRaises(ValueError):s.install_fixture_key(KEY,1,3.1)
         self.assertTrue(s.bridge.ccmp.closed)
+
+    def test_prior_tx_completion_required(self):
+        s=self.session()
+        self.tune(s)
+        s.authenticate(2)
+        s.feed(self.rx(self.response(11,struct.pack("<HHH",0,2,0))),2.1)
+        self.assertEqual(s.state,"auth_observed")
+        with self.assertRaises(ValueError):s.associate(2.2)
+        self.assertEqual(s.state,"failed")
+
+    def test_tx_failure_closes_key_epoch(self):
+        for action in ("failure","timeout","disconnect","overlap","eof"):
+            s=self.session()
+            self.join(s)
+            s.install_fixture_key(KEY,1,3)
+            frame=OTHER+STA+bytes.fromhex("0800")+b"test"
+            s.send_ethernet(frame,3.1)
+            with self.assertRaises(ValueError):
+                if action=="failure":s.feed(self.tx_events(5002,False),3.2)
+                elif action=="timeout":s.feed(b"",5.1)
+                elif action=="disconnect":s.feed(self.rx(self.response(12,struct.pack("<H",3))),3.2)
+                elif action=="overlap":s.send_ethernet(frame,3.2)
+                else:s.close()
+            self.assertEqual(s.state,"failed")
+            self.assertTrue(s.bridge.ccmp.closed)
 
     def test_tune_and_auth_timeout_and_eof(self):
         for phase in ("tune","auth","eof"):
