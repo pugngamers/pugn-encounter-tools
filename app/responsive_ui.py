@@ -664,7 +664,9 @@ class InlinePage(tk.Frame):
         self.backdrop.lift()
         def fit(event=None):
             width=max(1,self.backdrop.winfo_width())
-            self.place(relx=.5,rely=0,anchor="n",width=min(width,940),relheight=1)
+            policy=getattr(self,"page_width_policy",None)
+            size=policy(width) if callable(policy) else min(width,940)
+            self.place(relx=.5,rely=0,anchor="n",width=max(1,min(width,size)),relheight=1)
         self.backdrop.bind("<Configure>",fit)
         fit()
         try:
