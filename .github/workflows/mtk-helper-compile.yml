@@ -34,6 +34,7 @@ jobs:
           Copy-Item integrations/mtk_radio_helper/PugNRestorationVerifier.cs upstream-nekodrop/app/service/
           Copy-Item integrations/mtk_radio_helper/PugNPackageTrust.cs upstream-nekodrop/app/service/
           Copy-Item integrations/mtk_radio_helper/PugNSupervisedSession.cs upstream-nekodrop/app/service/
+          Copy-Item integrations/mtk_radio_helper/PugNRawPipe.cs upstream-nekodrop/app/service/
           # Isolate experimental service settings from the installed NekoDrop service.
           $config = 'upstream-nekodrop/app/service/Config.cs'
           $cfg = Get-Content -LiteralPath $config -Raw
@@ -47,6 +48,7 @@ jobs:
           if ($at -lt 0) { throw 'Pinned entrypoint anchor missing' }
           $entry = 'if (args.Contains("--pugn-policy-selftest")) { PugNBenchPolicy.SelfTest(); return; }' + [Environment]::NewLine
           $entry += @'
+          if (args.Contains("--pugn-raw-pipe-selftest")) { PugNRawPipe.SelfTest(); return; }
           if (args.Contains("--pugn-session-selftest")) { PugNSupervisedSession.SelfTest(); return; }
           if (args.Contains("--pugn-trust-selftest")) { PugNPackageTrust.SelfTest(); return; }
           if (args.Contains("--pugn-restoration-selftest")) { PugNRestorationVerifier.SelfTest(); return; }
@@ -67,6 +69,8 @@ jobs:
           dotnet $dll.FullName --pugn-restoration-selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet $dll.FullName --pugn-trust-selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet $dll.FullName --pugn-raw-pipe-selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet $dll.FullName --pugn-session-selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -100,6 +100,22 @@ REPLACEMENTS = [
   [
     "            pugn_tx_seen = true;\n            if (!dev.transmit(frame, flen, tx_params, false)) break;\n            tx_sent++;\n            awdl_tx_q.pop_front();\n            continue;",
     "            // One unicast at a time, fixed legacy rate, no BA or rate fallback.\n            // TX-free status is not independent RF proof.\n            if (pugn_pending_token >= 0) break;\n            if (pugn_tx_count >= 256 || (frame[4] & 1u) || tx_params.no_ack ||\n                tx_params.is_ht || tx_params.is_vht || tx_params.rate_mbps != 6) {\n              g_quit_requested = true; break;\n            }\n            pugn_tx_seen = true;\n            const int token = dev.transmit_raw(frame, flen, mtk::MtkDevice::tx_rate_ofdm(6));\n            if (token < 0) { g_quit_requested = true; break; }\n            pugn_pending_token = token;\n            pugn_tx_deadline = now_us() + 2000000u;\n            ++pugn_tx_count;\n            pugn_report_tx(static_cast<unsigned>(token), 0, true, 0);\n            tx_sent++;\n            awdl_tx_q.pop_front();\n            break;"
+  ],
+  [
+    "  PipeServer pipe(pugn_raw ? R\"(\\\\.\\pipe\\pugn-mtk-ldn-reference)\" : RADIO_LINK_PIPE_NAME, stopping, 1u << 19);",
+    "  PipeServer pipe(pugn_raw ? R\"(\\\\.\\pipe\\pugn-mtk-ldn-reference)\" : RADIO_LINK_PIPE_NAME,\n      [pugn_raw]() { return stopping() || (pugn_raw && g_quit_requested.load()); }, 1u << 19, !pugn_raw);"
+  ],
+  [
+    "    if (cmds.size() < 4096) cmds.push_back(std::move(m));",
+    "    if (cmds.size() < 4096) cmds.push_back(std::move(m));\n    else if (pugn_raw) g_quit_requested = true;"
+  ],
+  [
+    "    if (!rx_batch.empty()) pipe.send_raw(rx_batch);",
+    "    if (!rx_batch.empty() && !pipe.send_raw(rx_batch) && pugn_raw) g_quit_requested = true;"
+  ],
+  [
+    "          pipe.send(kPugnChannelResult, std::span<const uint8_t>(result, sizeof(result)));",
+    "          if (!pipe.send(kPugnChannelResult, std::span<const uint8_t>(result, sizeof(result)))) { g_quit_requested = true; break; }"
   ]
 ]
 
@@ -128,6 +144,19 @@ DEVICE_SOURCE_REPLACEMENTS = [
   ]
 ]
 
+PIPE_REPLACEMENTS = [
+  [
+    "DWORD buffer_bytes = kBufferBytes)\n      : _stopping(std::move(stopping)) {",
+    "DWORD buffer_bytes = kBufferBytes, bool enable_shm = true)\n      : _stopping(std::move(stopping)), _shm(enable_shm) {"
+  ]
+]
+SHM_REPLACEMENTS = [
+  [
+    "  RadioShmServer() {",
+    "  explicit RadioShmServer(bool enabled = true) {\n    if (!enabled) return;"
+  ]
+]
+
 def patch(source, replacements=REPLACEMENTS):
     for old,new in replacements:
         if source.count(old)!=1:
@@ -139,4 +168,8 @@ if __name__=="__main__":
     path=Path(sys.argv[1])
     for name,replacements in ((path.name,REPLACEMENTS),("mtk_dev.h",DEVICE_HEADER_REPLACEMENTS),("mtk_dev.cpp",DEVICE_SOURCE_REPLACEMENTS)):
         target=path.with_name(name)
+        target.write_text(patch(target.read_text(encoding="utf-8"),replacements),encoding="utf-8")
+    shared=path.parent.parent.parent/"iwxradio"/"src"
+    for name,replacements in (("pipe_server.h",PIPE_REPLACEMENTS),("radio_shm.h",SHM_REPLACEMENTS)):
+        target=shared/name
         target.write_text(patch(target.read_text(encoding="utf-8"),replacements),encoding="utf-8")
