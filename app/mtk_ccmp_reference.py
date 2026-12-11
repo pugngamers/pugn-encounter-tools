@@ -192,7 +192,7 @@ class OfflineRadioStation:
             raise ValueError("Invalid target channel")
         if not isinstance(station,bytes) or len(station)!=6 or station[0]&3!=2:
             raise ValueError("Expected locally administered unicast fixture station")
-        self.radio=RawTuningSession()
+        self.radio=RawTuningSession(track_tx=True)
         self.join=StationJoinPlan(station,peer,capability=capability,
                                   listen_interval=listen_interval,ies=ies)
         self.channel=channel
@@ -208,8 +208,9 @@ class OfflineRadioStation:
             raise ValueError("Oversize fixture command")
         return HEADER.pack(kind,0,len(payload))+payload
 
-    def _tx(self,frame):
+    def _tx(self,frame,now):
         from mtk_radio_link import TX
+        self.radio.begin_tx(now)
         # Minimal eight-byte radiotap, no FCS, rate or hardware crypto flags.
         return self._packet(TX,bytes.fromhex("0000080000000000")+frame)
 
@@ -246,25 +247,25 @@ class OfflineRadioStation:
 
     def authenticate(self,now):
         self._time(now)
-        if self.state!="tuned":
+        if self.state!="tuned" or self.radio.tx.state!="idle":
             self._fail("Confirmed channel result required before authentication")
         frame=self.join.authentication_request(self._sequence,now)
         self._sequence+=1
         self.state="authenticating"
-        return self._tx(frame)
+        return self._tx(frame,now)
 
     def associate(self,now):
         self._time(now)
-        if self.state!="auth_observed":
+        if self.state!="auth_observed" or self.radio.tx.state!="idle":
             self._fail("Authentication response required before association")
         frame=self.join.association_request(self._sequence,now)
         self._sequence+=1
         self.state="associating"
-        return self._tx(frame)
+        return self._tx(frame,now)
 
     def install_fixture_key(self,key,first_tx_pn,now):
         self._time(now)
-        if self.state!="associated_unverified":
+        if self.state!="associated_unverified" or self.radio.tx.state!="idle":
             self._fail("Association observation required; no fixture rekey")
         try:
             self.bridge=OfflineEthernetBridge(OfflineStationCCMP(
@@ -278,10 +279,10 @@ class OfflineRadioStation:
 
     def send_ethernet(self,frame,now):
         self._time(now)
-        if self.state!="fixture_data":
-            self._fail("Fixture key transition required")
+        if self.state!="fixture_data" or self.radio.tx.state!="idle":
+            self._fail("Fixture key transition and completed prior TX required")
         try:
-            return self._tx(self.bridge.encode_ethernet(frame))
+            return self._tx(self.bridge.encode_ethernet(frame),now)
         except ValueError:
             self._end("failed")
             raise
@@ -309,6 +310,8 @@ class OfflineRadioStation:
                     if event is None:
                         continue
                     if event.phase=="disconnected":
+                        if self.radio.tx.state!="idle":
+                            self._fail("Disconnect with unresolved TX outcome")
                         self._end("closed")
                         return []
                     if event.status:
