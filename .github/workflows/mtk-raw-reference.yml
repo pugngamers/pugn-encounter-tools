@@ -25,15 +25,23 @@ jobs:
           ref: b8173a9ac5766c9a1c46d295ccb93404c7dcbef2
           path: upstream-nekodrop
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: decryptu/pokeldn
+          ref: 46fb5e4be5f7f925fcbd0448690b23bc1daa627a
+          path: upstream-pokeldn
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python integrations/mtk_radio_helper/patch_raw_reference.py upstream-nekodrop/mtkradio/src/mtk_main.cpp
       - run: python -m unittest discover -s release_tests -p test_mtk_radio_link.py -v
       # Match the pinned PokeLDN runtime's AES provider; fixtures only.
-      - run: python -m pip install pycryptodome==3.24.1
+      - run: python -m pip install pycryptodome==3.24.1 trio==0.35.0
       - run: python -c "from Crypto.Cipher import AES; assert AES.MODE_CCM"
       - run: python -m unittest discover -s release_tests -p test_mtk_ccmp_reference.py -v
+        env:
+          PUGN_PINNED_IP_MODULE: upstream-pokeldn/pokeldn/ldn/userspace_ip.py
       - run: cmake -S upstream-nekodrop/mtkradio -B raw-reference-build -A x64
       - run: cmake --build raw-reference-build --config Release --target nekodrop-radio-mtk
       # Never execute, sign, install or publish the daemon in CI.
