@@ -559,13 +559,19 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         rom_checksum=crc32(Path(profile.rom.file).read_bytes())
         game_name="LeafGreen" if rom_checksum==LEAFGREEN else "FireRed"
         win=workspace_page(parent,f"Intelligent Hunt — {game_name}")
+        from hunt_workspace import HuntWorkspace,hunt_page_width,describe_hunt
+        if isinstance(win,InlinePage):win.page_width_policy=hunt_page_width
         touch_styles(win)
         style=ttk.Style(win)
         bg=style.lookup("TFrame","background") or "#f0f0f0"
         fg=style.lookup("TLabel","foreground") or "#202020"
         win.configure(background=bg)
-        style.configure("Intelligent.TLabel",background=bg,foreground=fg)
-        style.configure("Intelligent.TCheckbutton",background=bg,foreground=fg)
+        style.configure("Intelligent.TLabel",background=bg,foreground=fg,font=("Segoe UI",11))
+        style.configure("Intelligent.TCheckbutton",background=bg,foreground=fg,font=("Segoe UI",11),padding=(3,5))
+        style.configure("HuntField.TLabel",background=bg,foreground=fg,font=("Segoe UI",11,"bold"))
+        style.configure("HuntTarget.TLabel",background=bg,foreground=fg,font=("Segoe UI",19,"bold"))
+        style.configure("HuntWarning.TLabel",background=bg,foreground=design_palette(win)["warning"],font=("Segoe UI",11,"bold"))
+        style.configure("Hunt.Primary.TButton",padding=(14,12),font=("Segoe UI",12,"bold"))
         win.columnconfigure(0,weight=1)
         win.rowconfigure(1,weight=1)
         header=ttk.Frame(win,padding=(12,8,12,3));header.grid(row=0,column=0,sticky="ew")
@@ -575,7 +581,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         mode_hint=tk.StringVar(win)
         ttk.Label(header,textvariable=mode_hint,style="Muted.TLabel",wraplength=480).pack(anchor="w",pady=(2,6))
         ui_mode=ui_mode_variable(win)
-        UIModeControl(header).pack(anchor="w",pady=(0,5))
+        header_actions=ttk.Frame(header);header_actions.pack(fill="x",pady=(2,6))
+        UIModeControl(header_actions).pack(side="left",padx=(0,10))
         if route_direct:
             ttk.Label(header,text="Route Direct RNG · shiny target · independently verified",style="Section.TLabel",wraplength=480).pack(anchor="w")
         if not automatic and queue_job is None:
@@ -583,7 +590,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 nonlocal special_requested
                 if process is not None and process.poll() is None:return
                 special_requested=True;win.destroy()
-            ttk.Button(header,text="Fishing / static / gifts / eggs…",command=open_special).pack(anchor="w",pady=(0,4))
+            ttk.Button(header_actions,text="Fishing / static / gifts / eggs…",command=open_special,style="Touch.TButton").pack(side="left",padx=2)
         navigation=ttk.Frame(header);navigation.pack(fill="x")
         section=tk.StringVar(win,value="Hunt")
         for i,(key,label) in enumerate((("Hunt","Hunt settings"),("Advanced","Advanced limits"),("Team","Competitive team"))):
@@ -598,14 +605,16 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         scrollbar=ttk.Scrollbar(viewport,orient="vertical",command=scroll.yview,style="Touch.Vertical.TScrollbar")
         scrollbar.grid(row=0,column=1,sticky="ns")
         scroll.configure(yscrollcommand=scrollbar.set)
-        form=ttk.Frame(scroll)
+        workspace=HuntWorkspace(scroll)
+        form=workspace.form
         form.columnconfigure(1,weight=1)
-        embedded=scroll.create_window(0,0,window=form,anchor="nw")
+        embedded=scroll.create_window(0,0,window=workspace,anchor="nw")
         last_width=[None]
         def fit_form(e):
             if last_width[0]!=e.width:
                 last_width[0]=e.width
                 scroll.itemconfigure(embedded,width=e.width)
+                workspace.resize(e.width)
         scroll.bind("<Configure>",fit_form)
  
         from modules.pokemon import get_species_by_national_dex
@@ -649,13 +658,13 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             ("workers","Worker cap (0 = auto)","0"),
             ("replay","Known wild delay (optional)",""),
         ]
-        ttk.Label(form,style="Intelligent.TLabel",text="Game paused · Stand in clear grass for wild hunts, or at the starter confirmation.",wraplength=480).grid(row=0,column=0,columnspan=2,padx=12,pady=8,sticky="w")
+        ttk.Label(form,style="Section.TLabel",text="Hunt setup · Game paused",wraplength=480).grid(row=0,column=0,columnspan=2,padx=8,pady=(6,14),sticky="w")
         row_by_key={"mode":1,"species":2,"shiny_only":3,"nature":5,"iv_panel":6,
                     "min_total":7,"gender":8,"ability":9,"axis":12,"horizon":13,
                     "attempts":14,"workers":15,"replay":16}
         for key,label,default in defaults:
             row=row_by_key[key]
-            ttk.Label(form,style="Intelligent.TLabel",text=label).grid(row=row,column=0,padx=8,pady=3,sticky="nw" if key=="iv_panel" else "w")
+            ttk.Label(form,style="HuntField.TLabel",text=label,wraplength=190,justify="left").grid(row=row,column=0,padx=8,pady=8,sticky="nw" if key=="iv_panel" else "w")
             if key=="iv_panel":
                 lo=ivs(str(preset.get("minimum","0,0,0,0,0,0")))
                 hi=ivs(str(preset.get("maximum","31,31,31,31,31,31")))
@@ -681,7 +690,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 continue
             var=tk.StringVar(win,value=str(preset.get(key,default)));values[key]=var
             if key=="shiny_only":
-                ShinyRequirement(form,var).grid(row=row,column=1,padx=8,pady=3,sticky="ew")
+                ShinyRequirement(form,var).grid(row=row,column=1,padx=8,pady=8,sticky="ew")
                 continue
             if key=="nature":
                 if var.get() not in NATURE_CHOICES:raise ValueError("Saved nature is invalid.")
@@ -864,8 +873,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         for label,cap,is_balanced in (("Maximum",0,False),("Balanced",0,True),("Low power",2,True)):
             ttk.Button(presets,text=label,command=lambda c=cap,b=is_balanced:performance_preset(c,b)).pack(side="left",padx=(0,5))
         catch_control=ttk.Checkbutton(form,style="Intelligent.TCheckbutton",text="Auto load, catch and save (wild; balls only)",variable=auto_catch)
-        catch_control.grid(row=10,column=0,columnspan=2,sticky="w",padx=8)
-        ttk.Label(form,style="Intelligent.TLabel",text="Maximum captures this session (1-10)").grid(row=11,column=0,sticky="w",padx=8)
+        catch_control.grid(row=10,column=0,columnspan=2,sticky="w",padx=8,pady=(12,4))
+        ttk.Label(form,style="HuntField.TLabel",text="Maximum captures (1–10)",wraplength=190).grid(row=11,column=0,sticky="w",padx=8,pady=8)
         repeat_control=ttk.Entry(form,textvariable=repeat,width=8)
         repeat_control.grid(row=11,column=1,sticky="w",padx=8)
         def sync_starter_controls(*_):
@@ -973,6 +982,41 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         try:team_refresh()
         except (OSError,ValueError,KeyError,TypeError) as e:team_status.set("Team unavailable: "+str(e))
         sections=HuntSections(form,scroll,section,ui_mode)
+        overview={k:tk.StringVar(win) for k in ("target","settings","location","species","warning","plan")}
+        workspace.label(overview["target"],"HuntTarget.TLabel",pady=(0,12))
+        workspace.label(overview["settings"],"Intelligent.TLabel",pady=(0,14))
+        ttk.Separator(workspace.summary).grid(column=0,sticky="ew",pady=(0,12))
+        workspace.label(overview["location"],"Section.TLabel")
+        workspace.label(overview["species"],"Intelligent.TLabel",pady=(0,14))
+        workspace.label(overview["warning"],"HuntWarning.TLabel",pady=(0,14))
+        ttk.Separator(workspace.summary).grid(column=0,sticky="ew",pady=(0,12))
+        ttk.Label(workspace.summary,text="What happens next?",style="Section.TLabel").grid(column=0,sticky="w",pady=(0,6))
+        workspace.label(overview["plan"],"Intelligent.TLabel")
+        def update_overview(*_):
+            mode=values["mode"].get()
+            target=values["species"].get()
+            try:
+                chosen=resolve_species(target,by_name,by_index);valid=True
+            except ValueError:
+                chosen=None;valid=False
+            effective_mode="Advanced" if automatic else ui_mode.get()
+            info=describe_hunt(mode,target,route_label,route_ids,chosen.index if chosen else None,valid,
+                values["shiny_only"].get()=="1",auto_catch.get(),repeat.get(),route_only.get(),effective_mode,
+                direct=route_direct or (effective_mode=="Advanced" and direct_rng.get()))
+            set_if_changed(overview["target"],info["target"])
+            set_if_changed(overview["settings"],"\n".join((info["encounter"]+" · "+info["shiny"],info["capture"],"Captures: "+info["count"],"Search: "+info["search"])))
+            set_if_changed(overview["location"],info["location"]+" · "+info["scope"])
+            if mode=="starter":names=route_species_names(by_index,None,"starter")[1:];species_text=", ".join(names)
+            elif route_ids is None:species_text="Land encounter list unavailable."
+            else:
+                names=route_species_names(by_index,route_ids,"wild",True)[1:]
+                species_text=(f"{len(names)} land species: "+", ".join(names[:10])+ (f" + {len(names)-10} more" if len(names)>10 else "")) if names else "No land Pokémon available."
+            set_if_changed(overview["species"],species_text)
+            set_if_changed(overview["warning"],info["warning"])
+            set_if_changed(overview["plan"],info["plan"]+"\nSettings shown here are for your next search.")
+        for var in (values["mode"],values["species"],values["shiny_only"],auto_catch,repeat,route_only,direct_rng):
+            var.trace_add("write",update_overview)
+        update_overview()
         def switch_section(*_):
             species_widget.hide()
             sections.show()
@@ -986,6 +1030,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 mode_hint.set("Customize your target, search limits, and competitive team.")
                 if not navigation.winfo_manager():navigation.pack(fill="x")
             switch_section()
+            update_overview()
         section.trace_add("write",switch_section)
         mode_trace=ui_mode.trace_add("write",switch_mode)
         def remove_mode_trace(event):
@@ -997,7 +1042,9 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         ttk.Separator(footer).grid(row=0,column=0,sticky="ew")
         footer.columnconfigure(0,weight=1)
         status=tk.StringVar(win,value="Choose Start. Original game and battery save are not modified by searching.")
-        ttk.Label(footer,style="Intelligent.TLabel",textvariable=status,wraplength=550).grid(row=2,column=0,padx=4,pady=4,sticky="w")
+        status_label=ttk.Label(footer,style="Intelligent.TLabel",textvariable=status,wraplength=550)
+        status_label.grid(row=2,column=0,padx=4,pady=4,sticky="ew")
+        footer.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-24)))
         dashboard=tk.StringVar(win,value="Ready")
         metrics_panel=ttk.Frame(footer);metrics_panel.grid(row=1,column=0,sticky="ew",padx=4)
         metrics_panel.grid_remove()
@@ -1434,8 +1481,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 status.set("Automatic/manual load stopped: "+str(e))
                 messagebox.showerror("Intelligent hunt",str(e),parent=win)
         buttons=ttk.Frame(footer);buttons.grid(row=3,column=0,pady=(4,2),sticky="ew")
-        run=ttk.Button(buttons,text="Start hunt",style="Primary.TButton",command=start);run.pack(side="left",padx=3,fill="x",expand=True)
-        queue_button=ttk.Button(buttons,text="Add to competitive queue",command=add_queue)
+        run=ttk.Button(buttons,text="Start hunt",style="Hunt.Primary.TButton",command=start);run.pack(side="left",padx=3,fill="x",expand=True)
+        queue_button=ttk.Button(buttons,text="Add to competitive queue",style="Touch.TButton",command=add_queue)
         queue_button.pack(side="left",padx=3,fill="x",expand=True)
         def sync_queue_button(*_):
             queue_button.configure(state="disabled" if values["mode"].get()=="starter" else "normal")
@@ -1447,12 +1494,12 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         ttk.Button(secondary,text="Cancel / Close",command=close).pack(side="left",padx=3)
         win.protocol("WM_DELETE_WINDOW",close)
         win.update_idletasks()
-        show_workspace_page(win,parent,(680,850),minimum=(520,340))
+        show_workspace_page(win,parent,(1200,800),minimum=(520,340))
         win.update_idletasks()
         if isinstance(win,InlinePage):
-            attach_scroll(scroll,form)
+            attach_scroll(scroll,workspace)
         else:
-            attach_hunt_wheel(scroll,form)
+            attach_hunt_wheel(scroll,workspace)
         if automatic:win.after(100,start)
         parent.wait_window(win)
     finally:
