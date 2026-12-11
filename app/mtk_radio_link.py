@@ -353,3 +353,121 @@ class StationAssociationObserver:
         self.association_id=aid&0x3fff
         self.state="associated_unverified"
         return StationAssociationResult("association",0,self.association_id)
+
+
+class StationJoinPlan:
+    """Offline request/response handshake for a selected peer.
+
+    The caller supplies association IEs from a separately validated network
+    profile. No LDN-specific IE/key inference, transmission or authorization.
+    Each returned MPDU is a test vector, not a live transport operation.
+    No automatic retries: a failed or ambiguous exchange ends the plan.
+    """
+    def __init__(self, station, peer, *, capability, listen_interval, ies):
+        self.observer=StationAssociationObserver(station,peer)
+        if type(capability) is not int or not 0<=capability<=65535:
+            raise ValueError("Invalid station capability")
+        if type(listen_interval) is not int or not 1<=listen_interval<=65535:
+            raise ValueError("Invalid listen interval")
+        if not isinstance(ies,bytes) or len(ies)>1024:
+            raise ValueError("Invalid association IE data")
+        fields={}
+        offset=0
+        while offset<len(ies):
+            if offset+2>len(ies):
+                raise ValueError("Truncated association IE")
+            kind,length=ies[offset:offset+2]
+            offset+=2
+            if offset+length>len(ies):
+                raise ValueError("Truncated association IE body")
+            if kind in (0,1,48,50):
+                if kind in fields:
+                    raise ValueError("Duplicate association IE")
+                fields[kind]=ies[offset:offset+length]
+            offset+=length
+        if not 1<=len(fields.get(0,b""))<=32 or not 1<=len(fields.get(1,b""))<=8:
+            raise ValueError("Explicit SSID and supported rates required")
+        self.assoc_body=struct.pack("<HH",capability,listen_interval)+ies
+        self.state="new"
+        self.deadline=None
+        self.last_time=None
+
+    def _fail(self, reason):
+        self.state="failed"
+        self.deadline=None
+        raise ValueError(reason)
+
+    def _time(self, now):
+        import math
+        if self.state in ("failed","closed"):
+            raise ValueError("Station join plan ended")
+        if type(now) not in (int,float) or not math.isfinite(now) or now<0:
+            self._fail("Invalid monotonic time")
+        if self.last_time is not None and now<self.last_time:
+            self._fail("Monotonic time regressed")
+        self.last_time=now
+        if self.deadline is not None and now>=self.deadline:
+            self._fail("Station response deadline expired")
+
+    def _request(self, subtype, sequence, body, now, timeout):
+        import math
+        if type(sequence) is not int or not 0<=sequence<=4095:
+            self._fail("Invalid management sequence")
+        if type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0<timeout<=10:
+            self._fail("Invalid station timeout")
+        self.deadline=now+timeout
+        return (struct.pack("<HH",subtype<<4,0)+self.observer.peer+
+                self.observer.station+self.observer.peer+
+                struct.pack("<H",sequence<<4)+body)
+
+    def authentication_request(self, sequence, now, timeout=3):
+        self._time(now)
+        if self.state!="new":
+            self._fail("Authentication request already issued")
+        frame=self._request(11,sequence,struct.pack("<HHH",0,1,0),now,timeout)
+        self.state="await_auth"
+        return frame
+
+    def association_request(self, sequence, now, timeout=3):
+        self._time(now)
+        if self.state!="auth_observed":
+            self._fail("Authentication must be observed first")
+        frame=self._request(0,sequence,self.assoc_body,now,timeout)
+        self.state="await_assoc"
+        return frame
+
+    def observe(self, frame, now):
+        self._time(now)
+        if self.state=="new":
+            return None
+        # Do not consume an association response before its request.
+        if self.state=="auth_observed" and isinstance(frame,bytes) and len(frame)>=2 and (frame[0]&0xfc)==0x10:
+            return None
+        try:
+            result=self.observer.observe(frame)
+        except ValueError:
+            self.state="failed"
+            self.deadline=None
+            raise
+        if result is None:
+            return None
+        self.deadline=None
+        if result.phase=="disconnected":
+            self.state="closed"
+        elif result.status:
+            self.state="failed"
+        elif result.phase=="authentication" and self.state=="await_auth":
+            self.state="auth_observed"
+        elif result.phase=="association" and self.state=="await_assoc":
+            self.state="associated_unverified"
+        else:
+            self._fail("Unexpected station response")
+        return result
+
+    def tick(self, now):
+        self._time(now)
+
+    def close(self):
+        if self.state not in ("failed","closed"):
+            self.state="closed"
+            self.deadline=None
