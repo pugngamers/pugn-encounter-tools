@@ -1,7 +1,7 @@
 from modules.gui.ally_xinput import GamepadPoller
 from modules.gui.gpu_display import GPUDisplay
 from modules.gui.fullscreen_layout import (fit_game, playback_settings, restore_playback_settings,
-                                          fullscreen_draw_interval, fullscreen_speed_label)
+                                          fullscreen_draw_interval, fullscreen_speed_label, ApplicationFullscreen)
 import os
 import time
 from collections import deque
@@ -66,6 +66,7 @@ class EmulatorScreen:
         self._next_gui_pump = 0.0
         self._next_video_draw = 0.0
         self._fullscreen = False
+        self._application_fullscreen = ApplicationFullscreen(window)
         self._windowed_layout = None
         self._fullscreen_placeholder_size = None
         self._exit_fullscreen_button = None
@@ -145,6 +146,8 @@ class EmulatorScreen:
         self.scale = 1 if is_worker else 2 * get_integer_ui_scale()
 
     def disable(self) -> None:
+        if self.application_fullscreen:
+            self._application_fullscreen.leave()
         if self._iv_inspector is not None:
             self._iv_inspector.hide();self._iv_inspector.frame.destroy();self._iv_inspector=None
         if self._gpu_display is not None:
@@ -206,7 +209,7 @@ class EmulatorScreen:
             if self._fullscreen and now>=self._next_fullscreen_status and self._exit_fullscreen_button is not None:
                 self._next_fullscreen_status=now+1
                 label=fullscreen_speed_label(speed,skip,context.video,context.emulator.get_current_fps())
-                self._exit_fullscreen_button.configure(text='Exit fullscreen (Y) | '+label+' | '+self.renderer_status())
+                self._exit_fullscreen_button.configure(text='Exit fullscreen (F11 / Esc / Y) | '+label+' | '+self.renderer_status())
             self._update_iv_inspector(now)
             self._update_window()
             if draw_start is not None and speed!=1 and not (self._gpu_display is not None and self._gpu_display.active):
@@ -322,6 +325,8 @@ class EmulatorScreen:
 
     @scale.setter
     def scale(self, scale: int) -> None:
+        if self.application_fullscreen:
+            self.toggle_application_fullscreen()
         if self._iv_inspector is not None:self._iv_inspector.hide()
         if self._fullscreen:
             self.toggle_fullscreen()
@@ -375,6 +380,42 @@ class EmulatorScreen:
     def fullscreen(self) -> bool:
         return self._fullscreen
 
+    @property
+    def application_fullscreen(self) -> bool:
+        return self._application_fullscreen.active
+
+    def _refresh_display_mode(self):
+        if self._controls is not None:
+            refresh=getattr(self._controls,"refresh_display_mode",None)
+            if callable(refresh):refresh()
+        self._fullscreen_pixels=None
+        self._fullscreen_placeholder_size=None
+        self._next_video_draw=0.0
+
+    def toggle_application_fullscreen(self, event=None):
+        """Desktop fullscreen retains the menu bar, controls and live game."""
+        if self.canvas is None or self._controls is None or context.emulator is None:
+            return "break"
+        if self._fullscreen:
+            return self.toggle_fullscreen()
+        if self._use_opengl:
+            context.message="App fullscreen is available in the standard display."
+            return "break"
+        if self.scale<=1 and not self.application_fullscreen:
+            return self.toggle_fullscreen()
+        if self._stepping_mode and not self.application_fullscreen:
+            return "break"
+        if getattr(self,"_fullscreen_transition",False):
+            return "break"
+        self._fullscreen_transition=True
+        try:
+            self._application_fullscreen.toggle()
+            self._refresh_display_mode()
+            self.canvas.focus_set()
+        finally:
+            self._fullscreen_transition=False
+        return "break"
+
     def toggle_fullscreen(self, event=None):
         """Game-only fullscreen; preserve controls, emulator, and current profile."""
         if self.canvas is None or self._controls is None:
@@ -407,6 +448,9 @@ class EmulatorScreen:
 
     def _toggle_fullscreen_layout(self):
         if not self._fullscreen:
+            if self.application_fullscreen:
+                self._application_fullscreen.leave()
+                self._refresh_display_mode()
             if self._iv_inspector is not None:self._iv_inspector.hide()
             self.window.update_idletasks()
             # Keep controls alive (including debug tabs and current menu state).
@@ -415,6 +459,7 @@ class EmulatorScreen:
                       if w is not None and w.winfo_manager() == "grid"]
             self._windowed_layout = {
                 "geometry": self.window.geometry(),
+                "wm_state": self.window.state(),
                 "resizable": self.window.resizable(),
                 "menu": self.window.cget("menu"),
                 "rows": [self.window.grid_rowconfigure(i) for i in (0, 1)],
@@ -438,7 +483,7 @@ class EmulatorScreen:
             self.canvas.grid_configure(sticky="NSEW")
             self._fullscreen = True
             self.window.attributes("-fullscreen", True)
-            self._exit_fullscreen_button=ttk.Button(self.window,text='Exit fullscreen (Y)',style='Touch.TButton',command=self.toggle_fullscreen)
+            self._exit_fullscreen_button=ttk.Button(self.window,text='Exit fullscreen (F11 / Esc / Y)',style='Touch.TButton',command=self.toggle_fullscreen)
             self._exit_fullscreen_button.place(relx=1.0,x=-8,y=8,anchor='ne')
         else:
             state = self._windowed_layout
@@ -459,6 +504,8 @@ class EmulatorScreen:
                     w.grid()
             self.window.resizable(*state["resizable"])
             self.window.geometry(state["geometry"])
+            if state.get("wm_state")=="zoomed":
+                self.window.state("zoomed")
             self.center_of_canvas = (self.width*self.scale//2, self.height*self.scale//2)
             self._windowed_layout = None
         self._fullscreen_placeholder_size = None

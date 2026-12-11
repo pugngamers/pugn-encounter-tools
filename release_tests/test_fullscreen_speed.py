@@ -136,3 +136,63 @@ class FullscreenPerformanceTests(unittest.TestCase):
         self.assertAlmostEqual(clock.delay(200),period*2)
         clock.reset()
         self.assertIsNone(clock.deadline)
+
+
+class AppFullscreenTests(unittest.TestCase):
+    class Window:
+        def __init__(self, state="normal"):
+            self._state=state
+            self._geometry="780x660+150+120"
+            self.fullscreen=False
+            self.calls=[]
+        def state(self, value=None):
+            if value is None:return self._state
+            self.calls.append(("state",value))
+            self._state=value
+        def geometry(self,value=None):
+            if value is None:return self._geometry
+            self.calls.append(("geometry",value))
+            self._geometry=value
+        def attributes(self,key,value):
+            self.calls.append((key,value))
+            self.fullscreen=value
+        def update_idletasks(self):pass
+    def test_restore_normal_and_maximized(self):
+        for initial in ("normal","zoomed"):
+            w=self.Window(initial)
+            fs=layout.ApplicationFullscreen(w)
+            for _ in range(3):
+                fs.toggle()
+                self.assertTrue(fs.active)
+                self.assertTrue(w.fullscreen)
+                w._geometry="1920x1080+0+0"
+                fs.toggle()
+                self.assertFalse(fs.active)
+                self.assertFalse(w.fullscreen)
+                self.assertEqual(w.geometry(),"780x660+150+120")
+                self.assertEqual(w.state(),initial)
+    def test_no_change_for_iconic(self):
+        w=self.Window("iconic")
+        fs=layout.ApplicationFullscreen(w)
+        fs.enter()
+        self.assertFalse(fs.active)
+        self.assertEqual(w.calls,[])
+    def test_failure_restores_maximized(self):
+        w=self.Window("zoomed")
+        fs=layout.ApplicationFullscreen(w)
+        w.attributes=Mock(side_effect=RuntimeError("window manager refused"))
+        with self.assertRaises(RuntimeError):fs.enter()
+        self.assertEqual(w.state(),"zoomed")
+        self.assertFalse(fs.active)
+    def test_desktop_and_handheld_keys(self):
+        def key(k,shift=False,handheld=False,game=False,app=False):
+            return layout.display_shortcut(k,shift,handheld=handheld,game_fullscreen=game,app_fullscreen=app)
+        self.assertEqual(key("F11"),"app")
+        self.assertEqual(key("F11",shift=True),"game")
+        self.assertEqual(key("F11",handheld=True),"game")
+        self.assertEqual(key("Escape",game=True),"game")
+        self.assertEqual(key("Escape",app=True),"app")
+        self.assertEqual(key("F11",app=True),"app")
+        self.assertEqual(key("F11",app=True,shift=True),"game")
+        self.assertEqual(key("F11",game=True),"game")
+        self.assertIsNone(key("Escape"))

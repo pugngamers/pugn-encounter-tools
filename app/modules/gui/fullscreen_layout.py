@@ -45,3 +45,73 @@ def fullscreen_speed_label(speed, frameskip, video, fps):
     else:
         requested = f"{speed:g}x"
     return f"{requested} selected | {fps:,} FPS ({fps / 59.727500569606:.1f}x actual)"
+
+
+class ApplicationFullscreen:
+    """Fullscreen the existing Tk application, without changing its child layout.
+
+    Snapshot the normal window bounds and maximized state. No emulator calls,
+    menu replacement, control reconstruction, or display preference changes.
+    """
+    def __init__(self, window):
+        self.window = window
+        self.saved = None
+
+    @property
+    def active(self):
+        return self.saved is not None
+
+    def enter(self):
+        if self.active:
+            return
+        w = self.window
+        state = w.state()
+        if state not in ("normal", "zoomed"):
+            return
+        w.update_idletasks()
+        if state == "zoomed":
+            w.state("normal")
+            w.update_idletasks()
+        geometry = w.geometry()
+        try:
+            w.attributes("-fullscreen", True)
+        except Exception:
+            if state == "zoomed":
+                w.state("zoomed")
+            raise
+        self.saved = (geometry, state)
+
+    def leave(self):
+        if not self.active:
+            return
+        w = self.window
+        geometry, state = self.saved
+        w.attributes("-fullscreen", False)
+        w.state("normal")
+        w.geometry(geometry)
+        if state == "zoomed":
+            w.state("zoomed")
+        self.saved = None
+        w.update_idletasks()
+
+    def toggle(self):
+        if self.active:
+            self.leave()
+        else:
+            self.enter()
+
+
+def display_shortcut(key, shifted, *, handheld, game_fullscreen, app_fullscreen):
+    """Return a display action or None; Escape only exits an active fullscreen."""
+    if key == "Escape":
+        if game_fullscreen:
+            return "game"
+        if app_fullscreen:
+            return "app"
+    elif key == "F11":
+        if game_fullscreen:
+            return "game"
+        if app_fullscreen:
+            return "game" if shifted else "app"
+        return "game" if shifted or handheld else "app"
+    return None

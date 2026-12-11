@@ -90,6 +90,7 @@ class PokebotGui:
         )
         self._emulator_screen = EmulatorScreen(self.window, use_opengl)
         self.window.bind("<<ToggleFullscreen>>", self._toggle_fullscreen)
+        self.window.bind("<<ToggleAppFullscreen>>", self._toggle_app_fullscreen)
         self._set_app_icon()
 
         if always_on_top:
@@ -216,10 +217,22 @@ class PokebotGui:
         if self._current_screen is self._emulator_screen and context.emulator:
             return self._emulator_screen.toggle_fullscreen()
 
+    def _toggle_app_fullscreen(self, event=None):
+        if self._current_screen is self._emulator_screen and context.emulator:
+            if not self.inputs_enabled or self.window.grab_current() is not None:
+                return "break"
+            return self._emulator_screen.toggle_application_fullscreen()
+
     def _handle_key_down_event(self, event):
         if self._current_screen is self._emulator_screen and context.emulator:
-            if event.keysym == "F11" or (event.keysym == "Escape" and self._emulator_screen.fullscreen):
-                return self._toggle_fullscreen()
+            if event.keysym in ("F11","Escape") and self.inputs_enabled and self.window.grab_current() is None:
+                from handheld_ui import handheld
+                from modules.gui.fullscreen_layout import display_shortcut
+                action=display_shortcut(event.keysym,bool(event.state&1),handheld=handheld(self.window),
+                    game_fullscreen=self._emulator_screen.fullscreen,
+                    app_fullscreen=self._emulator_screen.application_fullscreen)
+                if action=="game":return self._toggle_fullscreen()
+                if action=="app":return self._toggle_app_fullscreen()
         keysym_with_modifier = ("ctrl+" if event.state & 4 else "") + event.keysym.lower()
 
         # This is checked here so that the key binding also works when the emulator is not running,

@@ -30,6 +30,7 @@ class EmulatorControls:
         self._handheld_shell=None
         self._handheld_resize=None
         self._queue_theme_binding=None
+        self._display_button=None
         self.menu_bar: Union[Menu, None] = None
         self.bot_mode_button: ttk.Button
         self.bot_mode_menu: tkinter.Menu | None
@@ -70,7 +71,7 @@ class EmulatorControls:
             label="Take Screenshot", command=lambda: context.emulator.take_screenshot("manual")
         )
         self.emulator_menu.add_separator()
-        self.emulator_menu.add_command(label="Toggle Fullscreen", accelerator="F11",
+        self.emulator_menu.add_command(label="Game-only fullscreen", accelerator="Shift+F11",
                                        command=lambda: self.window.event_generate("<<ToggleFullscreen>>"))
         renderer_menu=Menu(self.emulator_menu,tearoff=0)
         for label,mode in (("Automatic (recommended)","auto"),("GPU preferred (OpenGL)","gpu"),("CPU only","cpu")):
@@ -141,6 +142,14 @@ class EmulatorControls:
         )
 
         self.menu_bar.add_cascade(label="Emulator", menu=self.emulator_menu)
+        from handheld_ui import handheld
+        view_menu=Menu(self.window,tearoff=0)
+        if not handheld(self.window):
+            view_menu.add_command(label="Full screen / Windowed",accelerator="F11",
+                command=lambda:self.window.event_generate("<<ToggleAppFullscreen>>"))
+        view_menu.add_command(label="Game-only fullscreen",accelerator="F11 / Y" if handheld(self.window) else "Shift+F11",
+            command=lambda:self.window.event_generate("<<ToggleFullscreen>>"))
+        self.menu_bar.add_cascade(label="View",menu=view_menu)
         hunt_menu=Menu(self.window,tearoff=0)
         hunt_menu.add_command(label="Intelligent Hunt (recommended)…",command=self._open_intelligent_hunt,state="normal" if self._intelligent_available else "disabled")
         hunt_menu.add_command(label="Intelligent fishing / static / gifts / eggs…",command=lambda:__import__("modules.gui.special_hunt",fromlist=["open_dialog"]).open_dialog(self.window),state="normal" if self._intelligent_available else "disabled")
@@ -190,7 +199,10 @@ class EmulatorControls:
         if not context.debug:
             bar=ttk.Frame(self.frame); bar.grid(row=3+offset,column=0,columnspan=3,sticky='ew',pady=(4,0))
             bar.columnconfigure(0,weight=1); bar.columnconfigure(1,weight=1)
-            ttk.Button(bar,text='Fullscreen (Y)',style='Touch.TButton',command=lambda:self.window.event_generate('<<ToggleFullscreen>>')).grid(row=0,column=0,sticky='ew',padx=2)
+            self._display_button=ttk.Button(bar,style='Touch.TButton',
+                command=lambda:self.window.event_generate('<<ToggleFullscreen>>' if handheld(self.window) else '<<ToggleAppFullscreen>>'))
+            self._display_button.grid(row=0,column=0,sticky='ew',padx=2)
+            self.refresh_display_mode()
             ttk.Button(bar,text='Controller input',style='Touch.TButton',command=self._controller_sheet).grid(row=0,column=1,sticky='ew',padx=2)
             from responsive_ui import UIModeControl
             UIModeControl(bar).grid(row=1,column=0,columnspan=2,sticky="w",pady=(4,0))
@@ -225,6 +237,17 @@ class EmulatorControls:
 
 
         self.update()
+
+    def refresh_display_mode(self):
+        button=self._display_button
+        if button is None or not button.winfo_exists():return
+        from handheld_ui import handheld
+        screen=getattr(context.gui,"_emulator_screen",None)
+        if handheld(self.window):
+            label="Game fullscreen (Y)"
+        else:
+            label="Windowed (F11)" if getattr(screen,"application_fullscreen",False) else "Full screen (F11)"
+        button.configure(text=label)
 
     def _reflow(self,event):
         width=event.width
@@ -449,6 +472,7 @@ class EmulatorControls:
         elif self.frame:
             self.frame.destroy()
         self.frame = None
+        self._display_button=None
 
     def update(self) -> None:
         if self.frame is None:
