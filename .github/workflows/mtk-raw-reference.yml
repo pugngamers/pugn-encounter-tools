@@ -1,0 +1,33 @@
+name: PugN MT7922 raw reference compile-only
+on:
+  push:
+    branches: [feature/3.1-local-wireless]
+    paths:
+      - 'integrations/mtk_radio_helper/patch_raw_reference.py'
+      - '.github/workflows/mtk-raw-reference.yml'
+      - 'app/mtk_radio_link.py'
+      - 'release_tests/test_mtk_radio_link.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: zheznanohana/nekodrop
+          ref: b8173a9ac5766c9a1c46d295ccb93404c7dcbef2
+          path: upstream-nekodrop
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python integrations/mtk_radio_helper/patch_raw_reference.py upstream-nekodrop/mtkradio/src/mtk_main.cpp
+      - run: python -m unittest discover -s release_tests -p test_mtk_radio_link.py -v
+      - run: cmake -S upstream-nekodrop/mtkradio -B raw-reference-build -A x64
+      - run: cmake --build raw-reference-build --config Release --target nekodrop-radio-mtk
+      # Never execute, sign, install or publish the daemon in CI.

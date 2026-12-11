@@ -48,6 +48,15 @@ class RadioLinkTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.ReceiveDecoder().feed(packet(r.HELLO,struct.pack("<IBBBB",3,6,20,*flags)))
 
+    def test_raw_mode_cannot_be_confused_with_stock(self):
+        raw=packet(r.HELLO,struct.pack("<IBBBB",3,6,20,0,r.RAW_REFERENCE_MARKER))
+        self.assertEqual(r.ReceiveDecoder(require_raw=True).feed(raw+RX),
+                         [(r.HELLO,r.RadioHello(3,6,20,0,True)),(r.RX,(TAP,FRAME))])
+        with self.assertRaises(ValueError):r.ReceiveDecoder().feed(raw)
+        with self.assertRaises(ValueError):r.ReceiveDecoder(require_raw=True).feed(HELLO)
+        for channel,width,cap in ((36,20,0),(6,40,0),(6,20,1)):
+            with self.assertRaises(ValueError):
+                r.ReceiveDecoder(require_raw=True).feed(packet(r.HELLO,struct.pack("<IBBBB",3,channel,width,cap,r.RAW_REFERENCE_MARKER)))
     def test_repeated_hello(self):
         decoder=r.ReceiveDecoder()
         decoder.feed(HELLO)

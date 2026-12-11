@@ -15,6 +15,7 @@ CAP_SHM_GLOBAL=1
 CAP_SHM_LOCAL=2
 KNOWN_CAPABILITIES=CAP_SHM_GLOBAL | CAP_SHM_LOCAL
 MAX_PAYLOAD=16384
+RAW_REFERENCE_MARKER=0x4c
 HEADER=struct.Struct("<HHI")
 HELLO=1
 RX=2
@@ -30,14 +31,20 @@ class RadioHello:
     channel:int
     width_mhz:int
     capabilities:int=0
+    raw_reference:bool=False
 
-def parse_hello(payload):
+def parse_hello(payload, *, require_raw=False):
     if len(payload)!=8:
         raise ValueError("Invalid radio HELLO length")
     version,channel,width,r1,r2=struct.unpack("<IBBBB",payload)
-    if version!=VERSION or (r1 & ~KNOWN_CAPABILITIES) or r2 or not 1<=channel<=196 or width not in (20,40,80):
+    if version!=VERSION or (r1 & ~KNOWN_CAPABILITIES) or not 1<=channel<=196 or width not in (20,40,80):
         raise ValueError("Unsupported radio HELLO")
-    return RadioHello(version,channel,width,r1)
+    if require_raw:
+        if r2!=RAW_REFERENCE_MARKER or r1 or width!=20 or not 1<=channel<=11:
+            raise ValueError("Expected isolated raw reference HELLO")
+    elif r2:
+        raise ValueError("Unexpected radio mode")
+    return RadioHello(version,channel,width,r1,require_raw)
 
 def split_radiotap(payload):
     """Separate the opaque radiotap metadata and 802.11 frame; no RX interpretation."""
@@ -63,7 +70,8 @@ class ReceiveDecoder:
     First message must be HELLO, later messages must be RX.
     A protocol error poisons the decoder; reconnect rather than resynchronize.
     """
-    def __init__(self):
+    def __init__(self, *, require_raw=False):
+        self.require_raw=require_raw
         self.pending=bytearray()
         self.hello=None
         self.failed=False
@@ -95,7 +103,7 @@ class ReceiveDecoder:
                 payload=bytes(self.pending[HEADER.size:])
                 self.pending.clear()
                 if kind==HELLO:
-                    self.hello=parse_hello(payload)
+                    self.hello=parse_hello(payload,require_raw=self.require_raw)
                     messages.append((kind,self.hello))
                 else:
                     messages.append((kind,split_radiotap(payload)))
