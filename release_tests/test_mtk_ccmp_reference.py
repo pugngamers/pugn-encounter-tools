@@ -5,7 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
-from mtk_ccmp_reference import OfflineStationCCMP, OfflineEthernetBridge, OfflineRadioStation, MAX_PN
+from mtk_ccmp_reference import OfflineStationCCMP, OfflineEthernetBridge, OfflineRadioStation, OfflineLDNKeyEpoch, MAX_PN
 
 STA=bytes.fromhex("020000000001")
 PEER=bytes.fromhex("020000000002")
@@ -245,6 +245,60 @@ class ComposedRadioTests(unittest.TestCase):
                     if phase=="eof":s.close()
                     else:s.feed(b"",5)
             self.assertEqual(s.state,"failed")
+
+
+@unittest.skipUnless(importlib.util.find_spec("Crypto"),"optional offline crypto fixture dependency")
+class LDNKeyEpochTests(unittest.TestCase):
+    def epoch(self):
+        return OfflineLDNKeyEpoch(STA,PEER,fixture_key=KEY)
+
+    def downlink(self,destination,source,protocol,payload,pn,keyid):
+        from Crypto.Cipher import AES
+        hdr=bytes.fromhex("08420000")+destination+PEER+source+bytes(2)
+        aes=AES.new(KEY,AES.MODE_CCM,nonce=bytes(1)+PEER+pn.to_bytes(6,"big"),mac_len=8)
+        aes.update(hdr[:2]+hdr[4:22]+bytes(2))
+        ct,tag=aes.encrypt_and_digest(bytes.fromhex("aaaa03000000")+protocol+payload)
+        n=pn.to_bytes(6,"little")
+        return hdr+n[:2]+bytes((0,0x20|keyid<<6))+n[2:]+ct+tag
+
+    def test_control_before_authorization_and_data_after(self):
+        e=self.epoch()
+        ip=bytes.fromhex("0800")
+        eth=OTHER+STA+ip+b"fixture"
+        with self.assertRaises(ValueError):e.encode_ethernet(eth)
+        with self.assertRaises(ValueError):e.decode(self.downlink(STA,OTHER,ip,b"x",1,0))
+        tx=e.encode_control(PEER,b"request")
+        self.assertEqual(tx[24:32],bytes.fromhex("0100002000000000"))
+        reply=self.downlink(STA,PEER,e.CONTROL,b"reply",2,0)
+        self.assertEqual(e.decode(reply),("control",PEER,b"reply"))
+        with self.assertRaises(ValueError):e.decode(reply)
+        e.set_authorized_fixture()
+        self.assertEqual(e.encode_ethernet(eth)[24:32],bytes.fromhex("0200002000000000"))
+        self.assertEqual(e.decode(self.downlink(STA,OTHER,ip,b"fixture",3,0)),("ethernet",STA+OTHER+ip+b"fixture"))
+        with self.assertRaises(ValueError):e.set_authorized_fixture()
+
+    def test_broadcast_slot_and_replay(self):
+        e=self.epoch()
+        e.set_authorized_fixture()
+        broadcast=bytes([255])*6
+        arp=bytes.fromhex("0806")
+        wrong=self.downlink(broadcast,OTHER,arp,b"arp",7,0)
+        with self.assertRaises(ValueError):e.decode(wrong)
+        frame=self.downlink(broadcast,OTHER,arp,b"arp",7,1)
+        self.assertEqual(e.decode(frame),("ethernet",broadcast+OTHER+arp+b"arp"))
+        with self.assertRaises(ValueError):e.decode(frame)
+        with self.assertRaises(ValueError):e.decode(self.downlink(STA,OTHER,arp,b"x",8,1))
+        with self.assertRaises(ValueError):e.group.encode_station_data(OTHER,b"x")
+        e.close()
+        self.assertTrue(e.direct.closed and e.group.closed)
+        with self.assertRaises(ValueError):e.decode(frame)
+
+    def test_control_peer_and_group_restrictions(self):
+        e=self.epoch()
+        with self.assertRaises(ValueError):e.encode_control(OTHER,b"x")
+        with self.assertRaises(ValueError):e.decode(self.downlink(STA,OTHER,e.CONTROL,b"x",1,0))
+        with self.assertRaises(ValueError):e.decode(self.downlink(bytes([255])*6,PEER,e.CONTROL,b"x",2,1))
+        with self.assertRaises(ValueError):e.decode(self.downlink(bytes.fromhex("010000000001"),PEER,e.CONTROL,b"x",3,1))
 
 if __name__=="__main__":
     unittest.main()
