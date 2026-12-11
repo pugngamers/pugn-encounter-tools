@@ -249,4 +249,48 @@ class RadioLinkTests(unittest.TestCase):
         for peer in (sta,bytes(6),b"short",bytes.fromhex("030000000002")):
             with self.assertRaises(ValueError):r.StationAssociationObserver(sta,peer)
 
+
+    def test_station_join_plan_handshake(self):
+        sta=bytes.fromhex("020000000001")
+        peer=bytes.fromhex("020000000002")
+        ies=bytes.fromhex("000474657374010182")
+        plan=r.StationJoinPlan(sta,peer,capability=1,listen_interval=10,ies=ies)
+        def response(subtype,body):
+            return struct.pack("<HH",subtype<<4,0)+sta+peer+peer+bytes(2)+body
+        auth=response(11,struct.pack("<HHH",0,2,0))
+        assoc=response(1,struct.pack("<HHH",1,0,0xc007))
+        self.assertIsNone(plan.observe(auth,0))
+        request=plan.authentication_request(1,1)
+        self.assertEqual(request,struct.pack("<HH",0xb0,0)+peer+sta+peer+struct.pack("<H",16)+struct.pack("<HHH",0,1,0))
+        self.assertIsNone(plan.observe(assoc,1.1))
+        self.assertEqual(plan.observe(auth,1.2).phase,"authentication")
+        self.assertIsNone(plan.observe(assoc,1.3))
+        request=plan.association_request(2,1.4)
+        self.assertEqual(request,struct.pack("<HH",0,0)+peer+sta+peer+struct.pack("<H",32)+struct.pack("<HH",1,10)+ies)
+        self.assertEqual(plan.observe(assoc,2).association_id,7)
+        self.assertEqual(plan.state,"associated_unverified")
+        plan.close()
+        self.assertEqual(plan.state,"closed")
+
+    def test_station_join_plan_fail_closed(self):
+        sta=bytes.fromhex("020000000001")
+        peer=bytes.fromhex("020000000002")
+        ies=bytes.fromhex("000474657374010182")
+        def plan():
+            return r.StationJoinPlan(sta,peer,capability=1,listen_interval=10,ies=ies)
+        for action in ("premature","timeout","repeat","sequence","clock"):
+            p=plan()
+            with self.assertRaises(ValueError):
+                if action=="premature":p.association_request(1,0)
+                elif action=="sequence":p.authentication_request(4096,0)
+                else:
+                    p.authentication_request(1,1)
+                    if action=="timeout":p.tick(4)
+                    elif action=="repeat":p.authentication_request(2,2)
+                    else:p.tick(0)
+            self.assertEqual(p.state,"failed")
+        for invalid in (b"",ies+b"\x00",ies+b"\x00\x01x",ies[:-1]):
+            with self.assertRaises(ValueError):
+                r.StationJoinPlan(sta,peer,capability=1,listen_interval=10,ies=invalid)
+
 if __name__=="__main__":unittest.main()
