@@ -15,6 +15,17 @@ if (args.Length == 1 && args[0] == "--pugn-selftest")
 if (args.Length == 1 && args[0] == "--pugn-guard-fixture-ok") return;
 if (args.Length == 1 && args[0] == "--pugn-guard-fixture-fail") { Environment.ExitCode=17; return; }
 if (args.Length == 1 && args[0] == "--pugn-guard-fixture-slow") { Thread.Sleep(1500); return; }
+if (args.Length == 1 && args[0] == "--check-recovery-state")
+{
+    var journal=Path.Combine(ServiceConfig.Folder,"pugn-mt7922-recovery-required");
+    var stage=PugNRecoveryGuard.InspectJournal(journal);
+    var absent=PugNSupervisedSession.IntentAbsent(journal);
+    Console.WriteLine("Worker journal: "+stage);
+    Console.WriteLine("Supervisor intent: "+(absent?"absent":"present_or_unreadable"));
+    Console.WriteLine("Read-only evidence; hardware recovery and launch not authorized.");
+    Environment.ExitCode=(absent && stage=="journal_missing")?0:1;
+    return;
+}
 if (args.Length == 1 && args[0] == "--check-staged-runtime")
 {
     try
