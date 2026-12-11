@@ -37,7 +37,7 @@ $includes = @("/I$km", "/I$km\crt", "/I$($wdf.FullName)", "/I$sdk\shared",
 Write-Host "WDK $wdkVersion, SDK $kitVersion, KMDF $($wdf.Name), MSVC $($msvc.Name)"
 foreach ($file in @('PugNDmaArena.c','PugNRingStorage.c','PugNStop.c')) {
     $obj = Join-Path $out ([IO.Path]::GetFileNameWithoutExtension($file)+'.obj')
-    & $cl /nologo /c /TC /std:c11 /W4 /WX /kernel /Zl /GS /D_AMD64_ /DAMD64 /D_WIN64 @includes "/Fo$obj" (Join-Path $PSScriptRoot $file)
+    & $cl /nologo /c /TC /std:c11 /W4 /WX /kernel /Zl /GS /DPUGN_KERNEL_BUILD /D_AMD64_ /DAMD64 /D_WIN64 @includes "/Fo$obj" (Join-Path $PSScriptRoot $file)
     if ($LASTEXITCODE -ne 0 -or !(Test-Path $obj)) { throw "Kernel object compile failed: $file" }
 }
 Write-Host 'PUGN_WDK_OBJECT_COMPILE_PASS (no driver linked, signed, installed or executed)'

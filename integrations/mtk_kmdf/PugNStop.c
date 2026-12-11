@@ -11,21 +11,21 @@
 #define WFSYS_RESET_N (1u<<0)
 #define WFSYS_INIT_DONE (1u<<4)
 
-static int readValid(const PugNStopOps *o,void *c,enum PugNStopRegister r,uint32_t *v)
+static int readValid(const PugNStopOps *o,void *c,enum PugNStopRegister r,PugNU32 *v)
 {
     return o->accessible(c)==1 && o->read(c,r,v)==1 &&
            *v!=0xffffffffu && *v!=0xdeadfeedu;
 }
-static int writeChecked(const PugNStopOps *o,void *c,enum PugNStopRegister r,uint32_t v)
+static int writeChecked(const PugNStopOps *o,void *c,enum PugNStopRegister r,PugNU32 v)
 {
     return o->accessible(c)==1 && o->write(c,r,v)==1;
 }
 static int poll(const PugNStopOps *o,void *c,enum PugNStopRegister r,
-                uint32_t mask,uint32_t expected,unsigned budget)
+                PugNU32 mask,PugNU32 expected,unsigned budget)
 {
-    uint64_t start=o->nowMs(c), last=start, now;
+    PugNU64 start=o->nowMs(c), last=start, now;
     unsigned i;
-    uint32_t v;
+    PugNU32 v;
     /* Bound iteration count independently of a stalled monotonic clock.
      * A callback which blocks indefinitely is not supported by this API. */
     for (i=0;i<=budget;++i) {
@@ -40,15 +40,15 @@ static int poll(const PugNStopOps *o,void *c,enum PugNStopRegister r,
 }
 static int delayAtLeast(const PugNStopOps *o,void *c,unsigned ms)
 {
-    uint64_t start=o->nowMs(c), end;
+    PugNU64 start=o->nowMs(c), end;
     if (o->delayMs(c,ms)!=1) return 0;
     end=o->nowMs(c);
     return end>=start && end-start>=ms && end-start<=ms+500u;
 }
 static int updateBits(const PugNStopOps *o,void *c,enum PugNStopRegister r,
-                      uint32_t clear,uint32_t set)
+                      PugNU32 clear,PugNU32 set)
 {
-    uint32_t v;
+    PugNU32 v;
     return readValid(o,c,r,&v) && writeChecked(o,c,r,(v&~clear)|set);
 }
 int PugNStopRadio(PugNLifecycle *s,enum PugNStopReason reason,
