@@ -1,0 +1,52 @@
+# Physical activation gate (not cleared)
+
+Baseline: successful build 48892946653. Windows 3.1.0 release is unchanged.
+
+The current bench is intentionally non-installable. Never activate its DMA
+rings or send firmware just because WDK compilation or simulated tests pass.
+
+## Evidence required before a first physical DMA-active session
+
+1. Device-scoped DMA remapping verified on the *actual* RC72LA / 14c3:0616
+   host, not inferred from the global Kernel DMA Protection indicator, a
+   Windows configuration checkbox, or WDF common-buffer success. A supported
+   Windows driver model, DMA-remapping compatibility and signed packaging are
+   needed. Consult Microsoft's DMA remapping guidance and validate the actual
+   platform. No disablement of HVCI, Secure Boot or IOMMU.
+2. Kernel owner must drain and synchronize all work before power-down,
+   stop DMA and confirm readbacks while hardware access is still valid.
+   Review framework DMA callbacks and self-managed I/O sequencing; D0Exit
+   alone is insufficient. Surprise removal may force resource destruction
+   even if prior stop evidence is absent. Need reviewed platform isolation
+   or a supported bus-level mechanism that proves stale DMA cannot target
+   released memory, including a lost device and forced teardown.
+3. Firmware files must be the exact approved MT7922 ROM patch
+   WIFI_MT7922_patch_mcu_1_1_hdr.bin and RAM WIFI_RAM_CODE_MT7922_1.bin from
+   a lawful known source. Pin exact SHA-256 and chip/revision compatibility
+   in a trusted, independently reviewed package. Do not allow a user to
+   provide arbitrary firmware or MCU addresses. No approved hashes or
+   firmware bytes are supplied in this commit; parser success is structural
+   only. Test against authentic images before approving the format assumptions.
+4. Implement a bounded kernel-owned MCU and firmware transport (descriptor
+   publication, queue ownership, matching MCU responses, patch semaphore
+   release, download completions and ROM-init checks). Enforce the approved
+   device address policy and independent response validation. The current
+   startup transition policy does not send commands or establish these facts.
+5. Review passive US 2.4 GHz / 20 MHz channel 1–11 regulatory configuration,
+   calibration and MAC initialization. No transmission or automatic
+   selection until separate real-hardware protocol and regulatory validation.
+6. Recovery test plan: dedicated host, verified OEM driver backup, independent
+   connectivity, no concurrent radio owner, documented reboot recovery.
+   Obtain physical normal stop/restore evidence before any reviewed failure
+   injection. No force-rebind after ambiguous DMA stop.
+
+References:
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/pci/enabling-dma-remapping-for-device-drivers
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/supporting-power-management-for-dma-devices
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/surprise-removal-sequence
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdfdevice/nc-wdfdevice-evt_wdf_device_d0_exit
+
+No activation authorization or physical test instruction is issued here.
+If platform isolation cannot be established using supported mechanisms,
+keep ESP32 as the stable Windows backend rather than force experimental
+hardware acquisition.

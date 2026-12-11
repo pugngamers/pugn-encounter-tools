@@ -1,0 +1,72 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include "PugNFirmware.h"
+#include "PugNBootPlan.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+static void putBE(unsigned char *p,unsigned v) {
+    p[0]=(unsigned char)(v>>24);p[1]=(unsigned char)(v>>16);
+    p[2]=(unsigned char)(v>>8);p[3]=(unsigned char)v;
+}
+static void putLE(unsigned char *p,unsigned v) {
+    p[0]=(unsigned char)v;p[1]=(unsigned char)(v>>8);
+    p[2]=(unsigned char)(v>>16);p[3]=(unsigned char)(v>>24);
+}
+int main(void) {
+    unsigned char patch[168]={0},ram[88]={0},bad[168];
+    PugNFwPlan p;
+    unsigned i,mask,event;
+    /* 96 + 64 + 8 bytes. Synthetic data, not actual firmware. */
+    putBE(patch+44,1);putBE(patch+96,2);putBE(patch+100,160);
+    putBE(patch+104,8);putBE(patch+108,0x200000);putBE(patch+112,8);
+    assert(PugNParsePatch(patch,sizeof(patch),&p));
+    assert(p.count==1 && p.regions[0].offset==160 && p.regions[0].length==8);
+    for(i=0;i<sizeof(patch);++i) {
+        assert(!PugNParsePatch(patch,i,&p) && p.count==0);
+    }
+    memcpy(bad,patch,sizeof(patch));putBE(bad+100,159);
+    assert(!PugNParsePatch(bad,sizeof(bad),&p));
+    memcpy(bad,patch,sizeof(patch));putBE(bad+108,0xffffffffu);
+    assert(!PugNParsePatch(bad,sizeof(bad),&p));
+    memcpy(bad,patch,sizeof(patch));putBE(bad+44,65);
+    assert(!PugNParsePatch(bad,sizeof(bad),&p));
+    memcpy(bad,patch,sizeof(patch));putBE(bad+116,0x03000000);
+    assert(!PugNParsePatch(bad,sizeof(bad),&p));
+    /* 12 bytes payload, 40 byte region, 36 byte trailer. */
+    putLE(ram+12+16,0x100000);putLE(ram+12+20,12);ram[12+24]=0x20;
+    ram[sizeof(ram)-36+2]=1;
+    assert(PugNParseRam(ram,sizeof(ram),&p));
+    assert(p.count==1 && p.overridePresent && p.overrideAddress==0x100000);
+    for(i=0;i<sizeof(ram);++i) {
+        assert(!PugNParseRam(ram,i,&p) && p.count==0);
+    }
+    putLE(ram+12+20,13);assert(!PugNParseRam(ram,sizeof(ram),&p));
+    putLE(ram+12+20,12);ram[36]=0x60;assert(!PugNParseRam(ram,sizeof(ram),&p));
+    ram[36]=0x80;assert(!PugNParseRam(ram,sizeof(ram),&p));
+    for(mask=0;mask<128;++mask) {
+        PugNBootContext b={0};
+        PugNBootPreconditions a={mask&1,(mask>>1)&1,(mask>>2)&1,(mask>>3)&1,
+            (mask>>4)&1,(mask>>5)&1,(mask>>6)&1};
+        assert(PugNBootAdvance(&b,PugnBootValidate,&a,1)==(mask==127));
+        assert(!PugNBootCanDiscover(&b));
+    }
+    { PugNBootPreconditions a={1,1,1,1,1,1,1};
+      for(event=1;event<=8;++event) {
+          PugNBootContext b={0};
+          for(i=1;i<event;++i) assert(PugNBootAdvance(&b,(enum PugNBootEvent)i,&a,1));
+          assert(!PugNBootAdvance(&b,(enum PugNBootEvent)event,&a,0));
+          assert(b.phase==PugnBootFailed && !PugNBootCanDiscover(&b));
+      }
+      { PugNBootContext b={0};
+        for(i=1;i<=8;++i) assert(PugNBootAdvance(&b,(enum PugNBootEvent)i,&a,1));
+        assert(PugNBootCanDiscover(&b));
+        assert(!PugNBootAdvance(&b,PugnBootValidate,&a,1));
+      }
+      { PugNBootContext b={0};
+        assert(!PugNBootAdvance(&b,PugnBootRomConfirmed,&a,1));
+        assert(b.phase==PugnBootFailed);
+      }
+    }
+    puts("PASS: firmware structural fixtures, truncations, 128 boot preconditions, each boot failure and ordering");
+    return 0;
+}

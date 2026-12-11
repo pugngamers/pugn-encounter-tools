@@ -35,7 +35,7 @@ $env:_CL_ = ''
 $includes = @("/I$km", "/I$km\crt", "/I$($wdf.FullName)", "/I$sdk\shared",
               "/I$sdk\ucrt", "/I$($msvc.FullName)\include")
 Write-Host "WDK $wdkVersion, SDK $kitVersion, KMDF $($wdf.Name), MSVC $($msvc.Name)"
-foreach ($file in @('PugNDmaArena.c','PugNRingStorage.c','PugNStop.c','PugNStopMmio.c','PugNBenchDevice.c')) {
+foreach ($file in @('PugNDmaArena.c','PugNRingStorage.c','PugNStop.c','PugNStopMmio.c','PugNBenchDevice.c','PugNFirmware.c')) {
     $obj = Join-Path $out ([IO.Path]::GetFileNameWithoutExtension($file)+'.obj')
     & $cl /nologo /c /TC /std:c11 /W4 /WX /kernel /Zl /GS /DPUGN_KERNEL_BUILD /D_AMD64_ /DAMD64 /D_WIN64 @includes "/Fo$obj" (Join-Path $PSScriptRoot $file)
     if ($LASTEXITCODE -ne 0 -or !(Test-Path $obj)) { throw "Kernel object compile failed: $file" }
