@@ -1,9 +1,11 @@
 import importlib.util
+import os
+import struct
 import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
-from mtk_ccmp_reference import OfflineStationCCMP, MAX_PN
+from mtk_ccmp_reference import OfflineStationCCMP, OfflineEthernetBridge, MAX_PN
 
 STA=bytes.fromhex("020000000001")
 PEER=bytes.fromhex("020000000002")
@@ -67,6 +69,65 @@ class CCMPTTests(unittest.TestCase):
             with self.assertRaises(ValueError):self.session(pn)
         with self.assertRaises(ValueError):
             OfflineStationCCMP(STA,PEER,key=b"short",first_tx_pn=1)
+
+
+
+@unittest.skipUnless(importlib.util.find_spec("Crypto"),"optional offline crypto fixture dependency")
+class EthernetBridgeTests(unittest.TestCase):
+    def bridge(self):
+        return OfflineEthernetBridge(OfflineStationCCMP(STA,PEER,key=KEY,first_tx_pn=1))
+
+    def peer_frame(self, source, protocol, payload, pn=9):
+        # Independent peer fixture; no hardware or network traffic.
+        from Crypto.Cipher import AES
+        header=bytes.fromhex("08420000")+STA+PEER+source+bytes(2)
+        aad=header[:2]+header[4:22]+bytes(2)
+        nonce=bytes(1)+PEER+pn.to_bytes(6,"big")
+        aes=AES.new(KEY,AES.MODE_CCM,nonce=nonce,mac_len=8)
+        aes.update(aad)
+        ciphertext,tag=aes.encrypt_and_digest(bytes.fromhex("aaaa03000000")+protocol+payload)
+        number=pn.to_bytes(6,"little")
+        return header+number[:2]+bytes.fromhex("0020")+number[2:]+ciphertext+tag
+
+    def test_ethernet_mapping(self):
+        b=self.bridge()
+        self.assertEqual(b.encode_ethernet(OTHER+STA+bytes.fromhex("0800")+b"test"),UPLINK)
+        self.assertEqual(b.decode_ethernet(DOWN9),STA+OTHER+bytes.fromhex("0800")+b"test")
+        with self.assertRaises(ValueError):b.decode_ethernet(DOWN9)
+        b.close()
+        with self.assertRaises(ValueError):b.encode_ethernet(OTHER+STA+bytes.fromhex("0800")+b"test")
+
+    def test_bridge_rejects_wrong_source_and_unsupported_protocol(self):
+        b=self.bridge()
+        for frame in (OTHER+PEER+bytes.fromhex("0800")+b"x",OTHER+STA+bytes.fromhex("86dd")+b"x",
+                      OTHER+STA+bytes.fromhex("0800"),OTHER+STA+bytes.fromhex("0800")+bytes(1501)):
+            with self.assertRaises(ValueError):b.encode_ethernet(frame)
+        with self.assertRaises(ValueError):b.decode_ethernet(self.peer_frame(OTHER,bytes.fromhex("86dd"),b"x"))
+        self.assertEqual(b.decode_ethernet(self.peer_frame(OTHER,bytes.fromhex("0806"),b"arp",10)),
+                         STA+OTHER+bytes.fromhex("0806")+b"arp")
+
+    @unittest.skipUnless(os.environ.get("PUGN_PINNED_IP_MODULE"),"pinned upstream fixture not checked out")
+    def test_pinned_userspace_stack_arp_and_ip(self):
+        spec=importlib.util.spec_from_file_location("pugn_fixture_ip",os.environ["PUGN_PINNED_IP_MODULE"])
+        ip=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ip)
+        b=self.bridge()
+        emitted=[]
+        stack=ip.Stack("fixture-station",STA,lambda frame:emitted.append(b.encode_ethernet(frame)))
+        stack.set_address("192.0.2.2","192.0.2.255")
+        arp=struct.pack("!HHBBH6s4s6s4s",1,0x0800,6,4,1,OTHER,bytes([192,0,2,1]),bytes(6),bytes([192,0,2,2]))
+        stack.deliver(b.decode_ethernet(self.peer_frame(OTHER,bytes.fromhex("0806"),arp)))
+        self.assertEqual(stack.counters["arp_replies"],1)
+        self.assertEqual(len(emitted),1)
+        self.assertEqual(emitted[0][4:22],PEER+STA+OTHER)
+        received=[]
+        stack.add_protocol(99,lambda src,dst,payload:received.append((src,dst,payload)))
+        packet=ip.build_ipv4("192.0.2.1","192.0.2.2",99,b"offline")[0]
+        stack.deliver(b.decode_ethernet(self.peer_frame(OTHER,bytes.fromhex("0800"),packet,10)))
+        self.assertEqual(received,[("192.0.2.1","192.0.2.2",b"offline")])
+        self.assertTrue(stack.send_ip(99,"192.0.2.1",b"response"))
+        self.assertEqual(len(emitted),2)
+        self.assertEqual(emitted[1][24:32],bytes.fromhex("0200002000000000"))
 
 if __name__=="__main__":
     unittest.main()
