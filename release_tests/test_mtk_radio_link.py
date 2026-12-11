@@ -205,4 +205,48 @@ class RadioLinkTests(unittest.TestCase):
             with self.assertRaises(ValueError):session.feed(ack,3 if late else 2.1)
             self.assertEqual(session.state,"failed")
 
+
+    def test_station_observer_sequence_and_peer(self):
+        sta=bytes.fromhex("020000000001")
+        peer=bytes.fromhex("020000000002")
+        other=bytes.fromhex("020000000003")
+        def frame(subtype,body,source=peer,flags=0,seq=0):
+            return struct.pack("<HH",subtype<<4|flags,0)+sta+source+peer+struct.pack("<H",seq)+body
+        auth=struct.pack("<HHH",0,2,0)
+        assoc=struct.pack("<HHH",1,0,0xc007)
+        obs=r.StationAssociationObserver(sta,peer)
+        self.assertIsNone(obs.observe(frame(1,assoc)))
+        self.assertIsNone(obs.observe(frame(11,auth,source=other)))
+        self.assertIsNone(obs.observe(frame(11,auth,flags=0x4000)))
+        self.assertIsNone(obs.observe(frame(11,auth,seq=1)))
+        self.assertIsNone(obs.observe(frame(11,auth[:-1])))
+        self.assertEqual(obs.observe(frame(11,auth)),r.StationAssociationResult("authentication",0))
+        self.assertIsNone(obs.observe(frame(11,auth)))
+        self.assertEqual(obs.observe(frame(1,assoc)),r.StationAssociationResult("association",0,7))
+        self.assertEqual(obs.state,"associated_unverified")
+        self.assertEqual(obs.observe(frame(12,struct.pack("<H",3))),r.StationAssociationResult("disconnected",3))
+        with self.assertRaises(ValueError):obs.observe(frame(1,assoc))
+
+    def test_station_observer_rejection(self):
+        sta=bytes.fromhex("020000000001")
+        peer=bytes.fromhex("020000000002")
+        def frame(subtype,body):
+            return struct.pack("<HH",subtype<<4,0)+sta+peer+peer+bytes(2)+body
+        obs=r.StationAssociationObserver(sta,peer)
+        self.assertEqual(obs.observe(frame(11,struct.pack("<HHH",0,2,13))).status,13)
+        self.assertEqual(obs.state,"failed")
+        for status,aid in ((17,0),(0,0),(0,0xc000),(0,0xc7d8)):
+            obs=r.StationAssociationObserver(sta,peer)
+            obs.observe(frame(11,struct.pack("<HHH",0,2,0)))
+            response=frame(1,struct.pack("<HHH",1,status,aid))
+            if status:self.assertEqual(obs.observe(response).status,status)
+            else:
+                with self.assertRaises(ValueError):obs.observe(response)
+            self.assertEqual(obs.state,"failed")
+
+    def test_station_observer_invalid_addresses(self):
+        sta=bytes.fromhex("020000000001")
+        for peer in (sta,bytes(6),b"short",bytes.fromhex("030000000002")):
+            with self.assertRaises(ValueError):r.StationAssociationObserver(sta,peer)
+
 if __name__=="__main__":unittest.main()
