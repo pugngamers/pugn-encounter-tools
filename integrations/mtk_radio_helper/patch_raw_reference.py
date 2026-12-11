@@ -68,11 +68,52 @@ REPLACEMENTS = [
   [
     "        if (pugn_raw && ((c.payload[0] & 3u) != 2u)) { g_quit_requested = true; break; }",
     "        if (pugn_raw && (((c.payload[0] & 3u) != 2u) || pugn_tx_seen || !awdl_tx_q.empty())) { g_quit_requested = true; break; }"
+  ],
+  [
+    "  mtk::MtkDevice dev(log_line);",
+    "  mtk::MtkDevice dev(log_line);\n  dev.set_pugn_raw_rx(pugn_raw);"
+  ],
+  [
+    "void append_rx_wire(const mtk::RxFrame &f, std::vector<uint8_t> &batch) {",
+    "// Raw reference only: parser has rejected descriptor FCS errors and\n// split frames; upstream RxFrame contract excludes the FCS. This reports\n// that software contract, not independently measured over-air integrity.\nvoid append_pugn_rx_wire(const mtk::RxFrame &f, std::vector<uint8_t> &batch) {\n  const uint16_t freq = channel_to_mhz(f.channel);\n  const uint16_t channel_flags = 0x00a0u;\n  const uint8_t rt[] = {0,0,15,0,0x2a,0,0,0,0,0,\n      static_cast<uint8_t>(freq),static_cast<uint8_t>(freq >> 8),\n      static_cast<uint8_t>(channel_flags),static_cast<uint8_t>(channel_flags >> 8),\n      static_cast<uint8_t>(f.dbm)};\n  const radio_link_header hdr{static_cast<uint16_t>(RADIO_LINK_RX),0,\n      static_cast<uint32_t>(sizeof(rt)+f.len)};\n  const size_t old = batch.size();\n  batch.resize(old+sizeof(hdr)+sizeof(rt)+f.len);\n  uint8_t *dst = batch.data()+old;\n  std::memcpy(dst,&hdr,sizeof(hdr));\n  std::memcpy(dst+sizeof(hdr),rt,sizeof(rt));\n  std::memcpy(dst+sizeof(hdr)+sizeof(rt),f.data,f.len);\n}\n\nvoid append_rx_wire(const mtk::RxFrame &f, std::vector<uint8_t> &batch) {"
+  ],
+  [
+    "            sizeof(MinimalRadiotap) + f.len <= RADIO_LINK_MAX_PAYLOAD)\n          append_rx_wire(f, rx_batch);",
+    "            15u + f.len <= RADIO_LINK_MAX_PAYLOAD)\n          append_pugn_rx_wire(f, rx_batch);"
+  ],
+  [
+    "        dev.set_address(own_mac.data());",
+    "        if (!dev.set_address(own_mac.data()) && pugn_raw) { g_quit_requested = true; break; }"
   ]
 ]
 
-def patch(source):
-    for old,new in REPLACEMENTS:
+DEVICE_HEADER_REPLACEMENTS = [
+  [
+    "  void set_stop_check(StopCheck fn) { _stopping = std::move(fn); }",
+    "  void set_stop_check(StopCheck fn) { _stopping = std::move(fn); }\n  void set_pugn_raw_rx(bool enabled) { _pugn_raw_rx = enabled; }"
+  ],
+  [
+    "  std::vector<uint8_t> _rx_unpad_buf;",
+    "  bool _pugn_raw_rx = false;\n  std::vector<uint8_t> _rx_unpad_buf;"
+  ]
+]
+DEVICE_SOURCE_REPLACEMENTS = [
+  [
+    "  if (rx_ch == 0) rx_ch = _channel;",
+    "  if (_pugn_raw_rx && (rx_ch < 1 || rx_ch > 11)) return false;\n  if (rx_ch == 0) rx_ch = _channel;"
+  ],
+  [
+    "  const bool sealed = (frame_ptr[1] & 0x40u) != 0;",
+    "  if (_pugn_raw_rx && amsdu_part != 0u) return false;\n  const bool sealed = (frame_ptr[1] & 0x40u) != 0;"
+  ],
+  [
+    "    snoop_rx_ba(f.data, f.len);",
+    "    if (!_pugn_raw_rx) snoop_rx_ba(f.data, f.len);"
+  ]
+]
+
+def patch(source, replacements=REPLACEMENTS):
+    for old,new in replacements:
         if source.count(old)!=1:
             raise ValueError("Pinned source anchor missing or non-unique: "+old[:80])
         source=source.replace(old,new,1)
@@ -80,4 +121,6 @@ def patch(source):
 
 if __name__=="__main__":
     path=Path(sys.argv[1])
-    path.write_text(patch(path.read_text(encoding="utf-8")),encoding="utf-8")
+    for name,replacements in ((path.name,REPLACEMENTS),("mtk_dev.h",DEVICE_HEADER_REPLACEMENTS),("mtk_dev.cpp",DEVICE_SOURCE_REPLACEMENTS)):
+        target=path.with_name(name)
+        target.write_text(patch(target.read_text(encoding="utf-8"),replacements),encoding="utf-8")
