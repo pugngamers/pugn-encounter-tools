@@ -213,3 +213,15 @@ jobs:
           path: dist-preview/PugN-RNG-Integration.zip
           retention-days: 7
 
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: build/go.mod
+      - name: Stage stable 3.1 USB-only installer candidate
+        shell: pwsh
+        run: ./engine3/Stage-3.1.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UNSIGNED-PokeBot-Turbo-3.1.0-RC
+          path: dist-rc/*
+          retention-days: 14

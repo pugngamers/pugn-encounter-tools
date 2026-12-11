@@ -75,7 +75,16 @@ def checked_native(folder):
             result[name]=p
     return result
 
-def build(repo,version,out,external_metadata=False,native_folder=None):
+# Native Wi-Fi development modules are not part of the released USB backend.
+EXPERIMENTAL_RADIO_MODULES=frozenset({
+    "mtk_radio_link.py","mtk_ccmp_reference.py","mtk_discovery_transport.py",
+    "mtk_pokeldn_adapter.py","mtk_pipe_probe.py","ally_radio_manager.py",
+})
+def build(repo,version,out,external_metadata=False,native_folder=None,*,pokeldn_archive=None,pokeldn_source=None):
+    if (pokeldn_archive is None)!=(pokeldn_source is None):
+        raise ValueError("Both pinned PokeLDN archives required")
+    if version=="3.1.0" and pokeldn_archive is None:
+        raise ValueError("3.1 installer requires verified PokeLDN bundle")
     if not external_metadata or repo!='pugngamers/pugn-encounter-tools':
         raise ValueError('Private staging: use --external-metadata and the new repository identity.')
     validate_repo(repo)
@@ -100,6 +109,7 @@ def build(repo,version,out,external_metadata=False,native_folder=None):
         with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
             for p,r in clean_files():
                 if r.as_posix() in {'release.json','turbo_icon.png','turbo_icon.ico','compatibility_requirements.json'}:continue
+                if r.as_posix() in EXPERIMENTAL_RADIO_MODULES:continue
                 if r.as_posix().startswith('modules/data/') and r.as_posix()[len('modules/data/'):] in excluded:continue
                 z.write(p,'PokeBot/'+r.as_posix())
             if external_metadata:
@@ -111,6 +121,9 @@ def build(repo,version,out,external_metadata=False,native_folder=None):
                     z.writestr("PokeBot/intelligent_engine/pkhex-manifest.json",json.dumps({"sha256":hashlib.sha256(native["PugN.PKHeXCheck.exe"].read_bytes()).hexdigest()},indent=2)+"\n")
                 z.writestr('PokeBot/intelligent_engine/engine-manifest.json',json.dumps(
                     {name:hashlib.sha256(native[name].read_bytes()).hexdigest() for name in NATIVE_ENGINES},sort_keys=True,indent=2)+'\n')
+            if pokeldn_archive is not None:
+                from engine3.bundle_pokeldn import add_bundle
+                add_bundle(z,"PokeBot/",pokeldn_archive,pokeldn_source)
             z.writestr('PokeBot/release.json',json.dumps({'name':'PokeBot Turbo','version':version,'github_repository':repo,'update_public_key':key},indent=2));z.write(launcher,'PokeBot/PokeBot Turbo.exe');z.write(engine,'PokeBot/Uninstall.exe')
         setup=out/f'PokeBot_Turbo_{version}_Setup.exe';payload=archive.read_bytes();setup.write_bytes(wrapper.read_bytes()+payload+MAGIC+struct.pack('<Q',len(payload))+hashlib.sha256(payload).digest())
     digest=hashlib.sha256(setup.read_bytes()).hexdigest()
@@ -127,4 +140,4 @@ def build(repo,version,out,external_metadata=False,native_folder=None):
     print(setup,setup.stat().st_size)
     return setup
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--repo',default='');p.add_argument('--version',default='2.5.8');p.add_argument('--out',type=Path,default=ROOT/'dist');p.add_argument('--external-metadata',action='store_true');p.add_argument('--native-folder',type=Path);a=p.parse_args();build(a.repo,a.version,a.out.resolve(),a.external_metadata,a.native_folder)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--repo',default='');p.add_argument('--version',default='2.5.8');p.add_argument('--out',type=Path,default=ROOT/'dist');p.add_argument('--external-metadata',action='store_true');p.add_argument('--native-folder',type=Path);p.add_argument('--pokeldn-archive',type=Path);p.add_argument('--pokeldn-source',type=Path);a=p.parse_args();build(a.repo,a.version,a.out.resolve(),a.external_metadata,a.native_folder,pokeldn_archive=a.pokeldn_archive,pokeldn_source=a.pokeldn_source)
