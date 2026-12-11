@@ -4,6 +4,7 @@
  * BAR0, not the largest memory resource or caller-provided address.
  */
 #include "PugNBenchDevice.h"
+#include <wdmguid.h> /* GUID_BUS_INTERFACE_STANDARD */
 
 typedef struct _PUGN_BENCH_CONTEXT {
     PUGN_RING_STORAGE Storage;
