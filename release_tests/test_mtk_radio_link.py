@@ -118,4 +118,36 @@ class RadioLinkTests(unittest.TestCase):
         decoder.finish()
         self.assertEqual([payload[1] for kind,payload in events if kind==r.RX],frames)
 
+
+    def test_raw_channel_result_split_reads(self):
+        raw=packet(r.HELLO,struct.pack("<IBBBB",3,6,20,0,r.RAW_REFERENCE_MARKER))
+        ack=packet(r.CHANNEL_RESULT,bytes([11,11,20,1]))
+        decoder=r.ReceiveDecoder(require_raw=True)
+        events=[]
+        for i in range(0,len(raw+ack+RX),3):
+            events.extend(decoder.feed((raw+ack+RX)[i:i+3]))
+        decoder.finish()
+        self.assertEqual(events[1],(r.CHANNEL_RESULT,r.ChannelResult(11,11,20,True)))
+        self.assertEqual(events[2],(r.RX,(TAP,FRAME)))
+
+    def test_channel_result_failure_not_success(self):
+        result=r.parse_channel_result(bytes([11,6,20,0]))
+        self.assertFalse(result.driver_ok)
+        self.assertEqual(result.reported,6)
+
+    def test_channel_result_fail_closed(self):
+        raw=packet(r.HELLO,struct.pack("<IBBBB",3,6,20,0,r.RAW_REFERENCE_MARKER))
+        for payload in (bytes([11,6,20,1]),bytes([11,11,40,1]),
+                        bytes([12,12,20,1]),bytes([11,11,20,2]),bytes(3),bytes(5)):
+            decoder=r.ReceiveDecoder(require_raw=True)
+            decoder.feed(raw)
+            with self.assertRaises(ValueError):
+                decoder.feed(packet(r.CHANNEL_RESULT,payload))
+            with self.assertRaises(ValueError):
+                decoder.feed(RX)
+        for decoder, prefix in ((r.ReceiveDecoder(),HELLO),(r.ReceiveDecoder(require_raw=True),b"")):
+            decoder.feed(prefix)
+            with self.assertRaises(ValueError):
+                decoder.feed(packet(r.CHANNEL_RESULT,bytes([6,6,20,1])))
+
 if __name__=="__main__":unittest.main()
