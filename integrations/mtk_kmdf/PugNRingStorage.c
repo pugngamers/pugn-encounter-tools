@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "PugNRingStorage.h"
+#include "PugNDescriptor.h"
 
 typedef struct _ALLOC_CONTEXT {
     PUGN_RING_STORAGE *Storage;
@@ -51,6 +52,26 @@ NTSTATUS PugNPrepareRingStorage(WDFDEVICE Device,PUGN_RING_STORAGE *s)
         s->Arena.ReservedBytes!=((SIZE_T)PUGN_LAYOUT_PAGES*PUGN_PAGE_BYTES)) {
         status=STATUS_DEVICE_CONFIGURATION_ERROR;
         goto failed;
+    }
+    /* Prepare the complete descriptor arrays before seal; no ring
+     * addresses are published and no hardware writes occur here. */
+    {
+        ULONG ring,slot,packet=0;
+        for (ring=0;ring<PUGN_RING_COUNT;++ring) {
+            PugNDescriptor *d=(PugNDescriptor *)s->Descriptors[ring].KernelAddress;
+            for (slot=0;slot<PugNRingSlots(ring);++slot,++packet) {
+                if (packet>=PUGN_PACKET_COUNT) {
+                    status=STATUS_DEVICE_CONFIGURATION_ERROR; goto failed;
+                }
+                if (ring<=PugnTxFwdl) PugNInitTxDescriptor(&d[slot]);
+                else if (!PugNInitRxDescriptor(&d[slot],s->Packets[packet].DeviceLogicalAddress)) {
+                    status=STATUS_DEVICE_CONFIGURATION_ERROR; goto failed;
+                }
+            }
+        }
+        if (packet!=PUGN_PACKET_COUNT) {
+            status=STATUS_DEVICE_CONFIGURATION_ERROR; goto failed;
+        }
     }
     status=PugNDmaArenaSeal(&s->Arena);
     if (!NT_SUCCESS(status)) goto failed;
