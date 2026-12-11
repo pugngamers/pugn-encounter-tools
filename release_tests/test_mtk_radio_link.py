@@ -150,4 +150,59 @@ class RadioLinkTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 decoder.feed(packet(r.CHANNEL_RESULT,bytes([6,6,20,1])))
 
+
+    def test_tuning_session_discards_unconfirmed_rx(self):
+        raw=packet(r.HELLO,struct.pack("<IBBBB",3,6,20,0,r.RAW_REFERENCE_MARKER))
+        def rx(ch):
+            return packet(r.RX,struct.pack("<BBHIHH",0,0,12,8,2407+5*ch,0)+FRAME)
+        session=r.RawTuningSession()
+        self.assertEqual(session.feed(raw,0),[])
+        self.assertEqual(len(session.feed(rx(6),1)),1)
+        session.begin_tune(11,2)
+        self.assertEqual(session.feed(rx(6)+rx(11),2.1),[])
+        ack=packet(r.CHANNEL_RESULT,bytes([11,11,20,1]))
+        self.assertEqual(session.feed(ack[:5],2.2),[])
+        events=session.feed(ack[5:]+rx(6)+rx(11),2.3)
+        self.assertEqual(len(events),1)
+        self.assertEqual(events[0]["mpdu"],FRAME)
+        self.assertEqual(session.channel,11)
+        self.assertEqual(session.feed(RX,2.4),[])
+        session.close()
+        with self.assertRaises(ValueError):session.tick(3)
+
+    def test_tuning_session_rejects_unexpected_results(self):
+        raw=packet(r.HELLO,struct.pack("<IBBBB",3,6,20,0,r.RAW_REFERENCE_MARKER))
+        for pending,result in ((False,[11,11,20,1]),(True,[6,6,20,1]),(True,[11,6,20,0])):
+            session=r.RawTuningSession()
+            session.feed(raw,0)
+            if pending:session.begin_tune(11,1)
+            with self.assertRaises(ValueError):
+                session.feed(packet(r.CHANNEL_RESULT,bytes(result)),1.5)
+            self.assertEqual(session.state,"failed")
+            with self.assertRaises(ValueError):session.tick(2)
+
+    def test_tuning_session_timeout_and_close(self):
+        raw=packet(r.HELLO,struct.pack("<IBBBB",3,6,20,0,r.RAW_REFERENCE_MARKER))
+        for operation in ("timeout","close","second","regression"):
+            session=r.RawTuningSession()
+            session.feed(raw,0)
+            session.begin_tune(11,1,timeout=2)
+            with self.assertRaises(ValueError):
+                if operation=="timeout":session.tick(3)
+                elif operation=="close":session.close()
+                elif operation=="second":session.begin_tune(1,2)
+                else:session.tick(0.5)
+            self.assertEqual(session.state,"failed")
+
+    def test_tuning_session_late_or_duplicate_ack(self):
+        raw=packet(r.HELLO,struct.pack("<IBBBB",3,6,20,0,r.RAW_REFERENCE_MARKER))
+        ack=packet(r.CHANNEL_RESULT,bytes([11,11,20,1]))
+        for late in (True,False):
+            session=r.RawTuningSession()
+            session.feed(raw,0)
+            session.begin_tune(11,1)
+            if not late:session.feed(ack,2)
+            with self.assertRaises(ValueError):session.feed(ack,3 if late else 2.1)
+            self.assertEqual(session.state,"failed")
+
 if __name__=="__main__":unittest.main()
