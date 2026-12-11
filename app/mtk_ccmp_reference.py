@@ -126,3 +126,53 @@ class OfflineStationCCMP:
         self.closed = True
         self._key = None
         self._rx_high.clear()
+
+
+class OfflineEthernetBridge:
+    """Translate fixture Ethernet II frames to/from authenticated station MPDUs.
+
+    No OS interface, sockets, or live I/O. Compatible byte shape for the
+    existing PokeLDN userspace port read()/write() boundary. The caller owns
+    a single fixture CCMP epoch. IPv4 and ARP only; custom LDN control,
+    multicast/group-key downlink and real station authorization are not modeled.
+    """
+    _SNAP = bytes.fromhex("aaaa03000000")
+    _TYPES = (b"\x08\x00", b"\x08\x06")
+
+    def __init__(self, ccmp):
+        if not isinstance(ccmp, OfflineStationCCMP) or ccmp.closed:
+            raise ValueError("Expected an open fixture CCMP epoch")
+        self.ccmp = ccmp
+        self._sequence = 0
+
+    def _ethernet_parts(self, frame):
+        if not isinstance(frame, bytes) or not 15 <= len(frame) <= 1514:
+            raise ValueError("Invalid Ethernet II length")
+        destination, source, protocol = frame[:6], frame[6:12], frame[12:14]
+        _mac(destination)
+        _mac(source)
+        if source[0]&1 or protocol not in self._TYPES:
+            raise ValueError("Unsupported Ethernet source or protocol")
+        return destination, source, protocol, frame[14:]
+
+    def encode_ethernet(self, frame, *, tid=None):
+        destination, source, protocol, payload = self._ethernet_parts(frame)
+        if source != self.ccmp.station:
+            raise ValueError("Ethernet source differs from selected station")
+        sequence = self._sequence
+        self._sequence = (sequence + 1) & 4095
+        return self.ccmp.encode_station_data(
+            destination, self._SNAP + protocol + payload,
+            sequence=sequence, tid=tid)
+
+    def decode_ethernet(self, mpdu):
+        # CCMP authenticates address fields and payload before exposure.
+        payload = self.ccmp.decode_peer_data(mpdu)
+        if len(payload)<9 or not payload.startswith(self._SNAP):
+            raise ValueError("Expected RFC1042 SNAP")
+        frame = mpdu[4:10] + mpdu[16:22] + payload[6:]
+        self._ethernet_parts(frame)
+        return frame
+
+    def close(self):
+        self.ccmp.close()
