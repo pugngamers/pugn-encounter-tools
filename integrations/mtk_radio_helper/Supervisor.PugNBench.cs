@@ -53,13 +53,13 @@ public sealed partial class Supervisor
             !Card.VendorDriverStarted(card, card.InstanceId, expectedInf) ||
             !card.Provider.Contains("MediaTek", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Expected original MT7922 driver not bound");
-        // This checks backup presence only. A signed-package/hash verification
-        // and secured backup path are mandatory in the future entrypoint.
-        if (!Directory.Exists(verifiedBackupFolder) ||
-            !Directory.EnumerateFiles(verifiedBackupFolder, "*.inf", SearchOption.AllDirectories).Any() ||
-            !Directory.EnumerateFiles(verifiedBackupFolder, "*.cat", SearchOption.AllDirectories).Any() ||
-            !Directory.EnumerateFiles(verifiedBackupFolder, "*.sys", SearchOption.AllDirectories).Any())
-            throw new InvalidOperationException("Original driver backup incomplete");
+        PugNDriverBackup.RequireFreshMatch(card.InfPath,expectedInf,verifiedBackupFolder);
+        // Re-read active identity after export before any change to the card.
+        if (Card.Find(card.InstanceId) is not { } refreshed ||
+            !Card.VendorDriverStarted(refreshed,card.InstanceId,expectedInf) ||
+            !string.Equals(refreshed.InfPath,card.InfPath,StringComparison.OrdinalIgnoreCase) ||
+            Card.PendingBind(card.HardwareId) is not null)
+            throw new InvalidOperationException("Driver identity changed during preflight");
         if (card.NetworkInterfaceId is not Guid wifi || Wlan.Current(out _, readKey: false, interfaceId: wifi) is null)
             throw new InvalidOperationException("Start with connected Windows Wi-Fi");
         var baseline = PugNRestorationVerifier.Capture(card);
@@ -180,6 +180,9 @@ public sealed partial class Supervisor
             {
                 Record("restore_pending");
                 _radio = null;
+                // Do not let upstream choose another driver-store package if
+                // the exact preflight INF vanished during this session.
+                PugNDriverBackup.RequireOriginalInf(_cfg.VendorInf,expectedInf);
                 restored = EnsureVendorDriver(reconnect: true, resetCard: false) &&
                     Card.VendorDriverStarted(Card.Find(card.InstanceId), card.InstanceId, expectedInf);
                 if (restored) Record("driver_restored");

@@ -36,6 +36,7 @@ jobs:
           Copy-Item integrations/mtk_radio_helper/PugNSupervisedSession.cs upstream-nekodrop/app/service/
           Copy-Item integrations/mtk_radio_helper/PugNRawPipe.cs upstream-nekodrop/app/service/
           Copy-Item integrations/mtk_radio_helper/PugNDeploymentGate.cs upstream-nekodrop/app/service/
+          Copy-Item integrations/mtk_radio_helper/PugNDriverBackup.cs upstream-nekodrop/app/service/
           # Isolate experimental service settings from the installed NekoDrop service.
           $config = 'upstream-nekodrop/app/service/Config.cs'
           $cfg = Get-Content -LiteralPath $config -Raw
