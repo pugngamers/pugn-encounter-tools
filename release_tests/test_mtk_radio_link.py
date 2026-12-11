@@ -293,4 +293,18 @@ class RadioLinkTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.StationJoinPlan(sta,peer,capability=1,listen_interval=10,ies=invalid)
 
+
+    def test_raw_reference_descriptor_metadata_layout(self):
+        # Exact new raw-reference 15-byte layout: flags, aligned channel,
+        # antenna signal. A clear FCS flag is the driver contract, not RF proof.
+        tap=bytes.fromhex("00000f002a00000000008509a000d8")
+        frame=bytes(24)
+        evidence=r.inspect_raw_capture(tap+frame,6)
+        self.assertEqual(evidence["reported_frequency_mhz"],2437)
+        self.assertTrue(evidence["reported_channel_matches"])
+        self.assertIs(evidence["reported_includes_fcs"],False)
+        self.assertIs(evidence["reported_bad_fcs"],False)
+        self.assertEqual(evidence["mpdu"],frame)
+        self.assertFalse(r.inspect_raw_capture(tap+frame,1)["reported_channel_matches"])
+
 if __name__=="__main__":unittest.main()
