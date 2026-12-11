@@ -17,7 +17,7 @@ ADDRESS=bytes.fromhex("021122334455")
 PEER=bytes.fromhex("0266778899aa")
 def capture(ch):
     tap=struct.pack("<BBHIBBHH",0,0,14,14,0,12,2407+5*ch,0)
-    frame=b"\\xd0\\x00\\x00\\x00"+ADDRESS+PEER+PEER+b"\\x00\\x00"+b"fixture"
+    frame=bytes.fromhex("d0000000")+ADDRESS+PEER+PEER+bytes(2)+b"fixture"
     return packet(RX,tap+frame)
 
 class FixtureStream:
@@ -59,14 +59,18 @@ class DiscoveryTests(unittest.TestCase):
                     got=[]
                     async def consume():
                         got.append(await radio.receive())
-                    async with trio.open_nursery() as n:
-                        n.start_soon(consume)
-                        await radio.tune(channel)
+                    with trio.fail_after(5):
+                        async with trio.open_nursery() as n:
+                            n.start_soon(consume)
+                            await radio.tune(channel)
                     self.assertEqual(got[0].channel,channel)
                     self.assertEqual(got[0].source,PEER)
                 self.assertEqual(len(stream.commands),3)
             self.assertEqual(exits,[True])
-        trio.run(main)
+        async def bounded():
+            with trio.fail_after(15):
+                await main()
+        trio.run(bounded)
 
     def test_station_refuses_without_acquisition(self):
         async def main():
