@@ -176,3 +176,164 @@ class OfflineEthernetBridge:
 
     def close(self):
         self.ccmp.close()
+
+
+class OfflineRadioStation:
+    """Single disposable fixture session composing wire, join and CCMP layers.
+
+    Returns command bytes to a test harness only. No pipe, driver, network,
+    real key provisioning or PokeLDN registration. A successful association
+    does not authorize real traffic. A fixture-only explicit key transition
+    is required. Failure/EOF closes the epoch without reconnecting.
+    """
+    def __init__(self, station, peer, channel, *, capability, listen_interval, ies):
+        from mtk_radio_link import RawTuningSession, StationJoinPlan
+        if type(channel) is not int or not 1<=channel<=11:
+            raise ValueError("Invalid target channel")
+        if not isinstance(station,bytes) or len(station)!=6 or station[0]&3!=2:
+            raise ValueError("Expected locally administered unicast fixture station")
+        self.radio=RawTuningSession()
+        self.join=StationJoinPlan(station,peer,capability=capability,
+                                  listen_interval=listen_interval,ies=ies)
+        self.channel=channel
+        self.state="await_hello"
+        self.bridge=None
+        self._sequence=0
+        self._last_time=None
+
+    @staticmethod
+    def _packet(kind,payload):
+        from mtk_radio_link import HEADER, MAX_PAYLOAD
+        if len(payload)>MAX_PAYLOAD:
+            raise ValueError("Oversize fixture command")
+        return HEADER.pack(kind,0,len(payload))+payload
+
+    def _tx(self,frame):
+        from mtk_radio_link import TX
+        # Minimal eight-byte radiotap, no FCS, rate or hardware crypto flags.
+        return self._packet(TX,bytes.fromhex("0000080000000000")+frame)
+
+    def _end(self,state):
+        if self.bridge is not None:
+            self.bridge.close()
+        self.join.close()
+        self.state=state
+
+    def _fail(self,reason):
+        self._end("failed")
+        raise ValueError(reason)
+
+    def _time(self,now):
+        if self.state in ("failed","closed"):
+            raise ValueError("Fixture radio session ended")
+        try:
+            self.radio.tick(now)
+            self.join.tick(now)
+        except ValueError:
+            self._end("failed")
+            raise
+        self._last_time=now
+
+    def configure(self,now):
+        from mtk_radio_link import SET_CHANNEL, SET_ADDRESS
+        self._time(now)
+        if self.state!="configure":
+            self._fail("Radio HELLO required before configuration")
+        self.radio.begin_tune(self.channel,now)
+        self.state="tuning"
+        return (self._packet(SET_ADDRESS,self.join.observer.station),
+                self._packet(SET_CHANNEL,bytes((self.channel,))))
+
+    def authenticate(self,now):
+        self._time(now)
+        if self.state!="tuned":
+            self._fail("Confirmed channel result required before authentication")
+        frame=self.join.authentication_request(self._sequence,now)
+        self._sequence+=1
+        self.state="authenticating"
+        return self._tx(frame)
+
+    def associate(self,now):
+        self._time(now)
+        if self.state!="auth_observed":
+            self._fail("Authentication response required before association")
+        frame=self.join.association_request(self._sequence,now)
+        self._sequence+=1
+        self.state="associating"
+        return self._tx(frame)
+
+    def install_fixture_key(self,key,first_tx_pn,now):
+        self._time(now)
+        if self.state!="associated_unverified":
+            self._fail("Association observation required; no fixture rekey")
+        try:
+            self.bridge=OfflineEthernetBridge(OfflineStationCCMP(
+                self.join.observer.station,self.join.observer.peer,
+                key=key,first_tx_pn=first_tx_pn))
+        except ValueError:
+            self._end("failed")
+            raise
+        self.bridge._sequence=self._sequence
+        self.state="fixture_data"
+
+    def send_ethernet(self,frame,now):
+        self._time(now)
+        if self.state!="fixture_data":
+            self._fail("Fixture key transition required")
+        try:
+            return self._tx(self.bridge.encode_ethernet(frame))
+        except ValueError:
+            self._end("failed")
+            raise
+
+    def feed(self,chunk,now):
+        self._time(now)
+        before=self.state
+        try:
+            captures=self.radio.feed(chunk,now)
+            if before=="await_hello" and self.radio.decoder.hello is not None:
+                self.state="configure"
+            elif before=="tuning" and self.radio.state=="idle":
+                self.state="tuned"
+            result=[]
+            for evidence in captures:
+                # Unknown FCS presence is not proof it was stripped. The
+                # synthetic harness explicitly marks its frames FCS-free.
+                if evidence["reported_includes_fcs"] is not False or evidence["reported_bad_fcs"] is not False:
+                    continue
+                frame=evidence["mpdu"]
+                if self.state not in ("authenticating","auth_observed","associating","associated_unverified","fixture_data"):
+                    continue
+                if frame[0]&0x0c==0:
+                    event=self.join.observe(frame,now)
+                    if event is None:
+                        continue
+                    if event.phase=="disconnected":
+                        self._end("closed")
+                        return []
+                    if event.status:
+                        self._fail("Fixture peer rejected station join")
+                    self.state=self.join.state
+                elif self.state=="fixture_data" and frame[0]&0x0c==8:
+                    try:
+                        result.append(self.bridge.decode_ethernet(frame))
+                    except ValueError:
+                        # Unauthenticated/malformed/replayed frames are dropped.
+                        continue
+            return result
+        except ValueError:
+            self._end("failed")
+            raise
+
+    def close(self):
+        if self.state in ("closed","failed"):
+            return
+        try:
+            self.radio.close()
+        except ValueError:
+            self._end("failed")
+            raise
+        unresolved=self.state in ("authenticating","associating","tuning")
+        self._end("failed" if unresolved else "closed")
+        if unresolved:
+            raise ValueError("Fixture ended during unresolved handshake")
