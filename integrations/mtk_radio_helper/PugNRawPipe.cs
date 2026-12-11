@@ -133,8 +133,11 @@ internal sealed class PugNRawPipe : IDisposable
     static async Task SelfTestAsync()
     {
         var name="pugn-raw-pipe-test-"+Guid.NewGuid().ToString("N");
+        // Match the production daemon's buffered duplex pipe. Also post
+        // peer reads before writes: Windows can block a write until the
+        // peer consumes it, especially with a zero-sized pipe quota.
         using var server=new NamedPipeServerStream(name,PipeDirection.InOut,1,
-            PipeTransmissionMode.Byte,PipeOptions.Asynchronous);
+            PipeTransmissionMode.Byte,PipeOptions.Asynchronous,65536,65536);
         using var owner=Process.GetCurrentProcess();
         using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var clientTask=ConnectCore(owner,name,limit.Token);
@@ -143,14 +146,16 @@ internal sealed class PugNRawPipe : IDisposable
         await server.WriteAsync(hello.AsMemory(0,5),limit.Token).ConfigureAwait(false);
         await server.WriteAsync(hello.AsMemory(5),limit.Token).ConfigureAwait(false);
         using var link=await clientTask.ConfigureAwait(false);
-        await link.SendAsync(4,new byte[]{6},limit.Token).ConfigureAwait(false);
         var command=new byte[9];
-        await server.ReadExactlyAsync(command.AsMemory(),limit.Token).ConfigureAwait(false);
+        var readCommand=server.ReadExactlyAsync(command.AsMemory(),limit.Token).AsTask();
+        await link.SendAsync(4,new byte[]{6},limit.Token).ConfigureAwait(false);
+        await readCommand.ConfigureAwait(false);
         if(!command.SequenceEqual(new byte[]{4,0,0,0,1,0,0,0,6}))
             throw new Exception("Raw pipe command mismatch");
         byte[] response={4,1,0,0,4,0,0,0,6,6,20,1};
+        var receive=link.ReceiveAsync(limit.Token);
         await server.WriteAsync(response.AsMemory(),limit.Token).ConfigureAwait(false);
-        var frame=await link.ReceiveAsync(limit.Token).ConfigureAwait(false);
+        var frame=await receive.ConfigureAwait(false);
         if(frame.Kind!=0x104 || !frame.Payload.SequenceEqual(new byte[]{6,6,20,1}))
             throw new Exception("Raw pipe response mismatch");
         Console.WriteLine("PugN Windows raw pipe transport selftest passed");
