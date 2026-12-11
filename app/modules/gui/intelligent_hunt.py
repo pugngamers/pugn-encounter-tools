@@ -1638,7 +1638,7 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         from handheld_ui import queue_button_columns
         current_columns=[None]
         def fit_buttons(event=None):
-            required=sum(b.winfo_reqwidth()+4 for b in queue_buttons[:4])
+            required=4*max(b.winfo_reqwidth()+4 for b in queue_buttons[:4])
             cols=queue_button_columns(buttons.winfo_width(),required)
             if current_columns[0]==cols:return
             current_columns[0]=cols

@@ -9,6 +9,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
 from responsive_ui import InlinePage,Sheet,workspace_page,show_workspace_page
 from hunt_workspace import HuntWorkspace,hunt_page_width,hunt_columns,describe_hunt
 from trade_workspace import TradeWorkspace,trade_page_width,trade_columns,matching_rows,trade_readiness,trade_effect
+from handheld_ui import dashboard_columns,queue_button_columns
 
 class WorkspacePageTests(unittest.TestCase):
     def setUp(self):
@@ -87,6 +88,16 @@ class WorkspacePageTests(unittest.TestCase):
             self.assertEqual(tree.selection(),("0",))
             self.assertEqual(mode.get(),"True Trade")
         win.destroy()
+    def test_dashboard_action_density_with_real_tk_buttons(self):
+        row=ttk.Frame(self.root);row.pack()
+        buttons=[ttk.Button(row,text=t) for t in ("Hunt","Stop","Other hunts","Trading")]
+        for b in buttons:b.pack(side="left")
+        self.root.update_idletasks()
+        required=4*max(b.winfo_reqwidth()+6 for b in buttons)
+        self.assertEqual(dashboard_columns(required-1,required),2)
+        self.assertEqual(dashboard_columns(required,required),4)
+        self.assertEqual(queue_button_columns(required-1,required),2)
+        self.assertEqual(queue_button_columns(required,required),4)
     def test_sheet_inline_and_fallback(self):
         sheet=Sheet(self.root,"Trading","Trade Pokemon",inline=True)
         sheet.label("Choose one")

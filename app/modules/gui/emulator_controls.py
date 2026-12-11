@@ -203,11 +203,15 @@ class EmulatorControls:
         if not context.debug:
             bar=ttk.Frame(self.frame); bar.grid(row=3+offset,column=0,columnspan=3,sticky='ew',pady=(4,0))
             bar.columnconfigure(0,weight=1); bar.columnconfigure(1,weight=1)
-            self._display_button=ttk.Button(bar,style='Touch.TButton',
+            display_parent=self._dashboard_heading if self._handheld_shell is not None else bar
+            self._display_button=ttk.Button(display_parent,style='Touch.TButton',
                 command=lambda:self.window.event_generate('<<ToggleFullscreen>>' if handheld(self.window) else '<<ToggleAppFullscreen>>'))
-            self._display_button.grid(row=0,column=0,sticky='ew',padx=2)
+            if self._handheld_shell is not None:
+                self._display_button.grid(row=0,column=1,rowspan=2,sticky='e',padx=(4,0))
+            else:
+                self._display_button.grid(row=0,column=0,sticky='ew',padx=2)
             self.refresh_display_mode()
-            ttk.Button(bar,text='Controller input',style='Touch.TButton',command=self._controller_sheet).grid(row=0,column=1,sticky='ew',padx=2)
+            ttk.Button(bar,text='Controller input',style='Touch.TButton',command=self._controller_sheet).grid(row=0,column=0 if self._handheld_shell is not None else 1,columnspan=2 if self._handheld_shell is not None else 1,sticky='ew',padx=2)
             from responsive_ui import UIModeControl
             UIModeControl(bar).grid(row=1,column=0,columnspan=2,sticky="w",pady=(4,0))
             if not hasattr(self.window,"_pugn_iv_enabled"):
@@ -247,10 +251,12 @@ class EmulatorControls:
         if button is None or not button.winfo_exists():return
         from handheld_ui import handheld
         screen=getattr(context.gui,"_emulator_screen",None)
+        compact=self._handheld_shell is not None
         if handheld(self.window):
-            label="Game fullscreen (Y)"
+            label="Game view (Y)" if compact else "Game fullscreen (Y)"
         else:
-            label="Windowed (F11)" if getattr(screen,"application_fullscreen",False) else "Full screen (F11)"
+            full=getattr(screen,"application_fullscreen",False)
+            label=("Windowed" if full else "Fullscreen") if compact else ("Windowed (F11)" if full else "Full screen (F11)")
         button.configure(text=label)
 
     def _reflow(self,event):
@@ -285,6 +291,7 @@ class EmulatorControls:
         shell.columnconfigure(0,weight=1)
         shell.rowconfigure(2,weight=1)
         heading=ttk.Frame(shell);heading.grid(row=0,column=0,sticky="ew",pady=(0,4))
+        self._dashboard_heading=heading
         heading.columnconfigure(0,weight=1)
         ttk.Label(heading,text="Game controls",style="Section.TLabel").grid(row=0,column=0,sticky="w")
         self._dashboard_mode=ttk.Label(heading,text="Manual play",style="Muted.TLabel")
@@ -303,7 +310,7 @@ class EmulatorControls:
         from handheld_ui import dashboard_columns
         quick_layout=[None]
         def fit_quick(event=None):
-            required=sum(b.winfo_reqwidth()+6 for b in quick_buttons)
+            required=4*max(b.winfo_reqwidth()+6 for b in quick_buttons)
             cols=dashboard_columns(quick.winfo_width(),required)
             if cols==quick_layout[0]:return
             quick_layout[0]=cols
