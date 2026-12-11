@@ -1,0 +1,22 @@
+name: MT7922 device-owned DMA research (host-only)
+on:
+  push:
+    branches: [research/mt7922-device-owned-dma]
+    paths:
+      - 'integrations/mtk_kmdf/**'
+      - '.github/workflows/mtk-kmdf-research.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile exact shared lifecycle and allocation-plan headers
+        run: cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -o /tmp/pugn-kmdf-fixtures integrations/mtk_kmdf/test_plan_lifecycle.c
+      - name: Run bounded hardware-free fixtures
+        run: timeout 15s /tmp/pugn-kmdf-fixtures

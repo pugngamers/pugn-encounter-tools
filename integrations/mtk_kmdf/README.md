@@ -31,3 +31,11 @@ PugNDmaArena.c/.h: initial internal KMDF allocation component using a device-par
 ## Current boundary
 
 No WDK compilation, kernel signing, driver installation, physical bench execution or native Windows trading has been completed in this revision. The earlier raw reference remains useful for protocol compilation but is not an authorized physical backend. PugNDmaArena alone is not crash recovery. The public stable release and ESP32 backend are unchanged.
+
+## Ring preallocation and lifecycle core
+
+The exact full ring counts are TX data 256, TX MCU 64, TX FWDL 64, RX MCU 16, RX MCU WA 128 and RX data 512. The new allocation-only component prepares six descriptor arrays (16-byte descriptors), 1,040 packet pages, a 16 KiB aligned TX metadata slab (256 x 64 bytes), and 256 reserve pages. That is 1,303 WDF common-buffer objects and 1,307 4 KiB pages (5,353,472 bytes), under the arena cap. These are allocation costs only, not a throughput estimate. All allocation must succeed before sealing. No descriptors are populated or registers written yet; future kernel owner must initialize them and explicitly publish the rings. No BA is enabled by allocating reserve pages.
+
+PugNLifecycle.h is the shared one-shot transition policy, not a live driver or independent evidence collector. Marks publication as potentially active before any register write, stops submissions on stop, faults on failed evidence or removal, and never reactivates a stopped/faulted context. Actual serialization, queue drain, register readback, timeouts, bus safety and WDF PnP callbacks must still be implemented. The five stop facts cannot be accepted from a client. Quiesced is one prerequisite for handback, not permission for teardown.
+
+The isolated host-only workflow compiles the shared portable C headers with strict warnings and tests every allocation failure position plus 160 shutdown evidence/reason combinations and removal during stop. It neither compiles the WDF source against WDK nor signs, binds or runs a driver. No release artifact is generated.
