@@ -83,7 +83,7 @@ def open_dialog(parent):
     except Exception as exc:
         messagebox.showinfo("Competitive encounters",str(exc),parent=parent);return
     sheet=Sheet(parent,"Intelligent Hunt — other encounters","Fishing, static, gifts and eggs",
-        "Natural encounter filtering · no Direct RNG · one target per session",preferred=(620,740))
+        "Natural encounter filtering · no Direct RNG · one target per session",preferred=(620,740),inline=True)
     gui=context.gui;old=gui.inputs_enabled
     gui.inputs_enabled=False;gui._intelligent_hunt_active=True
     pending=None

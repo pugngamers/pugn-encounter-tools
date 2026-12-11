@@ -159,7 +159,7 @@ def open_dialog(parent):
     gui=context.gui
     old=gui.inputs_enabled
     sheet=Sheet(parent,"PugN Link preview","Wireless trading",
-        "Choose a Pokémon. Trade with your Switch. Get your new Pokémon.",preferred=(680,670))
+        "Choose a Pokémon. Trade with your Switch. Get your new Pokémon.",preferred=(680,670),inline=True)
     gui.inputs_enabled=False
     gui._celio_session_active=True
     from wireless_backend import TradeProcess,configured_keys,detected_ports,locate_backend

@@ -128,6 +128,7 @@ class EmulatorScreen:
 
         self._add_canvas()
         self._initialise_controls(context.debug)
+        self.window._pugn_workspace_enabled=not context.debug and not self._use_opengl
         if not context.debug and not self._use_opengl:
             from modules.gui.iv_inspector import IVInspector,SUPPORTED_CRC
             from intelligent_hunt import crc32
@@ -146,6 +147,7 @@ class EmulatorScreen:
         self.scale = 1 if is_worker else 2 * get_integer_ui_scale()
 
     def disable(self) -> None:
+        self.window._pugn_workspace_enabled=False
         if self.application_fullscreen:
             self._application_fullscreen.leave()
         if self._iv_inspector is not None:

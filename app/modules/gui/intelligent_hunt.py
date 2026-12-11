@@ -555,12 +555,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
     special_requested=False
     route_direct=bool(queue_run is not None and queue_run.get("direct") is True)
     try:
-        win = tk.Toplevel(parent)
-        win.withdraw()
+        from responsive_ui import workspace_page,show_workspace_page,InlinePage,attach_scroll
         rom_checksum=crc32(Path(profile.rom.file).read_bytes())
         game_name="LeafGreen" if rom_checksum==LEAFGREEN else "FireRed"
-        win.title(f"Intelligent Hunt — {game_name}")
-        win.transient(parent)
+        win=workspace_page(parent,f"Intelligent Hunt — {game_name}")
         touch_styles(win)
         style=ttk.Style(win)
         bg=style.lookup("TFrame","background") or "#f0f0f0"
@@ -1449,17 +1447,12 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         ttk.Button(secondary,text="Cancel / Close",command=close).pack(side="left",padx=3)
         win.protocol("WM_DELETE_WINDOW",close)
         win.update_idletasks()
-        width,height=place_window(win,(680,850),parent)
-        win.minsize(min(520,width),min(340,height))
-        win.deiconify()
-        # Establish geometry and local pre-class wheel bindings before
-        # Windows dispatches its first focus-delivered wheel message.
+        show_workspace_page(win,parent,(680,850),minimum=(520,340))
         win.update_idletasks()
-        win.grab_set()
-        # Take focus away from the emulator so Windows can deliver wheel
-        # messages to this modal even before a field is clicked.
-        win.focus_set()
-        attach_hunt_wheel(scroll,form)
+        if isinstance(win,InlinePage):
+            attach_scroll(scroll,form)
+        else:
+            attach_hunt_wheel(scroll,form)
         if automatic:win.after(100,start)
         parent.wait_window(win)
     finally:

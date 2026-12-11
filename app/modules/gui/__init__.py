@@ -150,6 +150,9 @@ class PokebotGui:
         As a lazy workaround, this function calls the shutdown callbacks directly and then calls
         `os._exit()` which will definitely terminate the process.
         """
+        page=getattr(self.window,"_pugn_inline_page",None)
+        if page is not None:
+            page.request_close();return
         if getattr(self, '_intelligent_hunt_active', False):
             from tkinter import messagebox
             messagebox.showinfo('Intelligent hunt', 'Close the hunt dialog before closing the emulator.', parent=self.window)
@@ -214,6 +217,7 @@ class PokebotGui:
         self._select_profile_screen.enable()
 
     def _toggle_fullscreen(self, event=None):
+        if getattr(self.window,"_pugn_inline_page",None) is not None:return "break"
         if self._current_screen is self._emulator_screen and context.emulator:
             return self._emulator_screen.toggle_fullscreen()
 
@@ -224,6 +228,10 @@ class PokebotGui:
             return self._emulator_screen.toggle_application_fullscreen()
 
     def _handle_key_down_event(self, event):
+        page=getattr(self.window,"_pugn_inline_page",None)
+        if page is not None:
+            if event.keysym=="Escape" and self.window.grab_current() is page:page.request_close()
+            return
         if self._current_screen is self._emulator_screen and context.emulator:
             if event.keysym in ("F11","Escape") and self.inputs_enabled and self.window.grab_current() is None:
                 from handheld_ui import handheld
@@ -296,7 +304,7 @@ class PokebotGui:
         return "break"
 
     def _handle_key_up_event(self, event):
-        if not self.inputs_enabled:
+        if getattr(self.window,"_pugn_inline_page",None) is not None or not self.inputs_enabled:
             return
 
         keysym_with_modifier = ("ctrl+" if event.state & 4 else "") + event.keysym.lower()

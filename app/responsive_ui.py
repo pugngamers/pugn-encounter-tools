@@ -629,11 +629,79 @@ def attach_hunt_wheel(canvas, body):
     return state
 
 
+class InlinePage(tk.Frame):
+    """An in-app modal page, preserving existing wait and close handlers."""
+    def __init__(self,parent):
+        self.root=parent._root()
+        if getattr(self.root,"_pugn_inline_page",None) is not None:
+            raise RuntimeError("Close the current page before opening another.")
+        bg=ttk.Style(self.root).lookup("TFrame","background") or self.root.cget("background")
+        self.backdrop=tk.Frame(self.root,background=bg)
+        super().__init__(self.backdrop,background=bg)
+        self._close_handler=self.destroy
+        self._prior_focus=None
+        self._prior_menu=None
+        self._shown=False
+
+    def protocol(self,name,callback):
+        if name=="WM_DELETE_WINDOW":self._close_handler=callback
+
+    def request_close(self):
+        self._close_handler()
+
+    def show(self):
+        root=self.root
+        if self._shown:return
+        if root.grab_current() is not None or getattr(root,"_pugn_inline_page",None) is not None:
+            raise RuntimeError("Close the current dialog first.")
+        self._prior_focus=root.focus_get()
+        self._prior_menu=root.cget("menu")
+        self._shown=True
+        root._pugn_inline_page=self
+        root.config(menu="")
+        self.backdrop.place(x=0,y=0,relwidth=1,relheight=1)
+        self.backdrop.lift()
+        def fit(event=None):
+            width=max(1,self.backdrop.winfo_width())
+            self.place(relx=.5,rely=0,anchor="n",width=min(width,940),relheight=1)
+        self.backdrop.bind("<Configure>",fit)
+        fit()
+        self.grab_set()
+        self.focus_set()
+
+    def destroy(self):
+        if not self.winfo_exists():return
+        root=self.root
+        if self._shown:
+            if root.grab_current() is self:self.grab_release()
+            if getattr(root,"_pugn_inline_page",None) is self:
+                root._pugn_inline_page=None
+                root.config(menu=self._prior_menu or "")
+        super().destroy()
+        if self.backdrop.winfo_exists():self.backdrop.destroy()
+        if self._prior_focus is not None and self._prior_focus.winfo_exists():
+            self._prior_focus.focus_set()
+
+def workspace_page(parent,title,*,inline=True):
+    root=parent._root()
+    if inline and getattr(root,"_pugn_workspace_enabled",False) and root.grab_current() is None:
+        return InlinePage(parent)
+    win=tk.Toplevel(parent)
+    win.withdraw();win.title(title);win.transient(parent)
+    return win
+
+def show_workspace_page(win,parent,preferred,minimum=None):
+    if isinstance(win,InlinePage):
+        win.show()
+    else:
+        width,height=place_window(win,preferred,parent)
+        if minimum:win.minsize(min(minimum[0],width),min(minimum[1],height))
+        win.deiconify();win.update_idletasks();win.grab_set();win.focus_set()
+
 class Sheet:
     """Resizable modal with scrollable content and always-visible action footer."""
-    def __init__(self,parent,title,heading,subtitle='',preferred=(640,650)):
-        self.box=tk.Toplevel(parent); self.box.withdraw(); self.box.title(title)
-        self.box.transient(parent); touch_styles(self.box)
+    def __init__(self,parent,title,heading,subtitle='',preferred=(640,650),inline=False):
+        self.box=workspace_page(parent,title,inline=inline); touch_styles(self.box)
         self.box.columnconfigure(0,weight=1); self.box.rowconfigure(1,weight=1)
         header=ttk.Frame(self.box,padding=(16,10)); header.grid(row=0,column=0,sticky='ew')
         self.heading=ttk.Label(header,text=heading,style='Title.TLabel'); self.heading.pack(anchor='w')
@@ -677,6 +745,6 @@ class Sheet:
         preferred=dialog_size(work_area(self.parent),self.preferred) if handheld(self.box) else self.preferred
         if (ah<580 or handheld(self.box)) and sum(w.winfo_reqwidth()+4 for w in self._buttons)<min(aw-70,preferred[0]-24):
             for w in self._buttons: w.pack_forget(); w.pack(side='left',fill='x',expand=True,padx=2)
-        place_window(self.box,self.preferred,self.parent); self.box.deiconify(); self.box.grab_set(); self.box.focus_set()
+        show_workspace_page(self.box,self.parent,self.preferred)
     def wait(self):
         self.show(); self.box.wait_window()

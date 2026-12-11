@@ -470,7 +470,7 @@ class EmulatorControls:
     def _controller_sheet(self):
         from responsive_ui import Sheet
         sheet=Sheet(self.window,'Controller input','Choose your controller',
-                    'Manual mode only. Choose the connection you are using.',preferred=(520,460))
+                    'Manual mode only. Choose the connection you are using.',preferred=(520,460),inline=True)
         from modules.gui.ally_xinput import GamepadPoller
         poller=context.gui._emulator_screen._ally_gamepad
         sheet.label('Current setting: '+poller.mode,section=True)
