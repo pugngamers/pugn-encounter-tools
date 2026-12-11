@@ -63,6 +63,18 @@ def workspace_layout(width,height,handheld_mode=False):
     w,h=max(1,int(width)),max(1,int(height))
     side=w>= (760 if handheld_mode else 1050) and w>=h*1.15
     if side:
-        pane=min(500,max(300,round(w*.36)),round(w*.46))
+        pane=min(620,max(300,round(w*(.36 if handheld_mode else .34))),round(w*.46))
         return "side",pane,1
-    return "stack",min(880,max(1,w-24)),min(310,max(105,round(h*.36)))
+    return "stack",min(1000,max(1,w-24)),min(260,max(70,round(h*.30)))
+
+
+def dashboard_columns(width,required=560):
+    """Four quick actions only if their requested widths actually fit."""
+    return 4 if width>=required else 2
+
+def queue_button_columns(width,required=470):
+    return 4 if width>=required else 2
+
+def compact_activity(message,limit=105):
+    text=" ".join(str(message or "").split())
+    return text if len(text)<=limit else text[:limit-1]+"…"

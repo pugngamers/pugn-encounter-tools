@@ -33,6 +33,8 @@ class EmulatorControls:
         self._workspace_size=None
         self._queue_theme_binding=None
         self._display_button=None
+        self._dashboard_status=None
+        self._dashboard_mode=None
         self.menu_bar: Union[Menu, None] = None
         self.bot_mode_button: ttk.Button
         self.bot_mode_menu: tkinter.Menu | None
@@ -256,6 +258,9 @@ class EmulatorControls:
         from responsive_ui import get_ui_mode
         easy=get_ui_mode(self.window)=="Easy"
         groups=self._control_groups[:2] if easy else self._control_groups
+        if easy and self._handheld_shell is not None:
+            # The fixed Hunt button is already the primary entry point.
+            groups=[self._control_groups[1]]
         narrow=self._workspace_side or width < sum(g.winfo_reqwidth() for g in groups)+30
         layout=(narrow,easy)
         if layout!=self._responsive_rows:
@@ -267,7 +272,7 @@ class EmulatorControls:
             start=len(groups) if narrow else 1
             for i,w in enumerate(self._other_groups):w.grid_configure(row=i+start)
             for i in range(8):self.frame.rowconfigure(i,weight=0)
-            self.frame.rowconfigure(start+int(self._competitive_panel is not None),weight=1)
+            if self._handheld_shell is None:self.frame.rowconfigure(start+int(self._competitive_panel is not None),weight=1)
         self.bot_message.configure(wraplength=max(80,width-36))
 
     def _make_handheld_panel(self):
@@ -279,18 +284,34 @@ class EmulatorControls:
         shell.grid(row=0,column=2,sticky="nsew")
         shell.columnconfigure(0,weight=1)
         shell.rowconfigure(2,weight=1)
-        ttk.Label(shell,text="GAME CONTROLS",style="Eyebrow.TLabel").grid(row=0,column=0,sticky="w",pady=(0,3))
+        heading=ttk.Frame(shell);heading.grid(row=0,column=0,sticky="ew",pady=(0,4))
+        heading.columnconfigure(0,weight=1)
+        ttk.Label(heading,text="Game controls",style="Section.TLabel").grid(row=0,column=0,sticky="w")
+        self._dashboard_mode=ttk.Label(heading,text="Manual play",style="Muted.TLabel")
+        self._dashboard_mode.grid(row=1,column=0,sticky="w")
         quick=ttk.Frame(shell);quick.grid(row=1,column=0,sticky="ew")
-        quick.columnconfigure(0,weight=1);quick.columnconfigure(1,weight=1)
+        quick_buttons=[]
         for i,(label,command,style) in enumerate((
-            ("Hunt",self._open_intelligent_hunt,"Primary.TButton"),
+            ("Hunt" if self._intelligent_available else "Hunting tools",lambda:self._open_intelligent_hunt() if self._intelligent_available else self._open_legacy_modes(),"Primary.TButton"),
             ("Stop",lambda:context.set_manual_mode(),"Danger.TButton"),
-            ("Eggs / more",lambda:__import__("modules.gui.special_hunt",fromlist=["open_dialog"]).open_dialog(self.window),"Touch.TButton"),
+            ("Other hunts",lambda:__import__("modules.gui.special_hunt",fromlist=["open_dialog"]).open_dialog(self.window),"Touch.TButton"),
             ("Trading",lambda:__import__("wireless_trade").open_dialog(self.window),"Touch.TButton"),
         )):
             b=ttk.Button(quick,text=label,command=command,style=style)
-            if i in (0,2) and not self._intelligent_available:b.configure(state="disabled")
-            b.grid(row=i//2,column=i%2,sticky="ew",padx=2,pady=2)
+            if i==2 and not self._intelligent_available:b.configure(state="disabled")
+            quick_buttons.append(b)
+        from handheld_ui import dashboard_columns
+        quick_layout=[None]
+        def fit_quick(event=None):
+            required=sum(b.winfo_reqwidth()+6 for b in quick_buttons)
+            cols=dashboard_columns(quick.winfo_width(),required)
+            if cols==quick_layout[0]:return
+            quick_layout[0]=cols
+            for i in range(4):quick.columnconfigure(i,weight=0,uniform="")
+            for i in range(cols):quick.columnconfigure(i,weight=1,uniform="quick")
+            for i,b in enumerate(quick_buttons):b.grid(row=i//cols,column=i%cols,sticky="ew",padx=2,pady=2)
+        quick.bind("<Configure>",fit_quick)
+        fit_quick()
         region=ttk.Frame(shell);region.grid(row=2,column=0,sticky="nsew",pady=(4,0))
         region.rowconfigure(0,weight=1);region.columnconfigure(0,weight=1)
         bg=ttk.Style(self.window).lookup("TFrame","background")
@@ -302,6 +323,15 @@ class EmulatorControls:
         self.frame=ttk.Frame(canvas,padding=(6,4))
         item=canvas.create_window((0,0),window=self.frame,anchor="nw")
         canvas.bind("<Configure>",lambda e:canvas.itemconfigure(item,width=max(1,e.width)))
+        footer=ttk.Frame(shell,padding=(4,4));footer.grid(row=3,column=0,sticky="ew")
+        footer.columnconfigure(0,weight=1)
+        ttk.Separator(footer).grid(row=0,column=0,sticky="ew",pady=(0,4))
+        self._dashboard_status=ttk.Label(footer,text="Ready to play",style="Muted.TLabel",justify="left",wraplength=260)
+        self._dashboard_status.grid(row=1,column=0,sticky="ew")
+        def fit_footer(event):
+            width=max(80,event.width-8)
+            if int(self._dashboard_status.cget("wraplength"))!=width:self._dashboard_status.configure(wraplength=width)
+        footer.bind("<Configure>",fit_footer)
         self._workspace_size=None
         self._workspace_bar=bar
         def resized(event):
@@ -501,6 +531,8 @@ class EmulatorControls:
             self.frame.destroy()
         self.frame = None
         self._display_button=None
+        self._dashboard_status=None
+        self._dashboard_mode=None
 
     def update(self) -> None:
         if self.frame is None:
@@ -530,7 +562,17 @@ class EmulatorControls:
             self.toggle_audio_button, active_condition=context.audio, disabled_condition=context.emulation_speed == 0
         )
 
-        self.bot_message.config(text=context.message or ("Ready — play manually or choose a hunt." if context.bot_mode=="Manual" else "Automation active."))
+        message=context.message or ("Ready — play manually or choose a hunt." if context.bot_mode=="Manual" else "Automation active.")
+        self.bot_message.config(text=message)
+        self._refresh_dashboard_status(message)
+
+    def _refresh_dashboard_status(self,message):
+        if self._dashboard_status is None:return
+        from handheld_ui import compact_activity
+        mode="Manual play" if context.bot_mode=="Manual" else context.bot_mode
+        text=compact_activity(message)
+        if self._dashboard_status.cget("text")!=text:self._dashboard_status.configure(text=text)
+        if self._dashboard_mode.cget("text")!=mode:self._dashboard_mode.configure(text=mode)
 
     def on_frame_render(self):
         import time
@@ -540,6 +582,7 @@ class EmulatorControls:
             self._update_stats()
             msg=context.message or ('Ready — play manually or choose a hunt.' if context.bot_mode=='Manual' else 'Automation active.')
             if self.bot_message.cget('text')!=msg: self.bot_message.configure(text=msg)
+            self._refresh_dashboard_status(msg)
         if now>=self._next_queue_refresh:
             self._next_queue_refresh=now+1.0
             panel=getattr(self,"_competitive_panel",None)
@@ -725,11 +768,12 @@ class EmulatorControls:
         self.toggle_audio_button.grid(row=1, column=1, padx=2)
 
     def _add_message_area(self, row: int, column: int, columnspan: int = 1):
-        group = ttk.LabelFrame(self.frame, text="Activity", padding=(8, 4))
+        group = ttk.LabelFrame(self.frame, text="Activity details", padding=(8, 4))
+        group.columnconfigure(0,weight=1)
         group.grid(row=row, column=column, columnspan=columnspan, sticky="NSWE", pady=(5,3))
 
         self.bot_message = ttk.Label(group, wraplength=440, justify="left")
-        self.bot_message.grid(row=0, sticky="NW")
+        self.bot_message.grid(row=0, sticky="NEW")
 
     def _add_stats_and_version_notice(self, row: int, column: int, columnspan: int = 1):
         group = ttk.Frame(self.frame)
