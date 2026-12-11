@@ -204,6 +204,8 @@ class OfflineRadioStation:
         self.channel=channel
         self.state="await_hello"
         self.bridge=None
+        self.epoch=None
+        self._control_observed=False
         self._sequence=0
         self._last_time=None
 
@@ -221,8 +223,8 @@ class OfflineRadioStation:
         return self._packet(TX,bytes.fromhex("0000080000000000")+frame)
 
     def _end(self,state):
-        if self.bridge is not None:
-            self.bridge.close()
+        if self.epoch is not None:
+            self.epoch.close()
         self.join.close()
         self.state=state
 
@@ -274,13 +276,32 @@ class OfflineRadioStation:
         if self.state!="associated_unverified" or self.radio.tx.state!="idle":
             self._fail("Association observation required; no fixture rekey")
         try:
-            self.bridge=OfflineEthernetBridge(OfflineStationCCMP(
+            self.epoch=OfflineLDNKeyEpoch(
                 self.join.observer.station,self.join.observer.peer,
-                key=key,first_tx_pn=first_tx_pn))
+                fixture_key=key,first_tx_pn=first_tx_pn)
+            self.bridge=self.epoch.bridge
         except ValueError:
             self._end("failed")
             raise
         self.bridge._sequence=self._sequence
+        self.state="fixture_control"
+
+    def send_control(self,payload,now):
+        self._time(now)
+        if self.state not in ("fixture_control","fixture_data") or self.radio.tx.state!="idle":
+            self._fail("Fixture control requires a key and completed prior TX")
+        try:
+            return self._tx(self.epoch.encode_control(self.join.observer.peer,payload),now)
+        except ValueError:
+            self._end("failed")
+            raise
+
+    def authorize_fixture(self,now):
+        """Simulates upstream authorization; not real LDN authentication."""
+        self._time(now)
+        if self.state!="fixture_control" or self.radio.tx.state!="idle" or not self._control_observed:
+            self._fail("Fixture control response and completed prior TX required")
+        self.epoch.set_authorized_fixture()
         self.state="fixture_data"
 
     def send_ethernet(self,frame,now):
@@ -288,7 +309,7 @@ class OfflineRadioStation:
         if self.state!="fixture_data" or self.radio.tx.state!="idle":
             self._fail("Fixture key transition and completed prior TX required")
         try:
-            return self._tx(self.bridge.encode_ethernet(frame),now)
+            return self._tx(self.epoch.encode_ethernet(frame),now)
         except ValueError:
             self._end("failed")
             raise
@@ -309,7 +330,7 @@ class OfflineRadioStation:
                 if evidence["reported_includes_fcs"] is not False or evidence["reported_bad_fcs"] is not False:
                     continue
                 frame=evidence["mpdu"]
-                if self.state not in ("authenticating","auth_observed","associating","associated_unverified","fixture_data"):
+                if self.state not in ("authenticating","auth_observed","associating","associated_unverified","fixture_control","fixture_data"):
                     continue
                 if frame[0]&0x0c==0:
                     event=self.join.observe(frame,now)
@@ -323,9 +344,14 @@ class OfflineRadioStation:
                     if event.status:
                         self._fail("Fixture peer rejected station join")
                     self.state=self.join.state
-                elif self.state=="fixture_data" and frame[0]&0x0c==8:
+                elif self.state in ("fixture_control","fixture_data") and frame[0]&0x0c==8:
                     try:
-                        result.append(self.bridge.decode_ethernet(frame))
+                        event=self.epoch.decode(frame)
+                        if event[0]=="control":
+                            self._control_observed=True
+                            result.append(event)
+                        else:
+                            result.append(event[1])
                     except ValueError:
                         # Unauthenticated/malformed/replayed frames are dropped.
                         continue
@@ -362,6 +388,9 @@ class OfflineLDNKeyEpoch:
         self.direct=OfflineStationCCMP(station,peer,key=fixture_key,first_tx_pn=first_tx_pn)
         self.group=OfflineStationCCMP(station,peer,key=fixture_key,first_tx_pn=1,key_id=1,group_rx=True)
         self.bridge=OfflineEthernetBridge(self.direct)
+        # Same key and transmitter across slots: share a conservative replay
+        # high-water mark, since CCMP nonce does not contain the key index.
+        self.group._rx_high=self.direct._rx_high
         self.authorized=False
         self.closed=False
 
