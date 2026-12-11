@@ -1,0 +1,128 @@
+"""Offline CCMP-128 station reference for the MT7922 experiment.
+
+Uses PyCryptodome AES-CCM (same primitive as pinned PokeLDN). No radio,
+network, key derivation, key acquisition, persistence or factory registration.
+Keys and packet numbers here must be disposable fixture values. A real key
+epoch must guarantee nonce uniqueness across restarts before deployment.
+"""
+import struct
+
+MAX_PN = (1 << 48) - 1
+MAX_PLAINTEXT = 2304
+
+
+def _mac(value):
+    if not isinstance(value, bytes) or len(value) != 6 or value == bytes(6):
+        raise ValueError("Invalid MAC address")
+    return value
+
+
+def _aad_nonce(header, pn):
+    fc = int.from_bytes(header[:2], "little")
+    qos = bool(fc & 0x80)
+    # CCMP masks retry, power-management, more-data and subtype bits 4-6.
+    aad = bytes((header[0] & 0x8f, header[1] & 0xc7))
+    aad += header[4:22] + bytes((header[22] & 0x0f, 0))
+    tid = header[24] & 15 if qos else 0
+    if qos:
+        aad += bytes((tid, 0))
+    nonce = bytes((tid,)) + header[10:16] + pn.to_bytes(6, "big")
+    return aad, nonce, tid
+
+
+def _cipher(key, header, pn):
+    from Crypto.Cipher import AES
+    aad, nonce, tid = _aad_nonce(header, pn)
+    cipher = AES.new(key, AES.MODE_CCM, nonce=nonce, mac_len=8)
+    cipher.update(aad)
+    return cipher, tid
+
+
+class OfflineStationCCMP:
+    """Selected-peer station fixtures, with authenticated RX and replay checks.
+
+    Supports only 3-address nonfragmented data/QoS data, no A-MSDU, no
+    hardware-decrypted frames, and a single explicitly supplied pairwise key.
+    RX replay window is deliberately strict monotonic per TID; reordering,
+    group keys, retransmission scheduling and real key lifecycle are separate.
+    """
+    def __init__(self, station, peer, *, key, first_tx_pn, key_id=0):
+        self.station, self.peer = _mac(station), _mac(peer)
+        if self.station == self.peer or self.station[0]&1 or self.peer[0]&1:
+            raise ValueError("Expected distinct unicast station and peer")
+        if not isinstance(key, bytes) or len(key) != 16:
+            raise ValueError("Expected CCMP-128 fixture key")
+        if type(first_tx_pn) is not int or not 1 <= first_tx_pn <= MAX_PN:
+            raise ValueError("Invalid initial packet number")
+        if type(key_id) is not int or not 0 <= key_id <= 3:
+            raise ValueError("Invalid key ID")
+        self._key = key
+        self._key_id = key_id
+        self._next_pn = first_tx_pn
+        self._rx_high = {}
+        self.closed = False
+
+    def _check(self):
+        if self.closed:
+            raise ValueError("Fixture session closed")
+
+    def encode_station_data(self, destination, payload, *, sequence=0, tid=None):
+        self._check()
+        destination = _mac(destination)
+        if not isinstance(payload, bytes) or not 1 <= len(payload) <= MAX_PLAINTEXT:
+            raise ValueError("Invalid plaintext length")
+        if type(sequence) is not int or not 0 <= sequence <= 4095:
+            raise ValueError("Invalid sequence")
+        if tid is not None and (type(tid) is not int or not 0 <= tid <= 15):
+            raise ValueError("Invalid QoS TID")
+        pn = self._next_pn
+        if pn > MAX_PN:
+            self.close()
+            raise ValueError("Packet number exhausted")
+        # Burn the number even if encryption fails.
+        self._next_pn += 1
+        header = struct.pack("<HH", 0x4108 if tid is None else 0x4188, 0)
+        header += self.peer + self.station + destination + struct.pack("<H", sequence << 4)
+        if tid is not None:
+            header += bytes((tid, 0))
+        number = pn.to_bytes(6, "little")
+        ccmp = number[:2] + bytes((0, 0x20 | self._key_id << 6)) + number[2:]
+        cipher, _ = _cipher(self._key, header, pn)
+        encrypted, tag = cipher.encrypt_and_digest(payload)
+        return header + ccmp + encrypted + tag
+
+    def decode_peer_data(self, frame):
+        self._check()
+        if not isinstance(frame, bytes) or not 41 <= len(frame) <= 26+16+MAX_PLAINTEXT:
+            raise ValueError("Invalid protected frame length")
+        fc = int.from_bytes(frame[:2], "little")
+        if (fc & 0x00ff) not in (0x08, 0x88) or (fc & 0x0300) != 0x0200:
+            raise ValueError("Expected infrastructure downlink data")
+        if not fc & 0x4000 or fc & 0x8400 or frame[22] & 15:
+            raise ValueError("Unsupported unprotected, fragmented or HT-control frame")
+        if frame[4:10] != self.station or frame[10:16] != self.peer:
+            raise ValueError("Frame is not from the selected peer to the station")
+        header_len = 26 if fc & 0x80 else 24
+        if len(frame) < header_len+17 or len(frame)-header_len-16 > MAX_PLAINTEXT:
+            raise ValueError("Invalid CCMP body length")
+        if header_len == 26 and frame[24] & 0x80:
+            raise ValueError("A-MSDU not supported")
+        header = frame[:header_len]
+        iv = frame[header_len:header_len+8]
+        if iv[2] or iv[3] != (0x20 | self._key_id << 6):
+            raise ValueError("Invalid CCMP header or key ID")
+        pn = int.from_bytes(iv[:2]+iv[4:], "little")
+        if pn == 0:
+            raise ValueError("Invalid packet number")
+        cipher, tid = _cipher(self._key, header, pn)
+        if pn <= self._rx_high.get(tid, 0):
+            raise ValueError("Replayed or reordered packet")
+        plaintext = cipher.decrypt_and_verify(frame[header_len+8:-8], frame[-8:])
+        # Never advance the replay counter before authentication succeeds.
+        self._rx_high[tid] = pn
+        return plaintext
+
+    def close(self):
+        self.closed = True
+        self._key = None
+        self._rx_high.clear()
