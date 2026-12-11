@@ -23,6 +23,7 @@ TX=3
 SET_CHANNEL=4
 SET_BSSID_FILTER=5
 SET_ADDRESS=6
+TX_RESULT=0x105  # Private raw-reference transmission evidence.
 CHANNEL_RESULT=0x104  # Private raw-reference extension, not stock MTKRadio.
 KINDS=frozenset((HELLO,RX,TX,SET_CHANNEL,SET_BSSID_FILTER,SET_ADDRESS))
 
@@ -112,12 +113,13 @@ class ReceiveDecoder:
                     if len(self.pending)<HEADER.size:
                         break
                 kind,reserved,length=HEADER.unpack_from(self.pending)
-                if reserved or length>MAX_PAYLOAD or kind not in ((HELLO,RX,CHANNEL_RESULT) if self.require_raw else (HELLO,RX)):
+                if reserved or length>MAX_PAYLOAD or kind not in ((HELLO,RX,CHANNEL_RESULT,TX_RESULT) if self.require_raw else (HELLO,RX)):
                     raise ValueError("Invalid daemon message header")
                 if self.hello is None and (kind!=HELLO or length!=8):
                     raise ValueError("Expected radio HELLO")
                 if self.hello is not None and not ((kind==RX and length>=10) or
-                                                   (self.require_raw and kind==CHANNEL_RESULT and length==4)):
+                                                   (self.require_raw and kind==CHANNEL_RESULT and length==4) or
+                                                   (self.require_raw and kind==TX_RESULT and length==6)):
                     raise ValueError("Expected radio RX or raw channel result")
                 n=min(HEADER.size+length-len(self.pending),len(view)-pos)
                 self.pending.extend(view[pos:pos+n]);pos+=n
@@ -130,6 +132,8 @@ class ReceiveDecoder:
                     messages.append((kind,self.hello))
                 elif kind==CHANNEL_RESULT:
                     messages.append((kind,parse_channel_result(payload)))
+                elif kind==TX_RESULT:
+                    messages.append((kind,parse_tx_result(payload)))
                 else:
                     messages.append((kind,split_radiotap(payload)))
         except ValueError:
@@ -256,6 +260,8 @@ class RawTuningSession:
                     self.requested=None
                     self.deadline=None
                     self.state="idle"
+                elif kind==TX_RESULT:
+                    self._fail("TX evidence requires a dedicated transmission-aware client")
                 elif kind==RX and self.state=="idle":
                     evidence=inspect_raw_capture(value[0]+value[1],self.channel)
                     if evidence["reported_channel_matches"] is True and evidence["reported_bad_fcs"] is not True:
@@ -471,3 +477,84 @@ class StationJoinPlan:
         if self.state not in ("failed","closed"):
             self.state="closed"
             self.deadline=None
+
+
+@dataclass(frozen=True)
+class TxResult:
+    token:int
+    phase:int
+    driver_ok:bool
+    tries:int
+
+
+def parse_tx_result(payload):
+    """TX-free evidence, not a verified over-air ACK or application delivery."""
+    if len(payload)!=6:
+        raise ValueError("Invalid TX result length")
+    token,phase,status,tries,reserved=struct.unpack("<HBBBB",payload)
+    if not 1<=token<=8191 or phase not in (0,1) or status not in (0,1) or reserved:
+        raise ValueError("Invalid TX evidence")
+    if phase==0 and (status!=1 or tries):
+        raise ValueError("Invalid TX submission evidence")
+    return TxResult(token,phase,bool(status),tries)
+
+
+class TxEvidenceTracker:
+    """Offline single outstanding request with explicit terminal outcomes.
+
+    The consumer records intent before submission. No transport, resend,
+    RF assertion or permission to operate a physical radio.
+    """
+    def __init__(self):
+        self.state="idle"
+        self.token=None
+        self.deadline=None
+        self.last_time=None
+        self.seen=set()
+
+    def _fail(self,reason):
+        self.state="failed"
+        self.deadline=None
+        raise ValueError(reason)
+
+    def tick(self,now):
+        import math
+        if self.state=="failed":
+            raise ValueError("TX evidence tracker failed")
+        if type(now) not in (int,float) or not math.isfinite(now) or now<0 or (self.last_time is not None and now<self.last_time):
+            self._fail("Invalid TX time")
+        self.last_time=now
+        if self.deadline is not None and now>=self.deadline:
+            self._fail("TX outcome unknown after deadline")
+
+    def begin(self,now):
+        self.tick(now)
+        if self.state!="idle" or len(self.seen)>=256:
+            self._fail("TX request not allowed")
+        self.state="await_submission"
+        self.deadline=now+2
+
+    def observe(self,result,now):
+        self.tick(now)
+        if not isinstance(result,TxResult):
+            self._fail("Expected TX evidence")
+        if self.state=="await_submission" and result.phase==0:
+            if result.token in self.seen or not result.driver_ok or result.tries:
+                self._fail("Invalid or reused submission token")
+            self.token=result.token
+            self.seen.add(result.token)
+            self.state="await_completion"
+            self.deadline=now+2
+            return None
+        if self.state!="await_completion" or result.phase!=1 or result.token!=self.token:
+            self._fail("Unexpected TX completion evidence")
+        if not result.driver_ok:
+            self._fail("Firmware reported TX failure")
+        self.state="idle"
+        self.deadline=None
+        self.token=None
+        return result
+
+    def finish(self):
+        if self.state!="idle":
+            self._fail("Unresolved TX outcome")
