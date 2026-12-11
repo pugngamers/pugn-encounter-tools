@@ -24,6 +24,8 @@ public sealed partial class Supervisor
         if (!WindowsIdentity.GetCurrent().IsSystem)
             throw new InvalidOperationException("Dedicated LocalSystem helper required");
         using var mutex = new Mutex(false, @"Global\PugN.MT7922.Bench");
+        // No acquisition until separately approved runtime and protected staging pass.
+        PugNDeploymentGate.RequireApprovedRuntime(_root,verifiedBackupFolder);
         if (!mutex.WaitOne(0)) throw new InvalidOperationException("Radio lease already held");
         try
         {
