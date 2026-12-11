@@ -273,10 +273,14 @@ def open_dialog(parent):
         search_row=ttk.Frame(sheet.body);search_row.pack(fill="x",pady=3)
         ttk.Label(search_row,text="Find").pack(side="left",padx=(0,6))
         ttk.Entry(search_row,textvariable=query).pack(side="left",fill="x",expand=True)
-        tree=ttk.Treeview(sheet.body,columns=("place","species","nature","ivs","shiny"),displaycolumns=("species","place","shiny"),show="headings",height=6,selectmode="browse")
+        collection_list=ttk.Frame(sheet.body);collection_list.pack(fill="x",pady=4)
+        tree=ttk.Treeview(collection_list,columns=("place","species","nature","ivs","shiny"),displaycolumns=("species","place","shiny"),show="headings",height=6,selectmode="browse")
         for name,w in (("place",115),("species",110),("nature",85),("ivs",95),("shiny",55)):
             tree.heading(name,text=name.title());tree.column(name,width=w,stretch=True)
-        tree.pack(fill="x",pady=4)
+        tree.pack(side="left",fill="both",expand=True)
+        list_scroll=ttk.Scrollbar(collection_list,orient="vertical",command=tree.yview,style="Touch.Vertical.TScrollbar")
+        list_scroll.pack(side="right",fill="y")
+        tree.configure(yscrollcommand=list_scroll.set)
         rows=[]
         # Pokemon expects encrypted storage bytes; use the decoded record's fields
         # directly for display rather than passing a decrypted PK3 to it.
@@ -373,7 +377,7 @@ def open_dialog(parent):
             write_bytes(folder/"before.sav",before)
             write_bytes(folder/"Trade.sav",after)
             prepare_import(profile,folder)
-            status.configure(text=f"Success! Your Pokémon will be in Box {box}, Slot {slot}. Close and reopen this profile without saving again.")
+            status.configure(text=f"Trade ready to finish! Close and reopen this profile without saving again. Check Box {box}, Slot {slot}.")
             trade_button.configure(state="disabled")
         def import_received():
             try:
@@ -425,7 +429,7 @@ def open_dialog(parent):
                 if (profile.path/".celio-pending.json").exists():raise ValueError("Reopen profile to finish queued PC import.")
                 if state["flashing"]:raise ValueError("Wait for receiver setup to finish.")
                 if state["review_required"]:raise ValueError("Check the previous trade on both devices and reopen this window before trading again.")
-                if state["scanning"]:raise ValueError("Adapter detection is still running.")
+                if state["scanning"]:raise ValueError("Still looking for your adapter. Try again after the adapter check finishes.")
                 if context.profile is not profile or context.emulator is not emulator or snapshot(profile,emulator)!=before:raise ValueError("Save changed; reopen the trading dialog.")
                 ensure_no_trade()
                 selected=tree.selection()
