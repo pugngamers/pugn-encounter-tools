@@ -125,7 +125,12 @@ class IVRange(ttk.Frame):
         self.low_text=tk.StringVar(self)
         self.high_text=tk.StringVar(self)
         ttk.Label(self,textvariable=self.low_text,width=2,anchor="e",style="Intelligent.TLabel").grid(row=0,column=0,padx=(0,5))
-        self.canvas=tk.Canvas(self,height=28,width=230,bg=bg,highlightthickness=1,highlightbackground=bg,highlightcolor="#65a8fa",takefocus=1,cursor="hand2")
+        from handheld_ui import handheld
+        self.touch=handheld(self)
+        self.track_y=22 if self.touch else 14
+        self.radius=12 if self.touch else 7
+        self.inset=self.radius+5
+        self.canvas=tk.Canvas(self,height=44 if self.touch else 28,width=230,bg=bg,highlightthickness=1,highlightbackground=bg,highlightcolor="#65a8fa",takefocus=1,cursor="hand2")
         self.canvas.grid(row=0,column=1,sticky="ew")
         self._track=self.canvas.create_line(0,14,1,14,fill=self.palette["track"],width=4,capstyle="round")
         self._range=self.canvas.create_line(0,14,1,14,fill=self.palette["accent"],width=5,capstyle="round")
@@ -145,9 +150,9 @@ class IVRange(ttk.Frame):
         self.canvas.bind("<End>",lambda e:self.set_active(31))
         self.redraw()
     def x(self,value):
-        return 12+(max(25,self.canvas.winfo_width())-24)*value/31
+        return self.inset+max(1,self.canvas.winfo_width()-2*self.inset)*value/31
     def value(self,x):
-        return max(0,min(31,round((x-12)*31/(max(25,self.canvas.winfo_width())-24))))
+        return max(0,min(31,round((x-self.inset)*31/max(1,self.canvas.winfo_width()-2*self.inset))))
     def redraw(self):
         c=self.canvas
         width=c.winfo_width()
@@ -157,15 +162,17 @@ class IVRange(ttk.Frame):
         self._draw_key=key
         set_if_changed(self.low_text,str(self.lo))
         set_if_changed(self.high_text,str(self.hi))
-        def pos(value):return 12+(max(25,width)-24)*value/31
+        def pos(value):return self.x(value)
         x0,x1=pos(self.lo),pos(self.hi)
-        c.coords(self._track,pos(0),14,pos(31),14)
-        c.coords(self._range,x0,14,x1,14)
+        mid=self.track_y
+        c.coords(self._track,pos(0),mid,pos(31),mid)
+        c.coords(self._range,x0,mid,x1,mid)
         for i,item in enumerate(self._handles):
             x=(x0,x1)[i]
-            y=(9,19)[i] if self.lo==self.hi else 14
+            y=mid+(-5,5)[i] if self.lo==self.hi else mid
             selected=i==self.handle and active
-            c.coords(item,x-7,y-7,x+7,y+7)
+            r=self.radius
+            c.coords(item,x-r,y-r,x+r,y+r)
             c.itemconfigure(item,fill=self.palette["accent"] if selected else self.palette["surface"],width=2 if selected else 1)
         c.tag_raise(self._handles[self.handle])
     def set_range(self,lo,hi,notify=True):
@@ -187,8 +194,8 @@ class IVRange(ttk.Frame):
     def press(self,event):
         self.canvas.focus_set()
         value=self.value(event.x)
-        if self.lo==self.hi and abs(event.x-self.x(self.lo))<=8:
-            self.handle=0 if event.y<14 else 1
+        if self.lo==self.hi and abs(event.x-self.x(self.lo))<=self.radius+1:
+            self.handle=0 if event.y<self.track_y else 1
         else:
             self.handle=choose_handle(self.lo,self.hi,value,self.handle)
         self.dragging=True
@@ -293,6 +300,8 @@ class SpeciesAutocomplete(ttk.Frame):
         self.list.bind("<Return>",self.accept)
         self.list.bind("<Escape>",self.hide)
         self.list.bind("<Tab>",self.tab)
+        from touch_ui import attach_list_pan
+        attach_list_pan(self.list)
     def set_names(self,names):
         self.names=tuple(names)
         # An open list must never accept a stale selection after changing scope.
@@ -584,6 +593,9 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         header_actions=ttk.Frame(header);header_actions.pack(fill="x",pady=(2,6))
         mode_control=UIModeControl(header_actions)
         mode_control.grid(row=0,column=0,sticky="w",padx=(0,10))
+        from touch_ui import keyboard_button
+        keyboard=keyboard_button(header_actions)
+        if keyboard is not None:keyboard.grid(row=1,column=0,sticky="w",pady=3)
         if route_direct:
             ttk.Label(header,text="Route Direct RNG · shiny target · independently verified",style="Section.TLabel",wraplength=480).pack(anchor="w")
         if not automatic and queue_job is None:
@@ -595,7 +607,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             special_button.grid(row=0,column=1,sticky="w",padx=2)
             def fit_header(event):
                 narrow=event.width<mode_control.winfo_reqwidth()+special_button.winfo_reqwidth()+22
-                special_button.grid_configure(row=int(narrow),column=0 if narrow else 1,pady=(3,0) if narrow else 0)
+                special_button.grid_configure(row=(2 if keyboard is not None else 1) if narrow else 0,column=0 if narrow else 1,pady=(3,0) if narrow else 0)
             header_actions.bind("<Configure>",fit_header)
         navigation=ttk.Frame(header);navigation.pack(fill="x")
         section=tk.StringVar(win,value="Hunt")
@@ -1629,6 +1641,8 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         detail_label=ttk.Label(self,textvariable=self.detail,style="Muted.TLabel",wraplength=480)
         detail_label.grid(row=2,column=0,columnspan=2,sticky="w",padx=4)
         self.list.bind("<<ListboxSelect>>",lambda e:self.show_detail())
+        from touch_ui import attach_list_pan
+        attach_list_pan(self.list)
         buttons=ttk.Frame(self);buttons.grid(row=3,column=0,columnspan=2,sticky="ew",padx=4)
         queue_buttons=[]
         for i,(text,fn) in enumerate((("Run queue",self.run),("Remove",self.remove),("Retry",self.retry),("Clear caught",self.clear),("Search this route",self.sweep))):

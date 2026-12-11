@@ -295,6 +295,9 @@ def open_dialog(parent):
         ttk.Label(search_row,text="Find").pack(side="left",padx=(0,6))
         search_entry=ttk.Entry(search_row,textvariable=query)
         search_entry.pack(side="left",fill="x",expand=True)
+        from touch_ui import keyboard_button,attach_list_pan
+        keyboard=keyboard_button(search_row,search_entry)
+        if keyboard is not None:keyboard.pack(side="right",padx=(4,0))
         filter_row=ttk.Frame(collection);filter_row.pack(fill="x",pady=(3,6))
         filters=[]
         for i,label in enumerate(("All","Party","PC","Shiny")):
@@ -312,6 +315,7 @@ def open_dialog(parent):
         list_scroll=ttk.Scrollbar(collection_list,orient="vertical",command=tree.yview,style="Touch.Vertical.TScrollbar")
         list_scroll.pack(side="right",fill="y")
         tree.configure(yscrollcommand=list_scroll.set)
+        attach_list_pan(tree)
         rows=[]
         # Pokemon expects encrypted storage bytes; use the decoded record's fields
         # directly for display rather than passing a decrypted PK3 to it.

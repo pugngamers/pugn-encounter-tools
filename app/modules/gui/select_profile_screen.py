@@ -81,6 +81,8 @@ class SelectProfileScreen:
         style=ttk.Style(self.window)
         style.configure("Profile.Treeview",rowheight=max(scaled(44 if getattr(self.window,"_pugn_handheld",False) else 38), 34))
         treeview.configure(style="Profile.Treeview")
+        from touch_ui import attach_list_pan,keyboard_button
+        attach_list_pan(treeview)
 
         entry_map: dict[str, str] = {}
         detached_entries: dict[str, str] = {}
@@ -129,6 +131,8 @@ class SelectProfileScreen:
         search_field=ttk.Entry(search,textvariable=search_term)
         search_field.grid(row=0,column=1,sticky="ew")
         ttk.Button(search,text="Clear",command=lambda:search_term.set("")).grid(row=0,column=2,padx=(5,0))
+        keyboard=keyboard_button(search,search_field)
+        if keyboard is not None:keyboard.grid(row=0,column=3,padx=(5,0))
         def filter_changed(*_):
             new=search_term.get().strip().casefold()
             if new!=self._filter_term:

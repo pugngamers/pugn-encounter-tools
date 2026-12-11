@@ -137,6 +137,9 @@ class CreateProfileScreen:
 
         entry = ttk.Entry(container, textvariable=sv_name)
         entry.grid(column=1, row=0, sticky="EW")
+        from touch_ui import keyboard_button
+        keyboard=keyboard_button(container,entry)
+        if keyboard is not None:keyboard.grid(row=0,column=2,padx=4)
         entry.bind("<Control-a>", lambda e: self.window.after(50, select_all, e.widget))
 
         available_roms = list_available_roms()

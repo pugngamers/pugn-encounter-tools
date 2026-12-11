@@ -293,7 +293,13 @@ def touch_styles(window):
         style.configure('TNotebook.Tab',padding=(13,10))
         style.configure('TScrollbar',width=24,arrowsize=20)
         style.configure('Touch.Vertical.TScrollbar',width=26,arrowsize=20)
-        style.configure('Treeview',rowheight=max(40,round(window.winfo_fpixels('1i')*.36)))
+        dpi=window.winfo_fpixels("1i")
+        style.configure('Treeview',rowheight=max(40,round(dpi*.38)))
+        style.configure('TCombobox',arrowsize=max(24,round(dpi*.23)))
+        style.configure('TSpinbox',arrowsize=max(24,round(dpi*.23)))
+        style.configure('Horizontal.TScale',sliderlength=max(28,round(dpi*.28)))
+        style.configure('Vertical.TScale',sliderlength=max(28,round(dpi*.28)))
+        window.option_add("*TCombobox*Listbox.font",("Segoe UI",13))
         style.configure('Title.TLabel',font=('Segoe UI',18,'bold'))
         style.configure('Muted.TLabel',font=('Segoe UI',10))
 
@@ -523,6 +529,8 @@ def attach_scroll(canvas, body):
             if w is not canvas:w.bind("<FocusIn>",reveal,add="+")
         for child in w.winfo_children():visit(child)
     visit(canvas)
+    from touch_ui import attach_form_pan
+    attach_form_pan(canvas)
     _wheel_router(canvas.winfo_toplevel())(canvas)
 
 
