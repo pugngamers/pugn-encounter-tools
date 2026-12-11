@@ -46,7 +46,7 @@ class OfflineStationCCMP:
     RX replay window is deliberately strict monotonic per TID; reordering,
     group keys, retransmission scheduling and real key lifecycle are separate.
     """
-    def __init__(self, station, peer, *, key, first_tx_pn, key_id=0):
+    def __init__(self, station, peer, *, key, first_tx_pn, key_id=0, group_rx=False):
         self.station, self.peer = _mac(station), _mac(peer)
         if self.station == self.peer or self.station[0]&1 or self.peer[0]&1:
             raise ValueError("Expected distinct unicast station and peer")
@@ -56,6 +56,9 @@ class OfflineStationCCMP:
             raise ValueError("Invalid initial packet number")
         if type(key_id) is not int or not 0 <= key_id <= 3:
             raise ValueError("Invalid key ID")
+        if type(group_rx) is not bool or (group_rx and key_id!=1):
+            raise ValueError("Group RX requires explicit key index 1")
+        self._group_rx = group_rx
         self._key = key
         self._key_id = key_id
         self._next_pn = first_tx_pn
@@ -68,6 +71,8 @@ class OfflineStationCCMP:
 
     def encode_station_data(self, destination, payload, *, sequence=0, tid=None):
         self._check()
+        if self._group_rx:
+            raise ValueError("Group fixture context is receive-only")
         destination = _mac(destination)
         if not isinstance(payload, bytes) or not 1 <= len(payload) <= MAX_PLAINTEXT:
             raise ValueError("Invalid plaintext length")
@@ -100,7 +105,8 @@ class OfflineStationCCMP:
             raise ValueError("Expected infrastructure downlink data")
         if not fc & 0x4000 or fc & 0x8400 or frame[22] & 15:
             raise ValueError("Unsupported unprotected, fragmented or HT-control frame")
-        if frame[4:10] != self.station or frame[10:16] != self.peer:
+        destination_ok = frame[4:10] == bytes([255])*6 if self._group_rx else frame[4:10] == self.station
+        if not destination_ok or frame[10:16] != self.peer:
             raise ValueError("Frame is not from the selected peer to the station")
         header_len = 26 if fc & 0x80 else 24
         if len(frame) < header_len+17 or len(frame)-header_len-16 > MAX_PLAINTEXT:
@@ -340,3 +346,72 @@ class OfflineRadioStation:
         self._end("failed" if unresolved else "closed")
         if unresolved:
             raise ValueError("Fixture ended during unresolved handshake")
+
+
+class OfflineLDNKeyEpoch:
+    """Fixture-only boundary matching PokeLDN's supplied WLAN key contract.
+
+    Key index 0 for direct data; index 1 for broadcast receive. Upstream
+    supplies the same derived key for both. This does not derive real keys,
+    authenticate Nintendo messages or guarantee replay safety across sessions.
+    A caller simulates the separate upstream set_authorized transition.
+    """
+    CONTROL = bytes.fromhex("88b7")
+    SNAP = bytes.fromhex("aaaa03000000")
+    def __init__(self,station,peer,*,fixture_key,first_tx_pn=1):
+        self.direct=OfflineStationCCMP(station,peer,key=fixture_key,first_tx_pn=first_tx_pn)
+        self.group=OfflineStationCCMP(station,peer,key=fixture_key,first_tx_pn=1,key_id=1,group_rx=True)
+        self.bridge=OfflineEthernetBridge(self.direct)
+        self.authorized=False
+        self.closed=False
+
+    def _check(self):
+        if self.closed:
+            raise ValueError("Fixture key epoch closed")
+
+    def set_authorized_fixture(self):
+        self._check()
+        if self.authorized:
+            raise ValueError("Duplicate fixture authorization")
+        self.authorized=True
+
+    def encode_control(self,destination,payload):
+        self._check()
+        if destination!=self.direct.peer or not isinstance(payload,bytes) or not 1<=len(payload)<=1500:
+            raise ValueError("Expected selected-peer control payload")
+        seq=self.bridge._sequence
+        self.bridge._sequence=(seq+1)&4095
+        return self.direct.encode_station_data(destination,self.SNAP+self.CONTROL+payload,sequence=seq)
+
+    def encode_ethernet(self,frame):
+        self._check()
+        if not self.authorized:
+            raise ValueError("Ordinary data requires fixture authorization")
+        return self.bridge.encode_ethernet(frame)
+
+    def decode(self,mpdu):
+        self._check()
+        if not isinstance(mpdu,bytes) or len(mpdu)<24:
+            raise ValueError("Invalid fixture MPDU")
+        group=bool(mpdu[4]&1)
+        payload=(self.group if group else self.direct).decode_peer_data(mpdu)
+        if not payload.startswith(self.SNAP) or len(payload)<9:
+            raise ValueError("Expected SNAP payload")
+        source=mpdu[16:22]
+        if payload[6:8]==self.CONTROL:
+            if group or source!=self.direct.peer:
+                raise ValueError("Expected direct selected-peer control")
+            if len(payload)>1508:
+                raise ValueError("Control too long")
+            return ("control",source,payload[8:])
+        if not self.authorized:
+            raise ValueError("Ordinary data before fixture authorization")
+        ethernet=mpdu[4:10]+source+payload[6:]
+        self.bridge._ethernet_parts(ethernet)
+        return ("ethernet",ethernet)
+
+    def close(self):
+        self.direct.close()
+        self.group.close()
+        self.authorized=False
+        self.closed=True
