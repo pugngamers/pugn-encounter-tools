@@ -282,3 +282,74 @@ class RawTuningSession:
             self.deadline=None
             raise
         self.state="closed"
+
+
+@dataclass(frozen=True)
+class StationAssociationResult:
+    phase:str
+    status:int
+    association_id:int|None=None
+
+
+class StationAssociationObserver:
+    """Offline observation of one explicitly selected station/peer exchange.
+
+    Only open-system authentication responses and infrastructure association
+    responses are modeled. No transmission, key handling, encryption,
+    network authorization or PokeLDN registration is performed. A successful
+    observation is not evidence of a working Nintendo session.
+    """
+    def __init__(self, station, peer):
+        for addr in (station,peer):
+            if not isinstance(addr,bytes) or len(addr)!=6 or addr[0]&1 or addr==bytes(6):
+                raise ValueError("Expected individual MAC address")
+        if station==peer:
+            raise ValueError("Station and peer must differ")
+        self.station=station
+        self.peer=peer
+        self.state="await_auth"
+        self.association_id=None
+
+    def observe(self, frame):
+        if self.state in ("failed","closed"):
+            raise ValueError("Association observation ended")
+        if not isinstance(frame,bytes) or len(frame)<24:
+            return None
+        fc=struct.unpack_from("<H",frame)[0]
+        if fc&0x000f or fc&0x0300:
+            return None
+        if (frame[4:10],frame[10:16],frame[16:22])!=(self.station,self.peer,self.peer):
+            return None
+        subtype=(fc>>4)&15
+        if subtype not in (1,10,11,12):
+            return None
+        # Protected, fragmented or HT-control management frames are outside
+        # this narrow parser. Do not interpret encrypted or shifted bodies.
+        if fc&0xc400 or struct.unpack_from("<H",frame,22)[0]&15:
+            return None
+        body=frame[24:]
+        if subtype in (10,12):
+            if len(body)<2:
+                return None
+            self.state="closed"
+            return StationAssociationResult("disconnected",struct.unpack_from("<H",body)[0])
+        if subtype==11:
+            if self.state!="await_auth" or len(body)<6:
+                return None
+            algorithm,sequence,status=struct.unpack_from("<HHH",body)
+            if algorithm!=0 or sequence!=2:
+                return None
+            self.state="await_assoc" if status==0 else "failed"
+            return StationAssociationResult("authentication",status)
+        if self.state!="await_assoc" or len(body)<6:
+            return None
+        _,status,aid=struct.unpack_from("<HHH",body)
+        if status:
+            self.state="failed"
+            return StationAssociationResult("association",status)
+        if aid&0xc000!=0xc000 or not 1<=aid&0x3fff<=2007:
+            self.state="failed"
+            raise ValueError("Invalid successful association identifier")
+        self.association_id=aid&0x3fff
+        self.state="associated_unverified"
+        return StationAssociationResult("association",0,self.association_id)
