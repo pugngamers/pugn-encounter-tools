@@ -322,13 +322,18 @@ class EmulatorControls:
         layout,pane,high=workspace_layout(w,h,handheld(self.window))
         if self._workspace_size==(layout,pane,high):return
         self._workspace_size=(layout,pane,high)
+        side_changed=self._workspace_side!=(layout=="side")
         self._workspace_side=layout=="side"
         if self._workspace_side:
             shell.grid(row=0,column=2,columnspan=1,sticky="nsew",padx=(4,8),pady=6)
         else:
             shell.grid(row=1,column=0,columnspan=3,sticky="ns",padx=4,pady=(2,6))
         self._handheld_canvas.configure(width=max(1,pane-self._workspace_bar.winfo_reqwidth()-24),height=high)
-        self._responsive_rows=None
+        if side_changed:
+            self._responsive_rows=None
+            if hasattr(self,"_control_groups"):
+                from types import SimpleNamespace
+                self._reflow(SimpleNamespace(width=self.frame.winfo_width()))
 
     def _instance_manager(self):
         import tkinter as tk
@@ -474,6 +479,7 @@ class EmulatorControls:
         from modules.gui.ally_xinput import GamepadPoller
         poller=context.gui._emulator_screen._ally_gamepad
         sheet.label('Current setting: '+poller.mode,section=True)
+        if context.emulator is not None:context.emulator.set_inputs(0)
         source=getattr(poller,'_source',None)
         sheet.label('Last active input: '+(source[0] if source else 'No controller detected in focused Manual play')+'. Return to the game and press a direction to test.')
         for label,mode,detail in [('Auto','auto','Try Xbox input first, then generic gamepad.'),('Xbox / local Ally X','xinput','Built-in Gamepad mode or virtual Xbox controller.'),('Bluetooth generic gamepad','generic','Remote controller must appear in Windows game controllers.'),('Keyboard receiver','keyboard','Use the separate Bluetooth receiver keyboard mapping.')]:

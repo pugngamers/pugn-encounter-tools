@@ -652,9 +652,10 @@ class InlinePage(tk.Frame):
     def show(self):
         root=self.root
         if self._shown:return
-        if root.grab_current() is not None or getattr(root,"_pugn_inline_page",None) is not None:
+        if _grab_path(root) or getattr(root,"_pugn_inline_page",None) is not None:
             raise RuntimeError("Close the current dialog first.")
-        self._prior_focus=root.focus_get()
+        try:self._prior_focus=root.focus_get()
+        except (KeyError,tk.TclError):self._prior_focus=None
         self._prior_menu=root.cget("menu")
         self._shown=True
         root._pugn_inline_page=self
@@ -666,14 +667,19 @@ class InlinePage(tk.Frame):
             self.place(relx=.5,rely=0,anchor="n",width=min(width,940),relheight=1)
         self.backdrop.bind("<Configure>",fit)
         fit()
-        self.grab_set()
-        self.focus_set()
+        try:
+            root.update_idletasks()
+            self.grab_set()
+            self.focus_set()
+        except tk.TclError:
+            self.destroy()
+            raise
 
     def destroy(self):
         if not self.winfo_exists():return
         root=self.root
         if self._shown:
-            if root.grab_current() is self:self.grab_release()
+            if _grab_path(root)==str(self):self.grab_release()
             if getattr(root,"_pugn_inline_page",None) is self:
                 root._pugn_inline_page=None
                 root.config(menu=self._prior_menu or "")
@@ -684,7 +690,7 @@ class InlinePage(tk.Frame):
 
 def workspace_page(parent,title,*,inline=True):
     root=parent._root()
-    if inline and getattr(root,"_pugn_workspace_enabled",False) and root.grab_current() is None:
+    if inline and getattr(root,"_pugn_workspace_enabled",False) and not _grab_path(root):
         return InlinePage(parent)
     win=tk.Toplevel(parent)
     win.withdraw();win.title(title);win.transient(parent)

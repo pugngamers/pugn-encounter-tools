@@ -230,7 +230,9 @@ class PokebotGui:
     def _handle_key_down_event(self, event):
         page=getattr(self.window,"_pugn_inline_page",None)
         if page is not None:
-            if event.keysym=="Escape" and self.window.grab_current() is page:page.request_close()
+            if event.keysym=="Escape" and str(self.window.tk.call("grab","current",self.window._w))==str(page):
+                page.request_close()
+                return "break"
             return
         if self._current_screen is self._emulator_screen and context.emulator:
             if event.keysym in ("F11","Escape") and self.inputs_enabled and self.window.grab_current() is None:
