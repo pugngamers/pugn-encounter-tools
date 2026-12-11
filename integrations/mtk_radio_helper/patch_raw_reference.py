@@ -84,6 +84,22 @@ REPLACEMENTS = [
   [
     "        dev.set_address(own_mac.data());",
     "        if (!dev.set_address(own_mac.data()) && pugn_raw) { g_quit_requested = true; break; }"
+  ],
+  [
+    "constexpr auto kPugnChannelResult = static_cast<radio_link_type>(0x104); // Raw reference only, driver-reported result.",
+    "constexpr auto kPugnChannelResult = static_cast<radio_link_type>(0x104); // Raw reference only, driver-reported result.\nconstexpr auto kPugnTxResult = static_cast<radio_link_type>(0x105);"
+  ],
+  [
+    "  uint64_t awdl_tx_acked = 0, awdl_tx_failed = 0;\n  dev.set_tx_status_handler([&](unsigned token, bool acked, unsigned) {",
+    "  int pugn_pending_token = -1;\n  uint64_t pugn_tx_deadline = 0;\n  unsigned pugn_tx_count = 0;\n  auto pugn_report_tx = [&](unsigned token, uint8_t phase, bool ok, unsigned tries) {\n    const uint8_t result[] = {static_cast<uint8_t>(token), static_cast<uint8_t>(token >> 8),\n        phase, static_cast<uint8_t>(ok ? 1 : 0), static_cast<uint8_t>(tries), 0};\n    if (!pipe.send(kPugnTxResult, std::span<const uint8_t>(result,sizeof(result))))\n      g_quit_requested = true;\n  };\n  uint64_t awdl_tx_acked = 0, awdl_tx_failed = 0;\n  dev.set_tx_status_handler([&](unsigned token, bool acked, unsigned tries) {\n    if (pugn_raw) {\n      if (pugn_pending_token < 0 || token != static_cast<unsigned>(pugn_pending_token)) {\n        g_quit_requested = true; return;\n      }\n      pugn_report_tx(token, 1, acked, tries);\n      pugn_pending_token = -1;\n      if (!acked) g_quit_requested = true;\n      return;\n    }"
+  ],
+  [
+    "  while (!g_quit_requested) {\n    size_t tx_sent = 0;",
+    "  while (!g_quit_requested) {\n    if (pugn_raw && pugn_pending_token >= 0 && now_us() >= pugn_tx_deadline) {\n      log_line(\"PugN raw reference: TX completion timeout; outcome unknown\");\n      break;\n    }\n    size_t tx_sent = 0;"
+  ],
+  [
+    "            pugn_tx_seen = true;\n            if (!dev.transmit(frame, flen, tx_params, false)) break;\n            tx_sent++;\n            awdl_tx_q.pop_front();\n            continue;",
+    "            // One unicast at a time, fixed legacy rate, no BA or rate fallback.\n            // TX-free status is not independent RF proof.\n            if (pugn_pending_token >= 0) break;\n            if (pugn_tx_count >= 256 || (frame[4] & 1u) || tx_params.no_ack ||\n                tx_params.is_ht || tx_params.is_vht || tx_params.rate_mbps != 6) {\n              g_quit_requested = true; break;\n            }\n            pugn_tx_seen = true;\n            const int token = dev.transmit_raw(frame, flen, mtk::MtkDevice::tx_rate_ofdm(6));\n            if (token < 0) { g_quit_requested = true; break; }\n            pugn_pending_token = token;\n            pugn_tx_deadline = now_us() + 2000000u;\n            ++pugn_tx_count;\n            pugn_report_tx(static_cast<unsigned>(token), 0, true, 0);\n            tx_sent++;\n            awdl_tx_q.pop_front();\n            break;"
   ]
 ]
 
