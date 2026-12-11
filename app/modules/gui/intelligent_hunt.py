@@ -582,7 +582,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         ttk.Label(header,textvariable=mode_hint,style="Muted.TLabel",wraplength=480).pack(anchor="w",pady=(2,6))
         ui_mode=ui_mode_variable(win)
         header_actions=ttk.Frame(header);header_actions.pack(fill="x",pady=(2,6))
-        UIModeControl(header_actions).pack(side="left",padx=(0,10))
+        mode_control=UIModeControl(header_actions)
+        mode_control.grid(row=0,column=0,sticky="w",padx=(0,10))
         if route_direct:
             ttk.Label(header,text="Route Direct RNG · shiny target · independently verified",style="Section.TLabel",wraplength=480).pack(anchor="w")
         if not automatic and queue_job is None:
@@ -590,7 +591,12 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 nonlocal special_requested
                 if process is not None and process.poll() is None:return
                 special_requested=True;win.destroy()
-            ttk.Button(header_actions,text="Fishing / static / gifts / eggs…",command=open_special,style="Touch.TButton").pack(side="left",padx=2)
+            special_button=ttk.Button(header_actions,text="Fishing / static / gifts / eggs…",command=open_special,style="Touch.TButton")
+            special_button.grid(row=0,column=1,sticky="w",padx=2)
+            def fit_header(event):
+                narrow=event.width<mode_control.winfo_reqwidth()+special_button.winfo_reqwidth()+22
+                special_button.grid_configure(row=int(narrow),column=0 if narrow else 1,pady=(3,0) if narrow else 0)
+            header_actions.bind("<Configure>",fit_header)
         navigation=ttk.Frame(header);navigation.pack(fill="x")
         section=tk.StringVar(win,value="Hunt")
         for i,(key,label) in enumerate((("Hunt","Hunt settings"),("Advanced","Advanced limits"),("Team","Competitive team"))):
@@ -992,6 +998,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         ttk.Separator(workspace.summary).grid(column=0,sticky="ew",pady=(0,12))
         ttk.Label(workspace.summary,text="What happens next?",style="Section.TLabel").grid(column=0,sticky="w",pady=(0,6))
         workspace.label(overview["plan"],"Intelligent.TLabel")
+        local_names=route_species_names(by_index,route_ids,"wild",True)[1:] if route_ids is not None else ()
+        starter_names=route_species_names(by_index,None,"starter")[1:]
         def update_overview(*_):
             mode=values["mode"].get()
             target=values["species"].get()
@@ -1006,10 +1014,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             set_if_changed(overview["target"],info["target"])
             set_if_changed(overview["settings"],"\n".join((info["encounter"]+" · "+info["shiny"],info["capture"],"Captures: "+info["count"],"Search: "+info["search"])))
             set_if_changed(overview["location"],info["location"]+" · "+info["scope"])
-            if mode=="starter":names=route_species_names(by_index,None,"starter")[1:];species_text=", ".join(names)
+            if mode=="starter":species_text=", ".join(starter_names)
             elif route_ids is None:species_text="Land encounter list unavailable."
             else:
-                names=route_species_names(by_index,route_ids,"wild",True)[1:]
+                names=local_names
                 species_text=(f"{len(names)} land species: "+", ".join(names[:10])+ (f" + {len(names)-10} more" if len(names)>10 else "")) if names else "No land Pokémon available."
             set_if_changed(overview["species"],species_text)
             set_if_changed(overview["warning"],info["warning"])
@@ -1044,7 +1052,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         status=tk.StringVar(win,value="Choose Start. Original game and battery save are not modified by searching.")
         status_label=ttk.Label(footer,style="Intelligent.TLabel",textvariable=status,wraplength=550)
         status_label.grid(row=2,column=0,padx=4,pady=4,sticky="ew")
-        footer.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-24)))
+        def fit_status(event):
+            width=max(100,event.width-24)
+            if int(status_label.cget("wraplength"))!=width:status_label.configure(wraplength=width)
+        footer.bind("<Configure>",fit_status)
         dashboard=tk.StringVar(win,value="Ready")
         metrics_panel=ttk.Frame(footer);metrics_panel.grid(row=1,column=0,sticky="ew",padx=4)
         metrics_panel.grid_remove()

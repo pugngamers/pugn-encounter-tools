@@ -48,17 +48,19 @@ class HuntWorkspace(ttk.Frame):
         self.summary.columnconfigure(0,weight=1)
         self._layout=None
         self._labels=[]
+        self._wrap=None
+        self.summary.bind("<Configure>",lambda e:self._set_wrap(max(100,e.width-32)))
         self.resize(1)
 
     def resize(self,width):
         columns=hunt_columns(width)
         if columns!=self._layout:
             self.form.grid_forget();self.summary.grid_forget()
-            for i in (0,1):self.columnconfigure(i,weight=0,minsize=0)
+            for i in (0,1):self.columnconfigure(i,weight=0,minsize=0,uniform="")
             self.columnconfigure(0,weight=1)
             if columns==2:
-                self.columnconfigure(0,weight=3)
-                self.columnconfigure(1,weight=2,minsize=340)
+                self.columnconfigure(0,weight=3,uniform="hunt")
+                self.columnconfigure(1,weight=2,uniform="hunt")
                 self.form.grid(row=0,column=0,sticky="new",padx=(0,10))
                 self.summary.grid(row=0,column=1,sticky="new",padx=(10,0))
             else:
@@ -66,6 +68,11 @@ class HuntWorkspace(ttk.Frame):
                 self.summary.grid(row=1,column=0,sticky="new",pady=(14,0))
             self._layout=columns
         wrap=max(180,round(width*.38)-75) if columns==2 else max(180,width-90)
+        self._set_wrap(wrap)
+
+    def _set_wrap(self,wrap):
+        if wrap==self._wrap:return
+        self._wrap=wrap
         for label in self._labels:label.configure(wraplength=wrap)
 
     def label(self,textvariable,style="TLabel",pady=(0,9)):

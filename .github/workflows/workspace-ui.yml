@@ -15,4 +15,4 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb xauth
       - run: xvfb-run -a /usr/bin/python3 -m unittest discover -s release_tests -p test_workspace_page.py -v
       - run: /usr/bin/python3 -m unittest discover -s release_tests -p test_handheld_ui.py -v
-      - run: /usr/bin/python3 -m py_compile app/responsive_ui.py app/modules/gui/__init__.py app/modules/gui/emulator_screen.py app/modules/gui/emulator_controls.py app/modules/gui/intelligent_hunt.py app/modules/gui/special_hunt.py app/wireless_trade.py
+      - run: /usr/bin/python3 -m py_compile app/hunt_workspace.py app/responsive_ui.py app/modules/gui/__init__.py app/modules/gui/emulator_screen.py app/modules/gui/emulator_controls.py app/modules/gui/intelligent_hunt.py app/modules/gui/special_hunt.py app/wireless_trade.py

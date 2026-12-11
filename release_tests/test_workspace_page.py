@@ -7,6 +7,7 @@ from tkinter import ttk
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
 from responsive_ui import InlinePage,Sheet,workspace_page,show_workspace_page
+from hunt_workspace import HuntWorkspace,hunt_page_width,hunt_columns,describe_hunt
 
 class WorkspacePageTests(unittest.TestCase):
     def setUp(self):
@@ -45,6 +46,25 @@ class WorkspacePageTests(unittest.TestCase):
             self.assertEqual(str(self.root.cget("menu")),str(self.menu))
             self.assertTrue(self.main.winfo_exists())
 
+    def test_hunt_workspace_reflows_without_resetting_controls(self):
+        win=workspace_page(self.root,"Hunt")
+        win.page_width_policy=hunt_page_width
+        pane=HuntWorkspace(win)
+        pane.pack(fill="both",expand=True)
+        target=tk.StringVar(win,value="Charmander")
+        entry=ttk.Entry(pane.form,textvariable=target)
+        entry.grid(row=0,column=0)
+        pane.label(target)
+        show_workspace_page(win,self.root,(1200,800))
+        self.root.update()
+        for width,columns in ((1300,2),(680,1),(1250,2)):
+            pane.resize(width)
+            self.root.update()
+            self.assertEqual(pane._layout,columns)
+            self.assertEqual(int(pane.summary.grid_info()["column"]),1 if columns==2 else 0)
+            self.assertEqual(int(pane.summary.grid_info()["row"]),0 if columns==2 else 1)
+            self.assertEqual(entry.get(),"Charmander")
+        win.destroy()
     def test_sheet_inline_and_fallback(self):
         sheet=Sheet(self.root,"Trading","Trade Pokemon",inline=True)
         sheet.label("Choose one")
@@ -59,4 +79,30 @@ class WorkspacePageTests(unittest.TestCase):
         self.assertIsInstance(win,tk.Toplevel)
         win.destroy()
 
+class HuntOverviewTests(unittest.TestCase):
+    def test_widths(self):
+        for w in (540,800,940,1366,1920,3440):
+            self.assertLessEqual(hunt_page_width(w),w)
+            self.assertLessEqual(hunt_page_width(w),1500)
+        self.assertEqual(hunt_columns(800),1)
+        self.assertEqual(hunt_columns(hunt_page_width(1366)),2)
+    def info(self,**kwargs):
+        args=dict(mode="wild",target="Pidgey",route="Route 1",available={16},chosen=16,
+                  valid=True,shiny=True,auto=False,count="1",scope=True,ui_mode="Easy")
+        args.update(kwargs)
+        return describe_hunt(**args)
+    def test_no_route_and_unavailable_target(self):
+        self.assertIn("No land encounters",self.info(available=set())["warning"])
+        self.assertIn("not on this route",self.info(chosen=25)["warning"])
+        self.assertIn("could not be read",self.info(available=None)["warning"])
+        self.assertIn("valid Pokemon",self.info(valid=False)["warning"])
+    def test_starter_shiny_and_capture_modes(self):
+        starter=self.info(mode="starter",target="Charmander")
+        self.assertIn("Yes confirmation",starter["warning"])
+        self.assertEqual(starter["count"],"1")
+        self.assertEqual(self.info(shiny=False)["shiny"],"Any shiny status")
+        self.assertIn("multiple captures",self.info(count="2")["warning"])
+        self.assertIn("Auto load",self.info(auto=True)["capture"])
+        self.assertEqual(self.info()["search"],"Quick defaults")
+        self.assertIn("Experimental Direct RNG",self.info(direct=True,ui_mode="Advanced")["plan"])
 if __name__=="__main__":unittest.main()
