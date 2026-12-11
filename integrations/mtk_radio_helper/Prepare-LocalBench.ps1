@@ -60,6 +60,7 @@ if ($cfg.IndexOf($old) -lt 0 -or $cfg.IndexOf($old) -ne $cfg.LastIndexOf($old)) 
 # Replace, rather than extend, the stock service entrypoint. This candidate
 # cannot start the stock service, call give-back, or invoke the hardware bench.
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LocalBench.Program.cs.in') -Destination (Join-Path $service 'Program.cs') -Force
+Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'patch_helper_reference.py'),(Join-Path $service 'Supervisor.Launch.cs'))
 Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'patch_raw_reference.py'),(Join-Path $source 'mtkradio\src\mtk_main.cpp'))
 Invoke-Checked 'dotnet' @('publish',(Join-Path $service 'NekoDrop.Service.csproj'),'-c','Release','-r','win-x64','--self-contained','false','-o',$candidate)
 Invoke-Checked 'cmake' @('-S',(Join-Path $source 'mtkradio'),'-B',$build,'-G',$generator,'-A','x64')

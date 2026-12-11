@@ -62,6 +62,7 @@ public sealed partial class Supervisor
             throw new InvalidOperationException("Driver identity changed during preflight");
         if (card.NetworkInterfaceId is not Guid wifi || Wlan.Current(out _, readKey: false, interfaceId: wifi) is null)
             throw new InvalidOperationException("Start with connected Windows Wi-Fi");
+        if (_cfg.CardOffBus) throw new InvalidOperationException("Previous off-bus condition requires review");
         var baseline = PugNRestorationVerifier.Capture(card);
         var radio = Path.Combine(_root, "radio", "nekodrop-radio-mtk.exe");
         var firmware = Path.Combine(_root, "radio", "firmware");
@@ -87,7 +88,7 @@ public sealed partial class Supervisor
         }
         Record("acquisition_pending");
         bool hello = false, clean = true, restored = false, connected = false;
-        bool launchAttempted = false;
+        bool launchAttempted = false, proxyConfirmed = false;
         int offBusSeen = 0, shutdownConfirmed = 0;
         void BenchRadioLine(string line)
         {
@@ -102,9 +103,10 @@ public sealed partial class Supervisor
         {
             _wanted = true;
             _cfg.Mode = NetMode.OnDemand;
-            TakeCard(); // Upstream saves original INF/WLAN state before binding.
+            TakeCard(card); // Bench-only upstream overlay, exact identity, no implicit rebind.
             if (Card.Find(card.InstanceId) is not { Started: true } taken || !Card.TakenByProxy(taken))
                 throw new InvalidOperationException("Register proxy did not start");
+            proxyConfirmed=true;
             Record("proxy_bound");
             // No AWDL process or concurrent station is started. This is the
             // physical HELLO prototype, not a Nintendo frame transmitter.
@@ -175,7 +177,14 @@ public sealed partial class Supervisor
                 _cfg.Save();
                 clean = false;
             }
-            if (PugNBenchPolicy.MayRestore(launchAttempted, clean,
+            // If acquisition itself failed, do not initiate a second bind.
+            // An untouched original adapter is acceptable evidence only
+            // when no radio was launched and exact restoration is observed.
+            if (!proxyConfirmed && !launchAttempted && PugNRestorationVerifier.Verify(baseline))
+            {
+                restored=connected=true;
+            }
+            else if (proxyConfirmed && PugNBenchPolicy.MayRestore(launchAttempted, clean,
                 Card.PendingBind(card.HardwareId) is not null, _cfg.CardOffBus, true))
             {
                 Record("restore_pending");
