@@ -62,4 +62,60 @@ class RadioLinkTests(unittest.TestCase):
         decoder.feed(HELLO)
         with self.assertRaises(ValueError):decoder.feed(HELLO)
 
+
+    def test_finish_requires_complete_transcript(self):
+        for data in (b"", HELLO[:-1], HELLO+RX[:-1], HELLO+RX[:3]):
+            decoder=r.ReceiveDecoder()
+            decoder.feed(data)
+            with self.assertRaises(ValueError):
+                decoder.finish()
+            with self.assertRaises(ValueError):
+                decoder.feed(HELLO)
+        decoder=r.ReceiveDecoder()
+        decoder.feed(HELLO+RX)
+        decoder.finish()
+
+    def test_raw_capture_channel_and_flags(self):
+        # Flags and rate precede the aligned channel field.
+        tap=struct.pack("<BBHIBBHH",0,0,14,14,0x50,2,2437,0)
+        evidence=r.inspect_raw_capture(tap+FRAME,6)
+        self.assertEqual(evidence["reported_frequency_mhz"],2437)
+        self.assertTrue(evidence["reported_channel_matches"])
+        self.assertTrue(evidence["reported_bad_fcs"])
+        self.assertTrue(evidence["reported_includes_fcs"])
+        self.assertEqual(evidence["mpdu"],FRAME)
+        self.assertFalse(r.inspect_raw_capture(tap+FRAME,1)["reported_channel_matches"])
+
+    def test_raw_capture_missing_metadata_stays_unknown(self):
+        evidence=r.inspect_raw_capture(TAP+FRAME,6)
+        self.assertIsNone(evidence["reported_channel_matches"])
+        self.assertIsNone(evidence["reported_bad_fcs"])
+        self.assertIsNone(evidence["reported_includes_fcs"])
+        self.assertEqual(evidence["mpdu"],FRAME)
+
+    def test_raw_capture_extended_bitmap_alignment(self):
+        # Two presence words, pad to 8-byte TSFT alignment, then channel.
+        tap=struct.pack("<BBHII",0,0,28,0x80000009,0)+bytes(4)+bytes(8)+struct.pack("<HH",2462,0)
+        evidence=r.inspect_raw_capture(tap+FRAME,11)
+        self.assertTrue(evidence["reported_channel_matches"])
+        self.assertEqual(evidence["mpdu"],FRAME)
+
+    def test_raw_capture_rejects_invalid_evidence(self):
+        for payload,channel in ((TAP+FRAME,12),(TAP+FRAME,True),(TAP+b"xx",6),
+                                (struct.pack("<BBHI",0,0,8,8)+FRAME,6)):
+            with self.assertRaises(ValueError):
+                r.inspect_raw_capture(payload,channel)
+
+    def test_raw_decoder_preserves_opaque_mpdu_bytes(self):
+        raw=packet(r.HELLO,struct.pack("<IBBBB",3,6,20,0,r.RAW_REFERENCE_MARKER))
+        frames=[bytes([0x08,0x40])+bytes(range(24)), bytes([0x88,0])+bytes(range(100)),
+                bytes([0xd0,0])+bytes(range(64))]
+        transcript=raw+b"".join(packet(r.RX,TAP+frame) for frame in frames)
+        decoder=r.ReceiveDecoder(require_raw=True)
+        events=[]
+        for i in range(0,len(transcript),7):
+            events.extend(decoder.feed(transcript[i:i+7]))
+        decoder.finish()
+        self.assertEqual([payload[1] for kind,payload in events if kind==r.RX],frames)
+
 if __name__=="__main__":unittest.main()
