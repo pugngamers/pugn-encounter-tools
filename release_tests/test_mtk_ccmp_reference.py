@@ -5,7 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
-from mtk_ccmp_reference import OfflineStationCCMP, OfflineEthernetBridge, MAX_PN
+from mtk_ccmp_reference import OfflineStationCCMP, OfflineEthernetBridge, OfflineRadioStation, MAX_PN
 
 STA=bytes.fromhex("020000000001")
 PEER=bytes.fromhex("020000000002")
@@ -128,6 +128,92 @@ class EthernetBridgeTests(unittest.TestCase):
         self.assertTrue(stack.send_ip(99,"192.0.2.1",b"response"))
         self.assertEqual(len(emitted),2)
         self.assertEqual(emitted[1][24:32],bytes.fromhex("0200002000000000"))
+
+
+
+@unittest.skipUnless(importlib.util.find_spec("Crypto"),"optional offline crypto fixture dependency")
+class ComposedRadioTests(unittest.TestCase):
+    def session(self):
+        return OfflineRadioStation(STA,PEER,6,capability=1,listen_interval=10,
+                                   ies=bytes.fromhex("000474657374010182"))
+
+    def packet(self,kind,body):
+        return struct.pack("<HHI",kind,0,len(body))+body
+
+    def hello(self):
+        return self.packet(1,struct.pack("<IBBBB",3,1,20,0,0x4c))
+
+    def tune(self,s):
+        self.assertEqual(s.feed(self.hello(),0),[])
+        self.assertEqual(s.configure(1),(self.packet(6,STA),self.packet(4,bytes([6]))))
+        self.assertEqual(s.feed(self.packet(0x104,bytes([6,6,20,1])),1.1),[])
+        self.assertEqual(s.state,"tuned")
+
+    def rx(self,frame,flags=0,channel=6):
+        # Radiotap flags + channel, explicitly FCS-free fixture.
+        return self.packet(2,struct.pack("<BBHIBBHH",0,0,14,10,flags,0,2407+5*channel,0)+frame)
+
+    def response(self,subtype,body):
+        return struct.pack("<HH",subtype<<4,0)+STA+PEER+PEER+bytes(2)+body
+
+    def join(self,s):
+        self.tune(s)
+        auth=s.authenticate(2)
+        self.assertEqual(auth[:8],struct.pack("<HHI",3,0,38))
+        self.assertEqual(auth[16:18],bytes.fromhex("b000"))
+        response=self.response(11,struct.pack("<HHH",0,2,0))
+        self.assertEqual(s.feed(self.rx(response,channel=1),2.1),[])
+        self.assertEqual(s.feed(self.rx(response,flags=0x10),2.2),[])
+        self.assertEqual(s.state,"authenticating")
+        self.assertEqual(s.feed(self.rx(response),2.3),[])
+        self.assertEqual(s.state,"auth_observed")
+        assoc=s.associate(2.4)
+        self.assertEqual(assoc[16:18],bytes(2))
+        s.feed(self.rx(self.response(1,struct.pack("<HHH",1,0,0xc007))),2.5)
+        self.assertEqual(s.state,"associated_unverified")
+
+    def test_full_offline_transcript(self):
+        s=self.session()
+        self.join(s)
+        s.install_fixture_key(KEY,1,3)
+        self.assertEqual(s.state,"fixture_data")
+        tx=s.send_ethernet(OTHER+STA+bytes.fromhex("0800")+b"test",3.1)
+        self.assertEqual(tx[16:38],UPLINK[:22])
+        self.assertEqual(tx[40:],UPLINK[24:])
+        self.assertEqual(s.feed(self.rx(DOWN9),3.2),[STA+OTHER+bytes.fromhex("0800")+b"test"])
+        self.assertEqual(s.feed(self.rx(DOWN9),3.3),[])
+        self.assertEqual(s.feed(self.rx(DOWN10[:-1]+bytes([DOWN10[-1]^1])),3.4),[])
+        self.assertEqual(s.feed(self.rx(DOWN10),3.5),[STA+OTHER+bytes.fromhex("0800")+b"test"])
+        s.feed(self.rx(self.response(12,struct.pack("<H",3))),3.6)
+        self.assertEqual(s.state,"closed")
+        self.assertTrue(s.bridge.ccmp.closed)
+        with self.assertRaises(ValueError):s.send_ethernet(OTHER+STA+bytes.fromhex("0800")+b"test",4)
+
+    def test_no_early_data_or_key_reinstallation(self):
+        s=self.session()
+        self.join(s)
+        with self.assertRaises(ValueError):s.send_ethernet(OTHER+STA+bytes.fromhex("0800")+b"test",3)
+        self.assertEqual(s.state,"failed")
+        s=self.session()
+        self.join(s)
+        s.install_fixture_key(KEY,1,3)
+        with self.assertRaises(ValueError):s.install_fixture_key(KEY,1,3.1)
+        self.assertTrue(s.bridge.ccmp.closed)
+
+    def test_tune_and_auth_timeout_and_eof(self):
+        for phase in ("tune","auth","eof"):
+            s=self.session()
+            if phase=="tune":
+                s.feed(self.hello(),0)
+                s.configure(1)
+                with self.assertRaises(ValueError):s.feed(b"",3)
+            else:
+                self.tune(s)
+                s.authenticate(2)
+                with self.assertRaises(ValueError):
+                    if phase=="eof":s.close()
+                    else:s.feed(b"",5)
+            self.assertEqual(s.state,"failed")
 
 if __name__=="__main__":
     unittest.main()
