@@ -1,0 +1,37 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * Firmware-only MCU transaction coordinator. No MMIO, DMA publication,
+ * generic user commands, or device binding. All callbacks are private
+ * kernel-owner contracts; current implementation is exercised by fixtures.
+ */
+#pragma once
+#include "PugNFirmware.h"
+#define PUGN_MCU_FRAME_MAX 76u
+#define PUGN_FW_CHUNK 4096u
+enum PugNMcuCommand { PugnMcuTarget=1,PugnMcuStart=2,PugnMcuPatchTarget=5,
+    PugnMcuPatchFinish=7,PugnMcuSemaphore=16 };
+typedef struct PugNMcuReply {
+    unsigned sequence,command,status;
+} PugNMcuReply;
+typedef struct PugNFwTransportOps {
+    /* Exchange must independently establish TX DMA completion, parse
+     * the real RX event and match response type, sequence and status
+     * against the command schema. These are NOT raw wire reply fields.
+     * Callback implementation must enforce the passed timeout. */
+    int (*exchange)(void *,const unsigned char *,size_t,unsigned,PugNMcuReply *);
+    int (*scatter)(void *,const unsigned char *,size_t,unsigned);
+    int (*ready)(void *,unsigned);
+    int (*cancelled)(void *);
+    PugNU64 (*nowMs)(void *);
+} PugNFwTransportOps;
+typedef struct PugNFwSession {
+    unsigned sequence,started,failed,completed,semHeld;
+    PugNU64 startedMs,lastMs;
+} PugNFwSession;
+/* The future owner must verify approved immutable bytes and exact digest
+ * allowlist, approved destination addresses, ROM and ring readiness, and
+ * actual DMA isolation BEFORE constructing a session. No owner currently
+ * exists. Never expose this routine through a generic user-mode interface.
+ * One attempt per device epoch; no retry after uncertain completion. */
+int PugNFwTransfer(PugNFwSession *,const PugNFwTransportOps *,void *,
+    const unsigned char *,size_t,const PugNFwPlan *,
+    const unsigned char *,size_t,const PugNFwPlan *);
