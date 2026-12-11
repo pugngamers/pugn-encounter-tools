@@ -1,0 +1,33 @@
+# MT7922 adapter-free Windows research — device-owned DMA
+
+## Baseline and decision
+
+Stable PokeBot Turbo v3.1.0 is published at d5ad5f2d5db5674237a0f5c51955d8140926e0e2. This separate research branch must not alter the stable installer or update feed. Existing ESP32 trading remains the production path.
+
+The pinned NekoDrop b8173a9ac5766c9a1c46d295ccb93404c7dcbef2 implementation is useful for protocol/radio reference, but not a safe crash-recovery foundation for this product.
+
+- mtkradio/src/mtk_dma.cpp allocates user-process AWE physical pages and programs their physical addresses into MT7922 rings. Normal destruction returns those pages. Windows also reclaims process resources on termination. Keeping a process handle, journal or cooperative stdin shutdown does not preserve those pages after a crash.
+- driver/regproxy/regproxy.c RpEvtFileCleanup replays register operations without verified idle/reset status. It is a UMDF register proxy, not a kernel DMA owner. A process crash or forced device removal must not be treated as clean DMA shutdown.
+- mtkradio/src/mtk_dev.cpp MtkDevice::close waits for DMA idle and WFSYS reset on the normal path. Its current ring allocation also programs hardware incrementally; that must be split into an allocation-only phase and a later publication phase. Do not equate log lines or driver reappearance with verified DMA quiescence.
+- kdriver/kdma.cpp shows a WDF common-buffer approach, but kdriver/nekodrop-wlan.inf supports Intel, not our MediaTek device. Do not bind the Intel driver to MT7922 or claim its DMA/power lifecycle transfers unchanged.
+
+Microsoft references:
+- https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualfree (process resource cleanup)
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/using-common-buffers
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdfdmaenabler/ne-wdfdmaenabler-_wdf_dma_profile
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/supporting-power-management-for-dma-devices
+
+## Implemented in this revision
+
+PugNDmaArena.c/.h: initial internal KMDF allocation component using a device-parented 32-bit DMA enabler and WDF common buffers. It validates the entire device logical address span, page alignment, length, total allocation and count; zeroes buffers; and provides a one-way seal. No arbitrary user-supplied physical address, direct user mapping or free-after-publication method. It does not program registers. The cap of 16 MiB, 64 KiB per buffer, 4096 objects is a conservative initial design choice pending actual ring-layout accounting and physical validation. This is new uncompiled source, not a signed driver or a working replacement for the existing user-mode allocator.
+
+## Next integrated engineering milestones
+
+1. Build the KMDF component with a matching supported WDK; use compiler warnings/static analysis and review framework object lifetime. No installation or INF yet. Audit each MT7922 ring and allocation call; preallocate complete bounded layout without writing BAR/ring registers. Keep firmware/control plane in a kernel-owned lifecycle or narrowly scoped broker, never expose arbitrary DMA/MMIO to an untrusted client.
+2. Implement an actual kernel ownership controller with explicit prepared/active/stopping/quiesced/fault states, serialized control and power/PnP callbacks. Stop scheduling and queue submissions before shutdown, then confirm chipset DMA idle and firmware/reset completion. Define normal stop, service crash, suspend, restart, surprise removal and bus-off behavior. WDF buffer lifetime by itself is not proof that a device cannot DMA on removal; require reviewed bus-level isolation and proper PnP teardown. If uncertain, refuse handback or retry; do not force-kill/rebind or disable HVCI/IOMMU.
+3. Build a narrowly scoped, authenticated service interface for raw receive and station/control operations. No generic BAR/PFN interface. Independent recovery evidence must originate from the owner, not the client. Keep physical acquisition disabled until reviewed signed driver package, recovery path and rollback are available.
+4. On a dedicated test host with backed-up original driver and independent connectivity, validate passive discovery, repeated normal restores, power transitions and reviewed fault injection; only after those pass validate selected-peer association, LDN auth, CCMP/replay, real FRLG trade and normal Wi-Fi restoration. No automatic device selection before successful hardware verification.
+
+## Current boundary
+
+No WDK compilation, kernel signing, driver installation, physical bench execution or native Windows trading has been completed in this revision. The earlier raw reference remains useful for protocol compilation but is not an authorized physical backend. PugNDmaArena alone is not crash recovery. The public stable release and ESP32 backend are unchanged.
