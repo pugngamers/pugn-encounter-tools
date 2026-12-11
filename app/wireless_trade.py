@@ -138,7 +138,8 @@ def open_dialog(parent):
     from modules.runtime import get_base_path
     from celio_trade import snapshot
     from trade_save_guard import ensure_no_trade
-    from responsive_ui import Sheet
+    from responsive_ui import Sheet,InlinePage,design_palette
+    from trade_workspace import TradeWorkspace,trade_page_width,matching_rows,trade_readiness,trade_effect
     from turbo_worker import ACTIVE
     from intelligent_hunt import rom_hunt_modes,crc32,LEAFGREEN
     try:
@@ -159,11 +160,16 @@ def open_dialog(parent):
     gui=context.gui
     old=gui.inputs_enabled
     sheet=Sheet(parent,"PugN Link preview","Wireless trading",
-        "Choose a Pokémon. Trade with your Switch. Get your new Pokémon.",preferred=(680,670),inline=True)
+        "Choose a Pokémon. Trade with your Switch. Get your new Pokémon.",preferred=(1200,800),inline=True)
+    if isinstance(sheet.box,InlinePage):sheet.box.page_width_policy=trade_page_width
+    style=ttk.Style(sheet.box)
+    style.configure("TradeTarget.TLabel",font=("Segoe UI",19,"bold"))
+    style.configure("Trade.Primary.TButton",font=("Segoe UI",12,"bold"),padding=(14,11))
+    style.configure("TradeWarning.TLabel",foreground=design_palette(sheet.box)["warning"],font=("Segoe UI",11,"bold"))
     gui.inputs_enabled=False
     gui._celio_session_active=True
     from wireless_backend import TradeProcess,configured_keys,detected_ports,locate_backend
-    state={"folder":None,"proc":None,"keys":configured_keys(),"flashing":False,"scanning":True,"review_required":False}
+    state={"folder":None,"proc":None,"keys":configured_keys(),"flashing":False,"scanning":True,"review_required":False,"pending":False,"received":None}
     from radio_platform import inspect,route
     # Query only when trading opens, never on the emulator frame loop.
     # Start with a responsive window and fill hardware details via a worker.
@@ -173,12 +179,21 @@ def open_dialog(parent):
     game=tk.StringVar(sheet.box,value="leafgreen" if crc32(Path(profile.rom.file).read_bytes())==LEAFGREEN else "firered")
     try:
         emulator.set_inputs(0)
-        sheet.label("1. Connect your Switch",section=True)
-        setup_status=sheet.label("Checking for your USB adapter…")
-        setup_toggle=ttk.Button(sheet.body,text="Adapter setup",style="Touch.TButton")
-        setup_toggle.pack(anchor="w",pady=(2,4))
-        setup=ttk.Frame(sheet.body,padding=(8,4))
-        advanced=ttk.Frame(sheet.body,padding=(8,4))
+        connection=ttk.Labelframe(sheet.body,text="1. Connect your Switch",padding=(12,8))
+        connection.pack(fill="x",pady=(0,10))
+        connect_header=ttk.Frame(connection);connect_header.pack(fill="x")
+        connect_header.columnconfigure(0,weight=1)
+        setup_status=ttk.Label(connect_header,text="Checking for your USB adapter…",justify="left",wraplength=400)
+        setup_status.grid(row=0,column=0,sticky="ew",padx=(0,8))
+        setup_toggle=ttk.Button(connect_header,text="Adapter setup",style="Touch.TButton")
+        setup_toggle.grid(row=0,column=1,sticky="e")
+        connect_header.bind("<Configure>",lambda e:setup_status.configure(wraplength=max(120,e.width-setup_toggle.winfo_reqwidth()-20)))
+        setup=ttk.Frame(connection,padding=(0,6))
+        setup_fields=[]
+        advanced=None
+        def sync_if_ready(*_):
+            callback=state.get("sync")
+            if callback:callback()
         def setup_label(text):
             w=ttk.Label(setup,text=text,justify="left",wraplength=400)
             w.pack(fill="x",anchor="w")
@@ -188,7 +203,7 @@ def open_dialog(parent):
             if setup.winfo_manager():
                 setup.pack_forget();setup_toggle.configure(text="Adapter setup")
             else:
-                setup.pack(fill="x",before=collection_heading)
+                setup.pack(fill="x",pady=(6,0))
                 setup_toggle.configure(text="Hide adapter setup")
         setup_toggle.configure(command=toggle_setup)
         def update_setup(*_):
@@ -199,14 +214,18 @@ def open_dialog(parent):
             elif not state["keys"]:
                 text="Adapter selected. Open Adapter setup to choose your local keys."
             else:
-                text="Adapter selected · keys configured. On Switch: Direct Corner → Become Leader."
+                text=f"{port.get().strip().upper()} selected · local keys configured. On Switch: Direct Corner → Become Leader."
             setup_status.configure(text=text)
+            sync_if_ready()
         adapter=ttk.Frame(setup);adapter.pack(fill="x",pady=2)
         ttk.Label(adapter,text="USB port").pack(side="left")
         port_box=ttk.Combobox(adapter,textvariable=port,values=ports,width=10)
         port_box.pack(side="left",padx=6)
+        setup_fields.append((port_box,"normal"))
         ttk.Label(adapter,text="Game").pack(side="left")
-        ttk.Combobox(adapter,textvariable=game,values=("firered","leafgreen"),state="readonly",width=12).pack(side="left",padx=6)
+        game_box=ttk.Combobox(adapter,textvariable=game,values=("firered","leafgreen"),state="readonly",width=12)
+        game_box.pack(side="left",padx=6)
+        setup_fields.append((game_box,"readonly"))
         hardware_label=setup_label("Checking computer model and available radios…")
         import threading,queue
         results=queue.Queue()
@@ -245,7 +264,9 @@ def open_dialog(parent):
             hardware_label.configure(text="Checking computer model and available radios…")
             threading.Thread(target=hardware_worker,daemon=True).start()
             sheet.box.after(150,finish_hardware)
-        ttk.Button(setup,text="Refresh adapters",command=refresh_hardware).pack(anchor="w",pady=2)
+        refresh_button=ttk.Button(setup,text="Refresh adapters",command=refresh_hardware)
+        refresh_button.pack(anchor="w",pady=2)
+        setup_fields.append((refresh_button,"normal"))
         def internal_report():
             report=state.get("internal_preflight")
             if report is None:
@@ -253,7 +274,6 @@ def open_dialog(parent):
             text=json.dumps(report,indent=2)
             sheet.box.clipboard_clear();sheet.box.clipboard_append(text)
             messagebox.showinfo("Ally X radio diagnostics","Read-only compatibility report copied to clipboard. Internal trading is not yet enabled. Paste the report for development diagnostics.",parent=sheet.box)
-        ttk.Button(advanced,text="Copy Ally X radio diagnostics",command=internal_report).pack(anchor="w",pady=2)
         threading.Thread(target=hardware_worker,daemon=True).start()
         sheet.box.after(150,finish_hardware)
         key_label=setup_label("Local keys configured" if state["keys"] else "Choose your local Switch keys file.")
@@ -263,19 +283,31 @@ def open_dialog(parent):
                 state["keys"]=Path(chosen)
                 key_label.configure(text="Local keys configured")
                 update_setup()
-        ttk.Button(setup,text="Choose local keys",command=choose_keys).pack(anchor="w")
-        collection_heading=sheet.label("2. Pick a Pokémon",section=True)
-        sheet.label("True Trade swaps your Pokémon. Copy Trade lets you keep it.")
-        mode_row=ttk.Frame(sheet.body);mode_row.pack(fill="x",pady=2)
-        ttk.Label(mode_row,text="Trade mode").pack(side="left")
-        ttk.Combobox(mode_row,textvariable=mode,values=("True Trade","Copy Trade"),state="readonly",width=16).pack(side="left",padx=6)
+        keys_button=ttk.Button(setup,text="Choose local keys",command=choose_keys)
+        keys_button.pack(anchor="w")
+        setup_fields.append((keys_button,"normal"))
+        workspace=TradeWorkspace(sheet.body)
+        workspace.pack(fill="x")
+        collection=workspace.collection
+        ttk.Label(collection,text="2. Pick a Pokémon",style="Section.TLabel").pack(anchor="w",pady=(0,6))
         query=tk.StringVar(sheet.box)
-        search_row=ttk.Frame(sheet.body);search_row.pack(fill="x",pady=3)
+        scope=tk.StringVar(sheet.box,value="All")
+        search_row=ttk.Frame(collection);search_row.pack(fill="x",pady=3)
         ttk.Label(search_row,text="Find").pack(side="left",padx=(0,6))
-        ttk.Entry(search_row,textvariable=query).pack(side="left",fill="x",expand=True)
-        collection_list=ttk.Frame(sheet.body);collection_list.pack(fill="x",pady=4)
+        search_entry=ttk.Entry(search_row,textvariable=query)
+        search_entry.pack(side="left",fill="x",expand=True)
+        filter_row=ttk.Frame(collection);filter_row.pack(fill="x",pady=(3,6))
+        filters=[]
+        for i,label in enumerate(("All","Party","PC","Shiny")):
+            filter_row.columnconfigure(i,weight=1)
+            b=ttk.Radiobutton(filter_row,text=label,value=label,variable=scope,style="Toolbutton")
+            b.grid(row=0,column=i,sticky="ew",padx=2)
+            filters.append(b)
+        collection_count=ttk.Label(collection,text="",style="Muted.TLabel")
+        collection_count.pack(anchor="w")
+        collection_list=ttk.Frame(collection);collection_list.pack(fill="x",pady=4)
         tree=ttk.Treeview(collection_list,columns=("place","species","nature","ivs","shiny"),displaycolumns=("species","place","shiny"),show="headings",height=6,selectmode="browse")
-        for name,w in (("place",115),("species",110),("nature",85),("ivs",95),("shiny",55)):
+        for name,w in (("place",105),("species",135),("nature",85),("ivs",65),("shiny",60)):
             tree.heading(name,text=name.title());tree.column(name,width=w,stretch=True)
         tree.pack(side="left",fill="both",expand=True)
         list_scroll=ttk.Scrollbar(collection_list,orient="vertical",command=tree.yview,style="Touch.Vertical.TScrollbar")
@@ -295,18 +327,49 @@ def open_dialog(parent):
             word=int.from_bytes(e.data[72:76],"little")
             ivs=[(word>>(5*j))&31 for j in range(6)]
             rows.append((i,e.location,name,NATURES[pid%25],sum(ivs),"Yes" if shiny else "No"))
+        selected_name=tk.StringVar(sheet.box,value="Choose a Pokémon")
+        selected_details=tk.StringVar(sheet.box,value="Select a saved Pokémon from your party or PC.")
+        effect_text=tk.StringVar(sheet.box)
+        next_step=tk.StringVar(sheet.box)
+        received_text=tk.StringVar(sheet.box,value="Received Pokémon: waiting for a completed trade.")
+        workspace.label(variable=selected_name,style="TradeTarget.TLabel")
+        workspace.label(variable=selected_details)
+        ttk.Separator(workspace.summary).pack(fill="x",pady=(0,8))
+        ttk.Label(workspace.summary,text="Trade mode",style="Section.TLabel").pack(anchor="w")
+        mode_controls=[]
+        for label in ("True Trade","Copy Trade"):
+            b=ttk.Radiobutton(workspace.summary,text=label,variable=mode,value=label,style="Toolbutton")
+            b.pack(fill="x",pady=2)
+            mode_controls.append(b)
+        workspace.label(variable=effect_text)
+        ttk.Separator(workspace.summary).pack(fill="x",pady=(0,8))
+        workspace.label(variable=received_text)
+        workspace.label("Next step",style="Section.TLabel")
+        workspace.label(variable=next_step,style="TradeWarning.TLabel")
         def refresh(*_):
-            for item in tree.get_children():tree.delete(item)
-            q=query.get().strip().casefold()
-            for i,*row in rows:
-                if not q or q in " ".join(map(str,row)).casefold():
-                    tree.insert("", "end",iid=str(i),values=row)
-        query.trace_add("write",refresh);refresh()
-        selected_label=sheet.label("Tap a Pokémon above to select it.")
-        def show_selection(*_):
+            if state["proc"] is not None or state["review_required"] or state["pending"]:return
             selected=tree.selection()
-            selected_label.configure(text=("Selected: "+rows[int(selected[0])][2]+" · "+rows[int(selected[0])][1]) if selected else "Tap a Pokémon above to select it.")
-        tree.bind("<<TreeviewSelect>>",show_selection)
+            visible=matching_rows(rows,query.get(),scope.get())
+            for item in tree.get_children():tree.delete(item)
+            for i,*row in visible:tree.insert("", "end",iid=str(i),values=row)
+            if selected and tree.exists(selected[0]):
+                tree.selection_set(selected[0]);tree.see(selected[0])
+            collection_count.configure(text=f"{len(visible)} of {len(rows)} Pokémon" if visible else "No matching Pokémon. Change the filter or search.")
+            sync_if_ready()
+        query.trace_add("write",refresh)
+        scope.trace_add("write",refresh)
+        refresh()
+        tree.bind("<<TreeviewSelect>>",sync_if_ready)
+        mode.trace_add("write",sync_if_ready)
+        def fit_collection(e):
+            workspace.resize(max(1,e.width-32))
+            # Use the visible area for the list, while keeping the footer fixed.
+            row_height=max(18,int(style.lookup("Treeview","rowheight") or 22))
+            wide=workspace._columns==2
+            available=e.height-(135 if wide else 245)-(setup.winfo_height() if setup.winfo_manager() else 0)
+            count=max(5,min(18 if wide else 10,available//row_height))
+            if int(tree.cget("height"))!=count:tree.configure(height=count)
+        sheet.canvas.bind("<Configure>",fit_collection,add="+")
         status=ttk.Label(sheet.footer,text="3. Select a Pokémon, then press Trade Pokémon.",wraplength=620,justify="left")
         status.pack(fill="x",pady=3)
         def running():
@@ -318,6 +381,7 @@ def open_dialog(parent):
                 messagebox.showerror("Flash receiver","Connect one ESP32-S3 using its native USB port, refresh adapters, and select the COM port.",parent=sheet.box);return
             if not messagebox.askyesno("Flash ESP32-S3 receiver","This replaces the board firmware after a full verified backup. Close other radio apps, connect only the intended ESP32-S3, keep it powered and do not unplug until complete. Internet may be needed for the private flash tools. Continue?",parent=sheet.box):return
             state["flashing"]=True
+            sync_if_ready()
             events=queue.Queue()
             flash_button.configure(state="disabled")
             def worker():
@@ -331,6 +395,7 @@ def open_dialog(parent):
                         kind,value=events.get_nowait()
                         if kind=="progress":status.configure(text=value);continue
                         state["flashing"]=False;flash_button.configure(state="normal")
+                        sync_if_ready()
                         if kind=="done":
                             port.set(value["port"])
                             status.configure(text="Receiver ready · firmware "+value["firmware"]+" · backup: "+value["backup"])
@@ -344,6 +409,7 @@ def open_dialog(parent):
             sheet.box.after(200,poll_flash)
         flash_button=ttk.Button(setup,text="Set up new ESP32 adapter",command=flash_receiver,style="Touch.TButton")
         flash_button.pack(fill="x",pady=5)
+        setup_fields.append((flash_button,"normal"))
         port.trace_add("write",update_setup)
         update_setup()
         def queue_pc_import(source,session=None):
@@ -378,7 +444,8 @@ def open_dialog(parent):
             write_bytes(folder/"Trade.sav",after)
             prepare_import(profile,folder)
             status.configure(text=f"Trade ready to finish! Close and reopen this profile without saving again. Check Box {box}, Slot {slot}.")
-            trade_button.configure(state="disabled")
+            state["pending"]=True
+            sync_if_ready()
         def import_received():
             try:
                 if running():raise ValueError("Finish the wireless session first.")
@@ -407,13 +474,16 @@ def open_dialog(parent):
             code=proc.finish()
             state["proc"]=None
             state["review_required"]=True
-            trade_button.configure(state="disabled")
-            cancel_button.configure(state="disabled")
+            sync_if_ready()
             incoming=proc.folder/"backend-received.pk3"
             if code==0 and incoming.is_file() and not proc.stopping:
                 try:
                     clean=proc.completed_exchange()
                     obj=archive_received(proc.folder,incoming,checker,clean_completion=clean)
+                    try:received_name=get_species_by_index(obj["species"]).name
+                    except Exception:received_name=f"Species {obj['species']}"
+                    state["received"]=received_name
+                    received_text.set("Received: "+received_name+(" · verified exchange" if clean else " · needs review"))
                     if not clean:
                         status.configure(text="Received record archived; clean completion not established. No removal. Review both sides.")
                     else:
@@ -450,13 +520,12 @@ def open_dialog(parent):
                 folder=prepare_export(profile.path,before,offer,checker,selected_mode)
                 state["folder"]=folder
                 state["proc"]=TradeProcess(exe,folder,state["keys"],port.get().strip(),game.get())
-                trade_button.configure(state="disabled")
-                cancel_button.configure(state="normal")
+                sync_if_ready()
                 status.configure(text="Connecting to your Switch. Accept MewBrew, sit, select and confirm on the console.")
                 sheet.box.after(400,poll_trade)
             except Exception as exc:
                 if state["folder"] is not None and (state["folder"]/"backend-started").exists():
-                    state["review_required"]=True;trade_button.configure(state="disabled")
+                    state["review_required"]=True;sync_if_ready()
                 messagebox.showerror("Trade stopped",str(exc),parent=sheet.box)
         def stop_trade():
             proc=state["proc"]
@@ -485,6 +554,7 @@ def open_dialog(parent):
             if running():
                 messagebox.showinfo("Wireless trade active","Finish the trade or use Stop wireless session first.",parent=sheet.box);return
             sheet.box.destroy()
+        advanced=ttk.Frame(sheet.body,padding=(8,4))
         def toggle_advanced():
             if advanced.winfo_manager():
                 advanced.pack_forget();more.configure(text="More options")
@@ -492,16 +562,54 @@ def open_dialog(parent):
                 advanced.pack(fill="x",after=more);more.configure(text="Hide options")
         more=ttk.Button(sheet.body,text="More options",command=toggle_advanced)
         more.pack(anchor="w",pady=3)
-        for label,callback in (("Open session folder",show_folder),("Review received file manually",receive),
+        recovery_buttons=[]
+        for label,callback in (("Copy Ally X radio diagnostics",internal_report),("Open session folder",show_folder),("Review received file manually",receive),
                                ("Apply completed exchange",finalize_exchange),("Import PK3 (copy only)",import_received)):
-            ttk.Button(advanced,text=label,command=callback).pack(fill="x",pady=2)
+            b=ttk.Button(advanced,text=label,command=callback)
+            b.pack(fill="x",pady=2);recovery_buttons.append(b)
         details=tk.BooleanVar(sheet.box,value=False)
-        ttk.Checkbutton(advanced,text="Show nature and IVs",variable=details,
-            command=lambda:tree.configure(displaycolumns=("species","place","nature","ivs","shiny") if details.get() else ("species","place","shiny"))).pack(anchor="w")
-        trade_button=sheet.button("Trade Pokémon",launch,True)
-        cancel_button=sheet.button("Cancel Trade",stop_trade)
-        cancel_button.configure(state="disabled")
-        sheet.button("Close",close)
+        detail_button=ttk.Checkbutton(advanced,text="Show nature and IVs",variable=details,
+            command=lambda:tree.configure(displaycolumns=("species","place","nature","ivs","shiny") if details.get() else ("species","place","shiny")))
+        detail_button.pack(anchor="w")
+        trade_button=ttk.Button(sheet.actions,text="Trade Pokémon",command=launch,style="Trade.Primary.TButton")
+        cancel_button=ttk.Button(sheet.actions,text="Cancel trade",command=stop_trade,style="Touch.TButton")
+        close_button=ttk.Button(sheet.actions,text="Back to game",command=close,style="Touch.TButton")
+        def fit_actions(event=None):
+            width=sheet.actions.winfo_width()
+            buttons=(trade_button,cancel_button,close_button)
+            wide=width>=sum(b.winfo_reqwidth()+10 for b in buttons)
+            for i in range(3):sheet.actions.columnconfigure(i,weight=0)
+            for i,b in enumerate(buttons):
+                b.grid(row=0 if wide else (0 if i==0 else 1),column=i if wide else max(0,i-1),
+                       columnspan=2 if not wide and i==0 else 1,sticky="ew",padx=3,pady=2)
+            for i in range(3 if wide else 2):sheet.actions.columnconfigure(i,weight=2 if wide and i==0 else 1)
+        sheet.actions.bind("<Configure>",fit_actions)
+        fit_actions()
+        def sync_controls(*_):
+            active=state["proc"] is not None
+            busy=active or state["flashing"]
+            frozen=busy or state["review_required"] or state["pending"]
+            selected=tree.selection()
+            row=rows[int(selected[0])] if len(selected)==1 else None
+            name=row[2] if row else None
+            selected_name.set(name or "Choose a Pokémon")
+            selected_details.set((row[1]+" · "+row[3]+f" · IV total {row[4]}/186"+(" · Shiny — use care" if row[5]=="Yes" else "")) if row else "Select a saved Pokémon from your party or PC.")
+            effect_text.set(trade_effect(mode.get(),name))
+            enabled,step=trade_readiness(scanning=state["scanning"],flashing=state["flashing"],active=active,
+                review=state["review_required"],pending=state["pending"],port=port.get(),keys=state["keys"] is not None,selection=row is not None)
+            next_step.set(step)
+            trade_button.configure(text="Trade "+name if name else "Trade Pokémon",state="normal" if enabled else "disabled")
+            cancel_button.configure(state="normal" if active else "disabled")
+            close_button.configure(state="disabled" if busy else "normal")
+            for widget,normal in setup_fields:
+                widget.configure(state="disabled" if frozen or state["scanning"] else normal)
+            # Keep recovery accessible after a session, but never during one.
+            for b in recovery_buttons:b.configure(state="disabled" if busy or state["pending"] else "normal")
+            for b in (*mode_controls,*filters,search_entry,detail_button):
+                b.configure(state="disabled" if frozen else "normal")
+            tree.configure(selectmode="none" if frozen else "browse")
+        state["sync"]=sync_controls
+        sync_controls()
         # Auto-show setup only if required; never assume a detected adapter is flashed.
         if not port.get() or not state["keys"]:toggle_setup()
         sheet.box.protocol("WM_DELETE_WINDOW",close)
