@@ -8,6 +8,7 @@ from tkinter import ttk
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
 from responsive_ui import InlinePage,Sheet,workspace_page,show_workspace_page
 from hunt_workspace import HuntWorkspace,hunt_page_width,hunt_columns,describe_hunt
+from trade_workspace import TradeWorkspace,trade_page_width,trade_columns,matching_rows,trade_readiness,trade_effect
 
 class WorkspacePageTests(unittest.TestCase):
     def setUp(self):
@@ -65,6 +66,27 @@ class WorkspacePageTests(unittest.TestCase):
             self.assertEqual(int(pane.summary.grid_info()["row"]),0 if columns==2 else 1)
             self.assertEqual(entry.get(),"Charmander")
         win.destroy()
+    def test_trade_workspace_reflows_and_preserves_selection(self):
+        win=workspace_page(self.root,"Trade")
+        win.page_width_policy=trade_page_width
+        pane=TradeWorkspace(win)
+        pane.pack(fill="both",expand=True)
+        tree=ttk.Treeview(pane.collection,columns=("species",),show="headings")
+        tree.pack(fill="x")
+        tree.insert("","end",iid="0",values=("Pikachu",))
+        tree.selection_set("0")
+        mode=tk.StringVar(win,value="True Trade")
+        ttk.Radiobutton(pane.summary,text="True Trade",variable=mode,value="True Trade").pack()
+        pane.label(variable=mode)
+        show_workspace_page(win,self.root,(1200,800))
+        self.root.update()
+        for width,columns in ((1300,2),(680,1),(1250,2)):
+            pane.resize(width);self.root.update()
+            self.assertEqual(pane._columns,columns)
+            self.assertEqual(int(pane.summary.grid_info()["column"]),1 if columns==2 else 0)
+            self.assertEqual(tree.selection(),("0",))
+            self.assertEqual(mode.get(),"True Trade")
+        win.destroy()
     def test_sheet_inline_and_fallback(self):
         sheet=Sheet(self.root,"Trading","Trade Pokemon",inline=True)
         sheet.label("Choose one")
@@ -105,4 +127,28 @@ class HuntOverviewTests(unittest.TestCase):
         self.assertIn("Auto load",self.info(auto=True)["capture"])
         self.assertEqual(self.info()["search"],"Quick defaults")
         self.assertIn("Experimental Direct RNG",self.info(direct=True,ui_mode="Advanced")["plan"])
+class TradeOverviewTests(unittest.TestCase):
+    def test_collection_filters_preserve_offer_indices(self):
+        rows=[(0,"Party 1","Pikachu","Bold",120,"Yes"),(1,"Box 1 / 2","Rattata","Hardy",90,"No"),
+              (2,"Box 3 / 4","Caterpie","Gentle",100,"Yes")]
+        self.assertEqual(matching_rows(rows,scope="Party"),[rows[0]])
+        self.assertEqual(matching_rows(rows,scope="PC"),rows[1:])
+        self.assertEqual(matching_rows(rows,scope="Shiny"),[rows[0],rows[2]])
+        self.assertEqual(matching_rows(rows," cater ",scope="PC"),[rows[2]])
+        self.assertEqual(matching_rows(rows,"Pikachu",scope="PC"),[])
+    def test_readiness_and_review_guards(self):
+        args=dict(port="COM5",keys=True,selection=True)
+        self.assertTrue(trade_readiness(**args)[0])
+        for key in ("active","scanning","flashing","review","pending"):
+            self.assertFalse(trade_readiness(**args,**{key:True})[0],key)
+        for key,value in (("port","invalid"),("keys",False),("selection",False)):
+            self.assertFalse(trade_readiness(**{**args,key:value})[0])
+        self.assertIn("only after",trade_effect("True Trade","Pikachu"))
+        self.assertIn("stays",trade_effect("Copy Trade","Pikachu"))
+    def test_trade_width(self):
+        for w in (540,800,940,1366,1920,3440):
+            self.assertLessEqual(trade_page_width(w),w)
+            self.assertLessEqual(trade_page_width(w),1500)
+        self.assertEqual(trade_columns(800),1)
+        self.assertEqual(trade_columns(trade_page_width(1366)),2)
 if __name__=="__main__":unittest.main()

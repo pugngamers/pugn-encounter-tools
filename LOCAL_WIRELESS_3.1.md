@@ -147,3 +147,6 @@ Set upstream --ot MewBrew (seven characters). Optional explicit import of indepe
 
 ## True Trade default
 True Trade and Copy Trade selected before preparation; mode frozen in session. True exchange requires clean process exit, explicit commit/completion/closure log, independent received PK3 validation, exact unchanged saved baseline and user confirmation of Switch save. PC offer replaced in place; party offer removed and compacted only with another healthy party member and empty PC slot. Manual arbitrary PK3 import is copy-only. Existing backup/restart transaction applies the staged save. No automatic retry/deletion on ambiguous result. Physical verification pending; Windows internal backend unchanged.
+
+## Responsive wireless trading page
+Wider inline workspace, adaptive collection list and trade overview, Party/PC/Shiny filters, search, selected species/nature/IV summary, true/copy explanation, fixed responsive action bar and visible next step. Freeze offer selection and setup during an active or unresolved session; recovery remains available once the process stops. UI readiness is advisory; existing backend, trade confirmation and staged-save checks unchanged. Windows internal radio remains disabled. Desktop/handheld physical visual and trade tests pending.

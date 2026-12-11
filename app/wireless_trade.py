@@ -190,7 +190,6 @@ def open_dialog(parent):
         connect_header.bind("<Configure>",lambda e:setup_status.configure(wraplength=max(120,e.width-setup_toggle.winfo_reqwidth()-20)))
         setup=ttk.Frame(connection,padding=(0,6))
         setup_fields=[]
-        advanced=None
         def sync_if_ready(*_):
             callback=state.get("sync")
             if callback:callback()
@@ -370,8 +369,11 @@ def open_dialog(parent):
             count=max(5,min(18 if wide else 10,available//row_height))
             if int(tree.cget("height"))!=count:tree.configure(height=count)
         sheet.canvas.bind("<Configure>",fit_collection,add="+")
-        status=ttk.Label(sheet.footer,text="3. Select a Pokémon, then press Trade Pokémon.",wraplength=620,justify="left")
-        status.pack(fill="x",pady=3)
+        footer_selection=tk.StringVar(sheet.box)
+        footer_note=ttk.Label(sheet.footer,textvariable=footer_selection,style="Section.TLabel",justify="left",wraplength=620)
+        footer_note.pack(fill="x",pady=(0,2))
+        status=ttk.Label(sheet.footer,text="",wraplength=620,justify="left")
+        status.pack(fill="x",pady=(0,3))
         def running():
             return state["proc"] is not None and state["proc"].poll() is None
         def flash_receiver():
@@ -519,6 +521,8 @@ def open_dialog(parent):
                 if not messagebox.askyesno("Trade "+name+"?",effect+" On your own Switch, choose Direct Corner → Become Leader. Check the offered Pokémon on Switch before confirming. Ready to trade?",parent=sheet.box):return
                 folder=prepare_export(profile.path,before,offer,checker,selected_mode)
                 state["folder"]=folder
+                state["locked_selection"]=int(selected[0])
+                state["locked_mode"]=mode.get()
                 state["proc"]=TradeProcess(exe,folder,state["keys"],port.get().strip(),game.get())
                 sync_if_ready()
                 status.configure(text="Connecting to your Switch. Accept MewBrew, sit, select and confirm on the console.")
@@ -551,7 +555,7 @@ def open_dialog(parent):
         def close():
             if state["flashing"]:
                 messagebox.showinfo("Receiver setup active","Keep the board connected until flashing and verification finish.",parent=sheet.box);return
-            if running():
+            if state["proc"] is not None:
                 messagebox.showinfo("Wireless trade active","Finish the trade or use Stop wireless session first.",parent=sheet.box);return
             sheet.box.destroy()
         advanced=ttk.Frame(sheet.body,padding=(8,4))
@@ -574,10 +578,13 @@ def open_dialog(parent):
         trade_button=ttk.Button(sheet.actions,text="Trade Pokémon",command=launch,style="Trade.Primary.TButton")
         cancel_button=ttk.Button(sheet.actions,text="Cancel trade",command=stop_trade,style="Touch.TButton")
         close_button=ttk.Button(sheet.actions,text="Back to game",command=close,style="Touch.TButton")
+        action_layout=[None]
         def fit_actions(event=None):
             width=sheet.actions.winfo_width()
             buttons=(trade_button,cancel_button,close_button)
             wide=width>=sum(b.winfo_reqwidth()+10 for b in buttons)
+            if wide==action_layout[0]:return
+            action_layout[0]=wide
             for i in range(3):sheet.actions.columnconfigure(i,weight=0)
             for i,b in enumerate(buttons):
                 b.grid(row=0 if wide else (0 if i==0 else 1),column=i if wide else max(0,i-1),
@@ -590,15 +597,20 @@ def open_dialog(parent):
             busy=active or state["flashing"]
             frozen=busy or state["review_required"] or state["pending"]
             selected=tree.selection()
-            row=rows[int(selected[0])] if len(selected)==1 else None
+            locked=state.get("locked_selection") if frozen else None
+            row=rows[locked] if locked is not None else (rows[int(selected[0])] if len(selected)==1 else None)
+            shown_mode=state.get("locked_mode",mode.get()) if frozen else mode.get()
             name=row[2] if row else None
             selected_name.set(name or "Choose a Pokémon")
             selected_details.set((row[1]+" · "+row[3]+f" · IV total {row[4]}/186"+(" · Shiny — use care" if row[5]=="Yes" else "")) if row else "Select a saved Pokémon from your party or PC.")
-            effect_text.set(trade_effect(mode.get(),name))
+            effect_text.set(trade_effect(shown_mode,name))
             enabled,step=trade_readiness(scanning=state["scanning"],flashing=state["flashing"],active=active,
                 review=state["review_required"],pending=state["pending"],port=port.get(),keys=state["keys"] is not None,selection=row is not None)
             next_step.set(step)
+            footer_selection.set((name or "No Pokémon selected")+" · "+shown_mode)
+            if not frozen and not busy:status.configure(text=step)
             trade_button.configure(text="Trade "+name if name else "Trade Pokémon",state="normal" if enabled else "disabled")
+            fit_actions()
             cancel_button.configure(state="normal" if active else "disabled")
             close_button.configure(state="disabled" if busy else "normal")
             for widget,normal in setup_fields:
