@@ -1620,7 +1620,7 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         self.info=tk.StringVar(self,value="Reading current route…")
         title_label=ttk.Label(self,textvariable=self.info,style="Section.TLabel",wraplength=530)
         title_label.grid(row=0,column=0,columnspan=2,sticky="w",padx=4)
-        self.list=tk.Listbox(self,height=3,exportselection=False)
+        self.list=tk.Listbox(self,height=5,exportselection=False)
         self.palette=listbox_design(self.list)
         self.list.grid(row=1,column=0,sticky="ew",padx=(4,0),pady=2)
         bar=ttk.Scrollbar(self,orient="vertical",command=self.list.yview);bar.grid(row=1,column=1,sticky="ns",padx=(0,4))
@@ -1630,22 +1630,32 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         detail_label.grid(row=2,column=0,columnspan=2,sticky="w",padx=4)
         self.list.bind("<<ListboxSelect>>",lambda e:self.show_detail())
         buttons=ttk.Frame(self);buttons.grid(row=3,column=0,columnspan=2,sticky="ew",padx=4)
-        for i,(text,fn) in enumerate((("Run queue",self.run),("Remove",self.remove),("Retry",self.retry),("Clear caught",self.clear),("Search competitive Pokémon in this route",self.sweep))):
-            style="Primary.TButton" if i==0 else "Danger.TButton" if i==1 else "TButton"
+        queue_buttons=[]
+        for i,(text,fn) in enumerate((("Run queue",self.run),("Remove",self.remove),("Retry",self.retry),("Clear caught",self.clear),("Search this route",self.sweep))):
+            style="Primary.TButton" if i==0 else "Danger.TButton" if i==1 else "Touch.TButton"
             button=ttk.Button(buttons,text=text,style=style,command=lambda f=fn:self.action(f))
-            if getattr(window._root(),"_pugn_handheld",False):
-                if i==4:button.configure(text="Search this route")
-                button.grid(row=i//2,column=i%2,columnspan=2 if i==4 else 1,sticky="ew",padx=1,pady=1)
-                buttons.columnconfigure(i%2,weight=1)
-            else:
-                button.grid(row=0 if i<4 else 1,column=i if i<4 else 0,columnspan=1 if i<4 else 4,sticky="ew",padx=1,pady=1)
-                if i<4:buttons.columnconfigure(i,weight=1)
-        if getattr(window._root(),"_pugn_handheld",False):
-            def fit_labels(e):
-                for label in (title_label,detail_label):
-                    width=max(80,e.width-24)
-                    if int(label.cget("wraplength"))!=width:label.configure(wraplength=width)
-            self.bind("<Configure>",fit_labels)
+            queue_buttons.append(button)
+        from handheld_ui import queue_button_columns
+        current_columns=[None]
+        def fit_buttons(event=None):
+            required=sum(b.winfo_reqwidth()+4 for b in queue_buttons[:4])
+            cols=queue_button_columns(buttons.winfo_width(),required)
+            if current_columns[0]==cols:return
+            current_columns[0]=cols
+            for i in range(4):buttons.columnconfigure(i,weight=0,uniform="")
+            for i in range(cols):buttons.columnconfigure(i,weight=1,uniform="queue")
+            for i,b in enumerate(queue_buttons):
+                b.grid(row=i//cols,column=i%cols,columnspan=cols if i==4 else 1,sticky="ew",padx=2,pady=2)
+        buttons.bind("<Configure>",fit_buttons)
+        fit_buttons()
+        def fit_labels(e):
+            width=max(80,e.width-24)
+            for label in (title_label,detail_label):
+                if int(label.cget("wraplength"))!=width:label.configure(wraplength=width)
+        self.bind("<Configure>",fit_labels)
+        self._selection_buttons=(queue_buttons[1],queue_buttons[2])
+        self._selection_buttons[0].configure(state="disabled")
+        self._selection_buttons[1].configure(state="disabled")
         ttk.Checkbutton(self,text="Direct RNG for route (shiny only)",variable=self.direct_route).grid(row=4,column=0,columnspan=2,sticky="w",padx=4,pady=3)
         self.refresh()
     def idle(self):
@@ -1663,8 +1673,10 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         return self.rows[sel[0]][0]
     def show_detail(self):
         sel=self.list.curselection()
-        if not sel or sel[0]>=len(self.rows):
-            self.detail.set("Select an entry to see its settings.");return
+        valid=bool(sel and sel[0]<len(self.rows))
+        for button in self._selection_buttons:button.configure(state="normal" if valid else "disabled")
+        if not valid:
+            self.detail.set("No Pokémon queued. Add a target in Intelligent Hunt, or search this route." if not self.rows else "Select a queued Pokémon to see its settings.");return
         j,status=self.rows[sel[0]];p=j["preset"]
         text=f"{p.get('species','Any')} | {p.get('nature','Any')} | Ability: {p.get('ability','Any')} | IV min: {p.get('minimum','Any')}"
         if status.startswith("Skip"):text+=" — retained for another route."

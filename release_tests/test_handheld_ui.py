@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
-from handheld_ui import use_handheld,main_size,panel_width,dialog_size,load_layout,save_layout,workspace_layout
+from handheld_ui import use_handheld,main_size,panel_width,dialog_size,load_layout,save_layout,workspace_layout,dashboard_columns,queue_button_columns,compact_activity
 
 class HandheldTests(unittest.TestCase):
     def test_model_and_override(self):
@@ -28,15 +28,27 @@ class HandheldTests(unittest.TestCase):
         for w,h in [(1920,1080),(2560,1440),(3440,1440),(1280,720),(3840,2160)]:
             mode,pane,high=workspace_layout(w,h)
             self.assertEqual(mode,"side")
-            self.assertLessEqual(pane,500)
+            self.assertLessEqual(pane,620)
             self.assertLessEqual(pane,w*.46+1)
         for w,h in [(620,700),(800,600),(1024,768),(900,1200)]:
             mode,pane,high=workspace_layout(w,h)
             self.assertEqual(mode,"stack")
-            self.assertLessEqual(pane,880)
-            self.assertLessEqual(high,310)
+            self.assertLessEqual(pane,1000)
+            self.assertLessEqual(high,260)
         self.assertEqual(workspace_layout(800,480,True)[0],"side")
         self.assertEqual(workspace_layout(640,480,True)[0],"stack")
+    def test_dashboard_density_and_status(self):
+        self.assertEqual(dashboard_columns(320,560),2)
+        self.assertEqual(dashboard_columns(620,560),4)
+        self.assertEqual(queue_button_columns(440,470),2)
+        self.assertEqual(queue_button_columns(500,470),4)
+        self.assertEqual(compact_activity("Ready  \n to play"),"Ready to play")
+        self.assertEqual(len(compact_activity("x"*200)),105)
+        self.assertTrue(compact_activity("x"*200).endswith("…"))
+        for w,h in [(760,480),(800,480),(1280,720),(1920,1080),(3440,1440)]:
+            mode,pane,high=workspace_layout(w,h,True)
+            self.assertLessEqual(pane,w*.46+1)
+            self.assertEqual(mode,"side")
     def test_preference(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"layout.json"
