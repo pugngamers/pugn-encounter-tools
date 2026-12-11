@@ -50,3 +50,9 @@ No activation authorization or physical test instruction is issued here.
 If platform isolation cannot be established using supported mechanisms,
 keep ESP32 as the stable Windows backend rather than force experimental
 hardware acquisition.
+
+## Target platform evidence and mandatory policy query
+
+User-observed target RC72LA with MT7922 PCI 14c3:0616: Windows 11 build 26300, UEFI, Secure Boot on, Kernel DMA Protection on, VBS running and hypervisor-enforced code integrity enabled. The OEM Wi-Fi device was healthy but DEVPKEY_Device_DmaRemappingPolicy returned Empty. This establishes system-level capability, not device-specific enforcement. No personal identifiers or device instance path retained. Microsoft documents the per-device INF opt-in for Windows 11 24H2 and later; future reviewed packaging must use the appropriate supported mechanism, not a registry modification to the OEM driver. The current unbindable shell now queries the actual stack with WdfDeviceQueryPropertyEx and refuses allocation unless the property is exactly INT32 value 2. A successful query establishes only reported compatibility, not isolation at teardown; the full physical activation gate remains closed. No INF, installation or activation is provided.
+
+References: https://learn.microsoft.com/en-us/windows-hardware/drivers/install/devpkey-device-dmaremappingpolicy ; https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdfdevice/nf-wdfdevice-wdfdevicequerypropertyex ; https://learn.microsoft.com/en-us/windows-hardware/drivers/pci/enabling-dma-remapping-for-device-drivers .

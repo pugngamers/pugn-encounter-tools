@@ -4,6 +4,7 @@
  * BAR0, not the largest memory resource or caller-provided address.
  */
 #include "PugNBenchDevice.h"
+#include <devpkey.h> /* device-scoped DMA remapping policy */
 #include <wdmguid.h> /* GUID_BUS_INTERFACE_STANDARD */
 
 typedef struct _PUGN_BENCH_CONTEXT {
@@ -89,6 +90,23 @@ static NTSTATUS PugNPrepareHardware(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLI
     WdfWaitLockRelease(c->Lock);
     return status;
 }
+/* Policy capability is one necessary condition, never proof of isolation.
+ * Query the current device stack, not a user-supplied value or global
+ * Kernel DMA Protection status. Do not write the device property. */
+static NTSTATUS requireRemappingPolicy(WDFDEVICE device)
+{
+    WDF_DEVICE_PROPERTY_DATA property;
+    DEVPROPTYPE type=0;
+    ULONG required=0;
+    LONG value=0;
+    NTSTATUS status;
+    WDF_DEVICE_PROPERTY_DATA_INIT(&property,&DEVPKEY_Device_DmaRemappingPolicy);
+    status=WdfDeviceQueryPropertyEx(device,&property,sizeof(value),&value,&required,&type);
+    if (!NT_SUCCESS(status)) return status;
+    if (required!=sizeof(value) || type!=DEVPROP_TYPE_INT32 || value!=2)
+        return STATUS_NOT_SUPPORTED;
+    return STATUS_SUCCESS;
+}
 static NTSTATUS PugND0Entry(WDFDEVICE device,WDF_POWER_DEVICE_STATE previous)
 {
     PUGN_BENCH_CONTEXT *c=PugNGetBench(device);
@@ -98,6 +116,12 @@ static NTSTATUS PugND0Entry(WDFDEVICE device,WDF_POWER_DEVICE_STATE previous)
     if (c->Mmio.Bar0 && c->Mmio.ExactPciIdentity &&
         !c->Mmio.InD0 && c->Storage.Lifecycle.phase==PugnEmpty &&
         InterlockedCompareExchange(&c->Mmio.Removed,0,0)==0) {
+        status=requireRemappingPolicy(device);
+        if (!NT_SUCCESS(status)) {
+            c->Storage.Lifecycle.phase=PugnFault;
+            WdfWaitLockRelease(c->Lock);
+            return status;
+        }
         c->Mmio.InD0=TRUE;
         c->Mmio.PollOnly=TRUE;
         c->Mmio.SubmissionsClosed=TRUE;
