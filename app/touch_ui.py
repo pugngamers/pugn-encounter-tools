@@ -65,6 +65,10 @@ def attach_form_pan(canvas):
     if not handheld(canvas):return
     def visit(w):
         if w is not canvas and getattr(w,"_scroll_ready",False):return
+        if isinstance(w,(tk.Entry,ttk.Entry,ttk.Combobox,tk.Spinbox,ttk.Spinbox,tk.Text)) and not getattr(w,"_pugn_keyboard_tracking",False):
+            w._pugn_keyboard_tracking=True
+            def remember(event):event.widget._root()._pugn_last_text=event.widget
+            w.bind("<FocusIn>",remember,add="+")
         if w is canvas or isinstance(w,(ttk.Frame,ttk.Labelframe,ttk.Label,tk.Frame,tk.Label)):
             if not w.bind("<Button-1>") and not w.bind("<B1-Motion>"):
                 attach_pan(w,canvas)
@@ -80,7 +84,11 @@ def open_keyboard(parent,target=None):
     import os,subprocess
     from pathlib import Path
     from tkinter import messagebox
-    if target is not None:target.focus_set()
+    if target is None:
+        candidate=getattr(parent._root(),"_pugn_last_text",None)
+        if candidate is not None and candidate.winfo_exists() and candidate.winfo_viewable():
+            target=candidate
+    if target is not None and target.winfo_exists() and target.winfo_viewable():target.focus_set()
     try:
         if os.name!="nt":raise OSError("Windows keyboard is not available here.")
         exe=Path(os.environ.get("SystemRoot",r"C:\\Windows"))/"System32"/"osk.exe"

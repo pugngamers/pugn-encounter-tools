@@ -98,6 +98,51 @@ class WorkspacePageTests(unittest.TestCase):
         self.assertEqual(dashboard_columns(required,required),4)
         self.assertEqual(queue_button_columns(required-1,required),2)
         self.assertEqual(queue_button_columns(required,required),4)
+    def test_handheld_form_drag_is_scoped(self):
+        from responsive_ui import attach_scroll
+        self.root._pugn_handheld=True
+        canvas=tk.Canvas(self.root,width=350,height=160)
+        canvas.pack()
+        body=ttk.Frame(canvas)
+        canvas.create_window(0,0,window=body,anchor="nw")
+        label=ttk.Label(body,text="Drag here",padding=10)
+        label.pack()
+        hit=[]
+        button=ttk.Button(body,text="Tap",command=lambda:hit.append(True))
+        button.pack()
+        slider=tk.Canvas(body,width=200,height=44)
+        slider.pack()
+        for i in range(30):ttk.Label(body,text=str(i)).pack()
+        attach_scroll(canvas,body)
+        self.root.update()
+        self.assertTrue(getattr(label,"_pugn_pan",False))
+        self.assertFalse(getattr(slider,"_pugn_pan",False))
+        self.assertFalse(getattr(button,"_pugn_pan",False))
+        self.assertFalse(getattr(self.main,"_pugn_pan",False))
+        y=label.winfo_rooty()+10;x=label.winfo_rootx()+10
+        label.event_generate("<ButtonPress-1>",x=10,y=10,rootx=x,rooty=y)
+        label.event_generate("<B1-Motion>",x=10,y=-70,rootx=x,rooty=y-80)
+        label.event_generate("<ButtonRelease-1>",x=10,y=-70,rootx=x,rooty=y-80)
+        self.root.update()
+        self.assertGreater(canvas.yview()[0],0)
+        button.invoke()
+        self.assertEqual(hit,[True])
+    def test_handheld_list_drag_preserves_selection(self):
+        from touch_ui import attach_list_pan
+        self.root._pugn_handheld=True
+        listing=tk.Listbox(self.root,height=5,exportselection=False)
+        listing.pack()
+        for i in range(30):listing.insert("end",str(i))
+        listing.selection_set(0)
+        attach_list_pan(listing)
+        self.root.update()
+        x=listing.winfo_rootx()+8;y=listing.winfo_rooty()+35
+        listing.event_generate("<ButtonPress-1>",x=8,y=35,rootx=x,rooty=y)
+        listing.event_generate("<B1-Motion>",x=8,y=-85,rootx=x,rooty=y-120)
+        listing.event_generate("<ButtonRelease-1>",x=8,y=-85,rootx=x,rooty=y-120)
+        self.root.update()
+        self.assertEqual(listing.curselection(),(0,))
+        self.assertGreater(listing.yview()[0],0)
     def test_sheet_inline_and_fallback(self):
         sheet=Sheet(self.root,"Trading","Trade Pokemon",inline=True)
         sheet.label("Choose one")

@@ -722,6 +722,9 @@ class Sheet:
         header=ttk.Frame(self.box,padding=(16,10)); header.grid(row=0,column=0,sticky='ew')
         self.heading=ttk.Label(header,text=heading,style='Title.TLabel'); self.heading.pack(anchor='w')
         self.subtitle=ttk.Label(header,text=subtitle,justify='left',style='Muted.TLabel'); self.subtitle.pack(anchor='w',fill='x')
+        from touch_ui import keyboard_button
+        keyboard=keyboard_button(header)
+        if keyboard is not None:keyboard.pack(anchor='e',pady=(2,0))
         region=ttk.Frame(self.box); region.grid(row=1,column=0,sticky='nsew'); region.columnconfigure(0,weight=1); region.rowconfigure(0,weight=1)
         bg=ttk.Style(self.box).lookup('TFrame','background') or self.box.cget('background')
         self.canvas=tk.Canvas(region,highlightthickness=0,background=bg,width=1,height=1)

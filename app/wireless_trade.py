@@ -295,9 +295,7 @@ def open_dialog(parent):
         ttk.Label(search_row,text="Find").pack(side="left",padx=(0,6))
         search_entry=ttk.Entry(search_row,textvariable=query)
         search_entry.pack(side="left",fill="x",expand=True)
-        from touch_ui import keyboard_button,attach_list_pan
-        keyboard=keyboard_button(search_row,search_entry)
-        if keyboard is not None:keyboard.pack(side="right",padx=(4,0))
+        from touch_ui import attach_list_pan
         filter_row=ttk.Frame(collection);filter_row.pack(fill="x",pady=(3,6))
         filters=[]
         for i,label in enumerate(("All","Party","PC","Shiny")):

@@ -153,3 +153,6 @@ Wider inline workspace, adaptive collection list and trade overview, Party/PC/Sh
 
 ## Main gameplay dashboard polish
 Responsive game/control proportions, bounded desktop sidebar, compact stack, fixed quick Hunt/Stop/Other hunts/Trading actions, manual/automation status and condensed activity footer. Removed duplicate hunt entry in Easy workspace only; legacy access retained. Competitive queue wraps buttons based on actual available width, displays five entries, explains empty state and disables selection-only actions until selected. No engine, save or radio changes. Existing game aspect ratio and display modes retained. Physical Windows and handheld validation pending.
+
+## Handheld touch pass
+Scoped primary-pointer drag scroll for noninteractive form backgrounds and opted-in collection/profile/species/queue lists; retain ordinary taps and preserve list selection on swipe. Larger handheld form targets, dropdown arrows, tree rows and IV range handles. Explicit Windows on-screen keyboard button in shared sheets, hunt, and profile pages; no automatic launch, global pointer hooks or changes to gameplay canvas. Tk smoke tests simulate pointer input; actual Ally X Windows touch and native dialogs require physical acceptance testing.
