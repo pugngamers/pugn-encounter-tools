@@ -102,7 +102,7 @@ static const PugNStopOps ops={drain,accessible,readReg,writeReg,nowMs,delayMs};
 
 int PugNStopMappedRadio(PugNLifecycle *s,PUGN_STOP_MMIO *m,enum PugNStopReason reason)
 {
-    ULONG saved,chip,actual;
+    ULONG saved=0,chip=0,actual=0;
     int result=0, savedValid=0;
     m->SubmissionsClosed=TRUE;
     if (reason==PugnRemoved) {
