@@ -116,6 +116,34 @@ REPLACEMENTS = [
   [
     "          pipe.send(kPugnChannelResult, std::span<const uint8_t>(result, sizeof(result)));",
     "          if (!pipe.send(kPugnChannelResult, std::span<const uint8_t>(result, sizeof(result)))) { g_quit_requested = true; break; }"
+  ],
+  [
+    "  bool pugn_raw = false;",
+    "  bool pugn_raw = false;\n  bool pugn_passive = false;"
+  ],
+  [
+    "    } else if (a == \"--pugn-ldn-raw\") {\n      pugn_raw = true;",
+    "    } else if (a == \"--pugn-ldn-passive\") {\n      pugn_raw = true;\n      pugn_passive = true;\n    } else if (a == \"--pugn-ldn-raw\") {\n      pugn_raw = true;"
+  ],
+  [
+    "        if (hdr.length > RADIO_LINK_MAX_PAYLOAD) break;",
+    "        if (hdr.length > RADIO_LINK_MAX_PAYLOAD) break;\n        if (pugn_passive && hdr.type != RADIO_LINK_SET_CHANNEL) break;"
+  ],
+  [
+    "  std::thread([&push_cmd] {",
+    "  std::thread([&push_cmd,pugn_raw] {"
+  ],
+  [
+    "      if (std::strncmp(line, \"rejoin\", 6) == 0) {",
+    "      if (pugn_raw) continue; // Raw mode only accepts quit on stdin.\n      if (std::strncmp(line, \"rejoin\", 6) == 0) {"
+  ],
+  [
+    "  }).detach();\n\n  std::thread timer;",
+    "    if (pugn_raw) g_quit_requested = true; // Parent stdin EOF requests clean shutdown.\n  }).detach();\n\n  std::thread timer;"
+  ],
+  [
+    "  return channel_restored && reset ? 0 : 1;",
+    "  if (pugn_raw && channel_restored && reset) log_line(\"PUGN_RAW_SHUTDOWN_CONFIRMED\");\n  return channel_restored && reset ? 0 : 1;"
   ]
 ]
 

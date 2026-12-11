@@ -16,6 +16,7 @@ internal sealed class PugNRawPipe : IDisposable
     readonly Process owner; // retained by supervisor, not acquired from an untrusted PID
     readonly SemaphoreSlim readGate = new(1,1), writeGate = new(1,1);
     int ended;
+    internal byte InitialChannel { get; private set; }
     internal sealed record Frame(ushort Kind, byte[] Payload);
 
     [DllImport("kernel32.dll", SetLastError=true)]
@@ -48,6 +49,7 @@ internal sealed class PugNRawPipe : IDisposable
             if(hello.Kind!=1 || p.Length!=8 || BinaryPrimitives.ReadUInt32LittleEndian(p)!=3 ||
                p[4]<1 || p[4]>11 || p[5]!=20 || p[6]!=0 || p[7]!=0x4c)
                 throw new IOException("Unexpected isolated radio HELLO");
+            link.InitialChannel=p[4];
             return link;
         }
         catch { link.Dispose(); throw; }
@@ -117,6 +119,27 @@ internal sealed class PugNRawPipe : IDisposable
         }
         catch { Dispose(); throw; }
         finally { writeGate.Release(); }
+    }
+
+    // Called by the sole bench consumer before any TX. RX is discarded while
+    // waiting for the driver's channel confirmation; never infer RF delivery.
+    internal async Task ConfirmChannelAsync(byte channel,CancellationToken cancel)
+    {
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        deadline.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            await SendAsync(4,new byte[]{channel},deadline.Token).ConfigureAwait(false);
+            while(true)
+            {
+                var frame=await ReceiveAsync(deadline.Token).ConfigureAwait(false);
+                if(frame.Kind==2) continue;
+                if(frame.Kind!=0x104 || !frame.Payload.SequenceEqual(new byte[]{channel,channel,20,1}))
+                    throw new IOException("Channel confirmation failed");
+                return;
+            }
+        }
+        catch { Dispose(); throw; }
     }
 
     public void Dispose()

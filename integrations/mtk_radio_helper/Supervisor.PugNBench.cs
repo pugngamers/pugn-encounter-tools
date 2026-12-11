@@ -3,9 +3,6 @@
 // Compiled against the pinned upstream Supervisor. Not wired into Program.cs;
 // no command, installer, privileged service or binary is distributed yet.
 using System.Diagnostics;
-using System.Buffers.Binary;
-using System.IO.Pipes;
-using System.Runtime.InteropServices;
 using System.Security.Principal;
 using Microsoft.Win32;
 
@@ -13,9 +10,6 @@ namespace NekoDrop.Service;
 
 public sealed partial class Supervisor
 {
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint pid);
-
     internal sealed record PugNBenchResult(bool Hello, bool CleanShutdown, bool DriverRestored, bool WifiConnected);
 
     static bool PugNIsMtk(string id) =>
@@ -92,11 +86,13 @@ public sealed partial class Supervisor
         Record("acquisition_pending");
         bool hello = false, clean = true, restored = false, connected = false;
         bool launchAttempted = false;
-        int offBusSeen = 0;
+        int offBusSeen = 0, shutdownConfirmed = 0;
         void BenchRadioLine(string line)
         {
             // Preserve the upstream off-bus guard even without its AWDL supervisor.
             if (OffBus(line)) Interlocked.Exchange(ref offBusSeen, 1);
+            if (line.EndsWith(" mtkradio: PUGN_RAW_SHUTDOWN_CONFIRMED",StringComparison.Ordinal))
+                Interlocked.Exchange(ref shutdownConfirmed,1);
             Say("PugN bench radio: " + line);
         }
         Process? child = null;
@@ -119,7 +115,7 @@ public sealed partial class Supervisor
                 RedirectStandardError = true, WorkingDirectory = Path.GetDirectoryName(radio)!
             };
             foreach (var arg in new[] { "6", "--width", "20", "--country", "US",
-                "--firmware", firmware, "--no-block-ack", "--run-for", "15" })
+                "--firmware", firmware, "--pugn-ldn-passive", "--no-block-ack", "--run-for", "30" })
                 startInfo.ArgumentList.Add(arg);
             child = _radio = new Process { StartInfo = startInfo };
             Record("launch_pending");
@@ -130,8 +126,17 @@ public sealed partial class Supervisor
             child.ErrorDataReceived += (_, e) => { if (e.Data is not null) BenchRadioLine(e.Data); };
             child.BeginOutputReadLine();
             child.BeginErrorReadLine();
-            hello = PugNReadHello(child);
-            if (hello) Record("hello_verified", child.Id);
+            // First physical milestone: isolated pipe and driver-reported
+            // channel transitions, with raw TX rejected by the daemon.
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(24));
+            using (var link = PugNRawPipe.ConnectAsync(child,deadline.Token).GetAwaiter().GetResult())
+            {
+                if (link.InitialChannel!=6) throw new IOException("Unexpected initial channel");
+                foreach (byte channel in new byte[]{1,6,11,6})
+                    link.ConfirmChannelAsync(channel,deadline.Token).GetAwaiter().GetResult();
+                hello=true;
+                Record("hello_verified", child.Id);
+            }
         }
         finally
         {
@@ -144,12 +149,20 @@ public sealed partial class Supervisor
                     if (child is null) throw new InvalidOperationException("Missing radio process reference");
                     if (!child.HasExited)
                     {
-                        child.StandardInput.WriteLine("quit");
-                        child.StandardInput.Flush();
-                        child.StandardInput.Close();
+                        // Pipe closure may already have initiated shutdown.
+                        // Broken stdin is not proof either way; require the
+                        // retained process exit and positive shutdown marker.
+                        try
+                        {
+                            child.StandardInput.WriteLine("quit");
+                            child.StandardInput.Flush();
+                            child.StandardInput.Close();
+                        }
+                        catch (IOException) { }
                     }
                     clean = child.WaitForExit(12000) && child.ExitCode == 0;
                     if (clean) child.WaitForExit(); // Drain async output before evaluating off-bus evidence.
+                    clean = clean && Volatile.Read(ref shutdownConfirmed)==1;
                 }
                 catch (Exception e) { Say("PugN bench shutdown not confirmed: " + e.Message); }
             }
@@ -190,19 +203,4 @@ public sealed partial class Supervisor
         return new PugNBenchResult(hello, clean, restored, connected);
     }
 
-    static bool PugNReadHello(Process child)
-    {
-        using var pipe = new NamedPipeClientStream(".", "winawdl-radio", PipeDirection.In, PipeOptions.Asynchronous);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        pipe.ConnectAsync(timeout.Token).GetAwaiter().GetResult();
-        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var pid) || pid != (uint)child.Id)
-            throw new InvalidOperationException("Unexpected radio pipe process");
-        var bytes = new byte[16];
-        pipe.ReadExactlyAsync(bytes.AsMemory(), timeout.Token).AsTask().GetAwaiter().GetResult();
-        return BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(0,2)) == 1 &&
-            BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(2,2)) == 0 &&
-            BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4,4)) == 8 &&
-            BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(8,4)) == 3 &&
-            bytes[12] == 6 && bytes[13] == 20 && (bytes[14] & ~3) == 0 && bytes[15] == 0;
-    }
 }
