@@ -1,13 +1,14 @@
 name: PugN responsive workspace UI smoke
 on:
   push:
-    branches: [feature/3.1-local-wireless]
+    branches: [feature/3.1-local-wireless, fix/3.1.1-workspace-layout]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   tkinter:
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
@@ -16,3 +17,17 @@ jobs:
       - run: xvfb-run -a /usr/bin/python3 -m unittest discover -s release_tests -p test_workspace_page.py -v
       - run: /usr/bin/python3 -m unittest discover -s release_tests -p test_handheld_ui.py -v
       - run: /usr/bin/python3 -m py_compile app/touch_ui.py app/modules/gui/select_profile_screen.py app/modules/gui/create_profile_screen.py app/trade_workspace.py app/hunt_workspace.py app/responsive_ui.py app/modules/gui/__init__.py app/modules/gui/emulator_screen.py app/modules/gui/emulator_controls.py app/modules/gui/intelligent_hunt.py app/modules/gui/special_hunt.py app/wireless_trade.py
+
+  windows-tk:
+    if: github.ref == 'refs/heads/fix/3.1.1-workspace-layout'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m unittest discover -s release_tests -p test_workspace_page.py -v
+      - run: python -m unittest discover -s release_tests -p test_handheld_ui.py -v

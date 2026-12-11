@@ -47,11 +47,16 @@ class TradeWorkspace(ttk.Frame):
         self._columns=None
         self._wraps=[]
         self._wrap=None
-        self.summary.bind("<Configure>",lambda e:self.wrap(max(100,e.width-30)))
+        # Drive wrapping from the viewport, never from the summary itself.
+        self._viewport_width=None
         self.resize(1)
 
     def resize(self,width):
+        width=max(1,int(width))
+        if width==self._viewport_width:return
+        self._viewport_width=width
         columns=trade_columns(width)
+        self.wrap(max(180,round(width*.38)-55) if columns==2 else max(180,width-44))
         if columns==self._columns:return
         self.collection.grid_forget()
         self.summary.grid_forget()

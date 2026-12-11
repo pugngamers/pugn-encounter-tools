@@ -49,10 +49,16 @@ class HuntWorkspace(ttk.Frame):
         self._layout=None
         self._labels=[]
         self._wrap=None
-        self.summary.bind("<Configure>",lambda e:self._set_wrap(max(100,e.width-32)))
+        # Only the outer canvas width drives wrapping. A summary Configure
+        # event reflects the geometry requested by its own labels; feeding
+        # that measurement back into wraplength can oscillate during Tk idle.
+        self._viewport_width=None
         self.resize(1)
 
     def resize(self,width):
+        width=max(1,int(width))
+        if width==self._viewport_width:return
+        self._viewport_width=width
         columns=hunt_columns(width)
         if columns!=self._layout:
             self.form.grid_forget();self.summary.grid_forget()
@@ -76,7 +82,7 @@ class HuntWorkspace(ttk.Frame):
         for label in self._labels:label.configure(wraplength=wrap)
 
     def label(self,textvariable,style="TLabel",pady=(0,9)):
-        label=ttk.Label(self.summary,textvariable=textvariable,style=style,justify="left",wraplength=330)
+        label=ttk.Label(self.summary,textvariable=textvariable,style=style,justify="left",wraplength=self._wrap or 180)
         label.grid(column=0,sticky="ew",pady=pady)
         self._labels.append(label)
         return label

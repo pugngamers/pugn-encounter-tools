@@ -88,6 +88,46 @@ class WorkspacePageTests(unittest.TestCase):
             self.assertEqual(tree.selection(),("0",))
             self.assertEqual(mode.get(),"True Trade")
         win.destroy()
+    def test_summary_width_is_viewport_owned_not_child_geometry(self):
+        # Reproduce a constrained inline workspace with many long labels.
+        # A child Configure event must not request another wrap/layout pass.
+        for cls in (HuntWorkspace,TradeWorkspace):
+            win=workspace_page(self.root,"Resize regression")
+            win.page_width_policy=hunt_page_width
+            canvas=tk.Canvas(win,highlightthickness=0,width=1,height=1)
+            canvas.pack(fill="both",expand=True)
+            pane=cls(canvas)
+            item=canvas.create_window(0,0,window=pane,anchor="nw")
+            changes=[]
+            def fit(e):
+                if e.width!=pane._viewport_width:
+                    canvas.itemconfigure(item,width=e.width)
+                    pane.resize(e.width)
+                    changes.append(e.width)
+            canvas.bind("<Configure>",fit)
+            for i in range(12):
+                value=tk.StringVar(win,value=("Long status message for handheld layout ")*5)
+                if cls is HuntWorkspace:pane.label(value)
+                else:pane.label(variable=value)
+                # Keep the variables alive for the duration of the test.
+                if not hasattr(pane,"_test_vars"):pane._test_vars=[]
+                pane._test_vars.append(value)
+            show_workspace_page(win,self.root,(1200,800))
+            self.root.update()
+            for width in (760,1280,960,1400,800):
+                self.root.geometry(f"{width}x720")
+                self.root.update()
+                expected=pane._wrap
+                count=len(changes)
+                for child_width in (100,350,180,351,900):
+                    pane.summary.event_generate("<Configure>",width=child_width,height=100)
+                self.root.update_idletasks()
+                self.assertEqual(pane._wrap,expected)
+                self.assertEqual(len(changes),count)
+                labels=pane._labels if cls is HuntWorkspace else pane._wraps
+                self.assertTrue(all(int(w.cget("wraplength"))==expected for w in labels))
+            win.destroy()
+            self.root.update()
     def test_dashboard_action_density_with_real_tk_buttons(self):
         row=ttk.Frame(self.root);row.pack()
         buttons=[ttk.Button(row,text=t) for t in ("Hunt","Stop","Other hunts","Trading")]
