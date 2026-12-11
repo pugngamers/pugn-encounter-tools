@@ -200,8 +200,9 @@ class RawTuningSession:
     allowed, with a bounded deadline. The driver result is not an RF test.
     Frames during a tune are discarded, never attributed to the new channel.
     """
-    def __init__(self):
+    def __init__(self, *, track_tx=False):
         self.decoder=ReceiveDecoder(require_raw=True)
+        self.tx=TxEvidenceTracker() if track_tx else None
         self.state="await_hello"
         self.channel=None
         self.requested=None
@@ -225,11 +226,16 @@ class RawTuningSession:
         self.last_time=now
         if self.deadline is not None and now>=self.deadline:
             self._fail("Channel result timed out")
+        if self.tx is not None:
+            try:
+                self.tx.tick(now)
+            except ValueError:
+                self._fail("TX outcome failed or unknown")
 
     def begin_tune(self, channel, now, timeout=2.0):
         """Record an intended request; never send it to a radio."""
         self._time(now)
-        if self.state!="idle":
+        if self.state!="idle" or (self.tx is not None and (self.tx.state!="idle" or self.tx.seen)):
             self._fail("No new tune allowed in current state")
         if type(channel) is not int or not 1<=channel<=11:
             self._fail("Invalid raw channel")
@@ -239,6 +245,15 @@ class RawTuningSession:
         self.requested=channel
         self.deadline=now+timeout
         self.state="tuning"
+
+    def begin_tx(self,now):
+        self._time(now)
+        if self.state!="idle" or self.tx is None:
+            self._fail("TX evidence tracking unavailable")
+        try:
+            self.tx.begin(now)
+        except ValueError:
+            self._fail("Overlapping or exhausted TX request")
 
     def tick(self, now):
         self._time(now)
@@ -261,7 +276,9 @@ class RawTuningSession:
                     self.deadline=None
                     self.state="idle"
                 elif kind==TX_RESULT:
-                    self._fail("TX evidence requires a dedicated transmission-aware client")
+                    if self.state!="idle" or self.tx is None:
+                        self._fail("TX evidence requires a dedicated transmission-aware client")
+                    self.tx.observe(value,now)
                 elif kind==RX and self.state=="idle":
                     evidence=inspect_raw_capture(value[0]+value[1],self.channel)
                     if evidence["reported_channel_matches"] is True and evidence["reported_bad_fcs"] is not True:
@@ -280,6 +297,8 @@ class RawTuningSession:
             raise ValueError("Raw session failed")
         try:
             self.decoder.finish()
+            if self.tx is not None:
+                self.tx.finish()
             if self.state!="idle":
                 self._fail("Raw session closed during unresolved operation")
         except ValueError:
