@@ -93,6 +93,15 @@ static NTSTATUS PugNPrepareHardware(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLI
 /* Policy capability is one necessary condition, never proof of isolation.
  * Query the current device stack, not a user-supplied value or global
  * Kernel DMA Protection status. Do not write the device property. */
+/* Microsoft documents this system property as
+ * {83da6326-97a6-4088-9453-a1923f573b29}, PID 18:
+ * https://learn.microsoft.com/windows-hardware/drivers/pci/enabling-dma-remapping-for-device-drivers
+ * Local constant avoids depending on SDKs that omit the named declaration.
+ */
+static const DEVPROPKEY PugNDmaRemappingPolicyKey = {
+    {0x83da6326,0x97a6,0x4088,{0x94,0x53,0xa1,0x92,0x3f,0x57,0x3b,0x29}},
+    18
+};
 static NTSTATUS requireRemappingPolicy(WDFDEVICE device)
 {
     WDF_DEVICE_PROPERTY_DATA property;
@@ -100,7 +109,7 @@ static NTSTATUS requireRemappingPolicy(WDFDEVICE device)
     ULONG required=0;
     LONG value=0;
     NTSTATUS status;
-    WDF_DEVICE_PROPERTY_DATA_INIT(&property,&DEVPKEY_Device_DmaRemappingPolicy);
+    WDF_DEVICE_PROPERTY_DATA_INIT(&property,&PugNDmaRemappingPolicyKey);
     status=WdfDeviceQueryPropertyEx(device,&property,sizeof(value),&value,&required,&type);
     if (!NT_SUCCESS(status)) return status;
     if (required!=sizeof(value) || type!=DEVPROP_TYPE_INT32 || value!=2)
