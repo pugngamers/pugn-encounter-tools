@@ -56,3 +56,13 @@ def dialog_size(area,preferred):
     _,_,w,h=area
     # Wider, shorter landscape forms; keep all existing scroll/fixed actions.
     return max(preferred[0],min(920,round(w*.82))),max(preferred[1],round(h*.86))
+
+
+def workspace_layout(width,height,handheld_mode=False):
+    """One control pane, sized in Tk pixels, independent of monitor DPI."""
+    w,h=max(1,int(width)),max(1,int(height))
+    side=w>= (760 if handheld_mode else 1050) and w>=h*1.15
+    if side:
+        pane=min(500,max(300,round(w*.36)),round(w*.46))
+        return "side",pane,1
+    return "stack",min(880,max(1,w-24)),min(310,max(105,round(h*.36)))

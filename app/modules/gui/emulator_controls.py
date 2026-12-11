@@ -29,6 +29,8 @@ class EmulatorControls:
         self.frame: Union[ttk.Frame, None] = None
         self._handheld_shell=None
         self._handheld_resize=None
+        self._workspace_side=False
+        self._workspace_size=None
         self._queue_theme_binding=None
         self._display_button=None
         self.menu_bar: Union[Menu, None] = None
@@ -178,7 +180,7 @@ class EmulatorControls:
         self.window.config(menu=self.menu_bar)
 
         from handheld_ui import handheld
-        if handheld(self.window) and not context.debug and not getattr(context.gui._emulator_screen,"_use_opengl",False):
+        if not context.debug and not getattr(context.gui._emulator_screen,"_use_opengl",False):
             self._make_handheld_panel()
         else:
             self.frame = ttk.Frame(self.window, padding=(12,8))
@@ -254,7 +256,7 @@ class EmulatorControls:
         from responsive_ui import get_ui_mode
         easy=get_ui_mode(self.window)=="Easy"
         groups=self._control_groups[:2] if easy else self._control_groups
-        narrow=self._handheld_shell is not None or width < sum(g.winfo_reqwidth() for g in groups)+30
+        narrow=self._workspace_side or width < sum(g.winfo_reqwidth() for g in groups)+30
         layout=(narrow,easy)
         if layout!=self._responsive_rows:
             self._responsive_rows=layout
@@ -270,14 +272,14 @@ class EmulatorControls:
 
     def _make_handheld_panel(self):
         import tkinter as tk
-        from handheld_ui import panel_width
+        from handheld_ui import handheld,workspace_layout
         from responsive_ui import work_area
         shell=ttk.Frame(self.window,padding=(6,6))
         self._handheld_shell=shell
         shell.grid(row=0,column=2,sticky="nsew")
         shell.columnconfigure(0,weight=1)
         shell.rowconfigure(2,weight=1)
-        ttk.Label(shell,text="ALLY X / HANDHELD",style="Eyebrow.TLabel").grid(row=0,column=0,sticky="w",pady=(0,3))
+        ttk.Label(shell,text="GAME CONTROLS",style="Eyebrow.TLabel").grid(row=0,column=0,sticky="w",pady=(0,3))
         quick=ttk.Frame(shell);quick.grid(row=1,column=0,sticky="ew")
         quick.columnconfigure(0,weight=1);quick.columnconfigure(1,weight=1)
         for i,(label,command,style) in enumerate((
@@ -292,7 +294,7 @@ class EmulatorControls:
         region=ttk.Frame(shell);region.grid(row=2,column=0,sticky="nsew",pady=(4,0))
         region.rowconfigure(0,weight=1);region.columnconfigure(0,weight=1)
         bg=ttk.Style(self.window).lookup("TFrame","background")
-        canvas=tk.Canvas(region,background=bg,highlightthickness=0,height=1,width=panel_width(work_area(self.window)[2]))
+        canvas=tk.Canvas(region,background=bg,highlightthickness=0,height=1,width=360)
         self._handheld_canvas=canvas
         canvas.grid(row=0,column=0,sticky="nsew")
         bar=ttk.Scrollbar(region,orient="vertical",command=canvas.yview,style="Touch.Vertical.TScrollbar")
@@ -300,14 +302,33 @@ class EmulatorControls:
         self.frame=ttk.Frame(canvas,padding=(6,4))
         item=canvas.create_window((0,0),window=self.frame,anchor="nw")
         canvas.bind("<Configure>",lambda e:canvas.itemconfigure(item,width=max(1,e.width)))
+        self._workspace_size=None
+        self._workspace_bar=bar
         def resized(event):
-            if event.widget is not self.window or not shell.winfo_exists() or not shell.winfo_ismapped():return
-            requested=max(1,panel_width(event.width)-bar.winfo_reqwidth()-12)
-            if int(canvas.cget("width"))!=requested:canvas.configure(width=requested)
+            if event.widget is self.window:self.layout_workspace(event.width,event.height)
         self._handheld_resize=self.window.bind("<Configure>",resized,add="+")
         def recolor(_=None):
             if canvas.winfo_exists():canvas.configure(background=ttk.Style(self.window).lookup("TFrame","background"))
         self._handheld_theme=self.window.bind("<<PugNThemeChanged>>",recolor,add="+")
+
+    def layout_workspace(self,width=None,height=None):
+        shell=self._handheld_shell
+        screen=getattr(context.gui,"_emulator_screen",None)
+        if shell is None or not shell.winfo_exists() or getattr(screen,"fullscreen",False):return
+        from handheld_ui import handheld,workspace_layout
+        w=width if width is not None else self.window.winfo_width()
+        h=height if height is not None else self.window.winfo_height()
+        if w<=1 or h<=1:return
+        layout,pane,high=workspace_layout(w,h,handheld(self.window))
+        if self._workspace_size==(layout,pane,high):return
+        self._workspace_size=(layout,pane,high)
+        self._workspace_side=layout=="side"
+        if self._workspace_side:
+            shell.grid(row=0,column=2,columnspan=1,sticky="nsew",padx=(4,8),pady=6)
+        else:
+            shell.grid(row=1,column=0,columnspan=3,sticky="ns",padx=4,pady=(2,6))
+        self._handheld_canvas.configure(width=max(1,pane-self._workspace_bar.winfo_reqwidth()-24),height=high)
+        self._responsive_rows=None
 
     def _instance_manager(self):
         import tkinter as tk
@@ -469,6 +490,7 @@ class EmulatorControls:
             if getattr(self,"_queue_theme_binding",None):self.window.unbind("<<PugNThemeChanged>>",self._queue_theme_binding)
             self._queue_theme_binding=None
             self._handheld_shell.destroy();self._handheld_shell=None;self._handheld_resize=None
+            self._workspace_size=None;self._workspace_side=False
         elif self.frame:
             self.frame.destroy()
         self.frame = None

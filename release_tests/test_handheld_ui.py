@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
-from handheld_ui import use_handheld,main_size,panel_width,dialog_size,load_layout,save_layout
+from handheld_ui import use_handheld,main_size,panel_width,dialog_size,load_layout,save_layout,workspace_layout
 
 class HandheldTests(unittest.TestCase):
     def test_model_and_override(self):
@@ -24,6 +24,19 @@ class HandheldTests(unittest.TestCase):
             self.assertLessEqual(panel_width(w),w*.49)
             self.assertGreaterEqual(panel_width(w),min(320,round(w*.48)))
             self.assertGreaterEqual(dialog_size((0,0,w,h),(620,740))[0],620)
+    def test_responsive_workspace(self):
+        for w,h in [(1920,1080),(2560,1440),(3440,1440),(1280,720),(3840,2160)]:
+            mode,pane,high=workspace_layout(w,h)
+            self.assertEqual(mode,"side")
+            self.assertLessEqual(pane,500)
+            self.assertLessEqual(pane,w*.46+1)
+        for w,h in [(620,700),(800,600),(1024,768),(900,1200)]:
+            mode,pane,high=workspace_layout(w,h)
+            self.assertEqual(mode,"stack")
+            self.assertLessEqual(pane,880)
+            self.assertLessEqual(high,310)
+        self.assertEqual(workspace_layout(800,480,True)[0],"side")
+        self.assertEqual(workspace_layout(640,480,True)[0],"stack")
     def test_preference(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"layout.json"

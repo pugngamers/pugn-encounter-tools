@@ -373,6 +373,8 @@ class EmulatorScreen:
                     place_window(self.window,main_size(work_area(self.window)))
                 else:
                     place_window(self.window,(max(scaled(620),self.width*scale),max(scaled(650),self.height*scale+self._controls.get_additional_height())))
+                self.window.update_idletasks()
+                self._controls.layout_workspace()
         else:
             self.window.minsize(1,1)
 
@@ -388,6 +390,8 @@ class EmulatorScreen:
         if self._controls is not None:
             refresh=getattr(self._controls,"refresh_display_mode",None)
             if callable(refresh):refresh()
+            resize=getattr(self._controls,"layout_workspace",None)
+            if callable(resize):resize()
         self._fullscreen_pixels=None
         self._fullscreen_placeholder_size=None
         self._next_video_draw=0.0
@@ -508,6 +512,7 @@ class EmulatorScreen:
                 self.window.state("zoomed")
             self.center_of_canvas = (self.width*self.scale//2, self.height*self.scale//2)
             self._windowed_layout = None
+            self._refresh_display_mode()
         self._fullscreen_placeholder_size = None
         self._fullscreen_pixels = None
         self._next_video_draw = 0.0
