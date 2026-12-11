@@ -47,7 +47,7 @@ REPLACEMENTS = [
   ],
   [
     "constexpr uint16_t kBackgroundScan = 0x103; /* \"scan-bg [SSID hex]\" on stdin */",
-    "constexpr uint16_t kBackgroundScan = 0x103; /* \"scan-bg [SSID hex]\" on stdin */\nconstexpr uint16_t kPugnChannelResult = 0x104; // Raw reference only, driver-reported result."
+    "constexpr uint16_t kBackgroundScan = 0x103; /* \"scan-bg [SSID hex]\" on stdin */\nconstexpr auto kPugnChannelResult = static_cast<radio_link_type>(0x104); // Raw reference only, driver-reported result."
   ],
   [
     "      pipe.drop_client();\n    }\n  });",
