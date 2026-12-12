@@ -25,6 +25,19 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(r.route(info,["COM5","COM6"])["kind"],"select_usb")
         with patch("local_radio.list_ports",return_value=[{"port":"COM7","vid":"303a","pid":"1001"},{"port":"COM8","vid":"0000","pid":"0000"}]):
             self.assertEqual(detected_ports(info),["COM5","COM7"])
+    def test_policy_and_false_readiness(self):
+        for kind,value,expected in (("Int32",2,"reported_compatible"),
+            ("Int32",1,"opted_out"),("Int32",0,"not_declared"),("Empty",None,"unestablished"),
+            ("Int32",True,"unestablished"),("Int32","2","unestablished"),("Int32",3,"unestablished")):
+            row={"hardware":r"PCI\VEN_14C3&DEV_0616","name":"RZ616","status":"OK",
+                 "dma_policy_type":kind,"dma_policy_value":value}
+            info=r.summarize("ASUS","RC72LA","",[row])
+            self.assertEqual(info["internal_wifi"][0]["oem_dma_policy"],expected)
+            self.assertFalse(info["internal_ldn_ready"])
+            info["internal_ldn_ready"]=True
+            self.assertEqual(r.route(info,[])["kind"],"unavailable")
+            self.assertEqual(r.route(info,["com5","COM5","COM0","COM5 --live"])["port"],"COM5")
+            self.assertEqual(r.route(info,["COM5","COM6"])["kind"],"select_usb")
     def test_no_false_native(self):
         info=r.summarize("ASUS","RC72LA","",[],error="timeout")
         self.assertFalse(info["internal_ldn_ready"])

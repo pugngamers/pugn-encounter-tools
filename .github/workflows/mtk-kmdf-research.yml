@@ -16,6 +16,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Test read-only routing and preflight policies
+        run: python3 -m unittest discover -s release_tests -p test_radio_platform.py && python3 -m unittest discover -s release_tests -p test_ally_ldn_preflight.py && python3 -m unittest discover -s release_tests -p test_wireless_backend.py
       - name: Check read-only live Linux evidence script syntax
         run: bash -n integrations/mtk_kmdf/Collect-LinuxReferenceEvidence.sh
       - name: Compile exact shared lifecycle and allocation-plan headers

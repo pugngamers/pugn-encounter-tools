@@ -244,13 +244,14 @@ def open_dialog(parent):
             choice=route(info,available)
             port_box.configure(values=available)
             if not port.get() and choice["port"]:port.set(choice["port"])
-            if choice["kind"]=="internal":port.set("")
             if info["ally_x"]:
                 chip=", ".join(c["chipset"] for c in info["internal_wifi"]) or "chipset not verified"
                 detail="ROG Ally X detected · "+chip+". "+info["internal_status"]+". "
                 detail+=("Using ESP32 fallback." if available else "Connect an ESP32 to trade in this build.")
                 from ally_ldn_preflight import evaluate
                 state["internal_preflight"]=evaluate(info)
+                policy=state["internal_preflight"]["oem_dma_policy"].replace("_"," ")
+                detail+=" OEM DMA policy: "+policy+" (not native readiness)."
             else:
                 detail="USB radio: "+(", ".join(available) if available else "No compatible port automatically detected; choose the actual COM port.")
             if info["device_query_error"]:detail+=" "+info["device_query_error"]

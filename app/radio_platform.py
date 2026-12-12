@@ -41,7 +41,18 @@ $rows = @(Get-PnpDevice -PresentOnly -Class Net,Ports |
         $hardware = if ($_.InstanceId -match '^PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}') { $Matches[0] }
                     elseif ($_.InstanceId -match '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}') { $Matches[0] }
                     else { '' }
-        [pscustomobject]@{name=$_.FriendlyName; hardware=$hardware; status=$_.Status}
+        $policyType = 'Unavailable'
+        $policyValue = $null
+        if ($hardware -eq 'PCI\VEN_14C3&DEV_0616') {
+            try {
+                $policy = Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_Device_DmaRemappingPolicy' -ErrorAction Stop
+                $policyType = [string]$policy.Type
+                if ($policyType -eq 'Int32' -and $null -ne $policy.Data) {
+                    $policyValue = [int]$policy.Data
+                }
+            } catch { $policyType = 'Unavailable'; $policyValue = $null }
+        }
+        [pscustomobject]@{name=$_.FriendlyName; hardware=$hardware; status=$_.Status; dma_policy_type=$policyType; dma_policy_value=$policyValue}
     })
 ConvertTo-Json -InputObject $rows -Compress
 """
@@ -57,6 +68,12 @@ def pnp_devices():
     if not isinstance(value,list):raise ValueError("Unexpected device query result.")
     return value
 
+def dma_policy_status(kind, value):
+    """The OEM property describes driver compatibility, never proven isolation."""
+    if kind != "Int32" or type(value) is not int:
+        return "unestablished"
+    return {0: "not_declared", 1: "opted_out", 2: "reported_compatible"}.get(value, "unestablished")
+
 def summarize(manufacturer,model,product,devices,system="Windows",error=""):
     ally=identify(manufacturer,model,product)
     chips=[]
@@ -65,7 +82,11 @@ def summarize(manufacturer,model,product,devices,system="Windows",error=""):
         hardware=str(row.get("hardware",""))
         chip=classify_pci(hardware)
         if chip:
-            chips.append({"chipset":chip,"name":str(row.get("name","")),"status":str(row.get("status",""))})
+            kind=row.get("dma_policy_type")
+            value=row.get("dma_policy_value")
+            chips.append({"chipset":chip,"hardware":hardware.upper(),
+                "name":str(row.get("name","")),"status":str(row.get("status","")),
+                "oem_dma_policy":dma_policy_status(kind,value)})
         if hardware.upper()=="USB\\VID_303A&PID_1001" and str(row.get("status","")).upper()=="OK":
             match=re.search(r"\((COM[1-9][0-9]*)\)",str(row.get("name","")),re.I)
             if match:ports.append(match.group(1).upper())
@@ -88,12 +109,10 @@ def route(info,ports):
     This version supports exclusively the USB route. Never silently switch
     between radios during a live trade.
     """
-    ports=sorted(set(ports))
-    # Future internal backend must provide a successful real runtime capability probe.
-    # summarize() deliberately remains false on all Windows hosts until one exists.
-    if info.get("ally_x") and info.get("internal_ldn_ready") is True:
-        return {"kind":"internal","port":"","reason":"Verified internal radio available"}
-    if len(ports)==1:return {"kind":"esp32","port":ports[0],"reason":"Verified-compatible USB device type detected"}
+    # No native backend is registered. A caller-provided flag is not runtime
+    # capability evidence. Keep the route USB-only until an actual provider exists.
+    ports=sorted({p.upper() for p in ports if isinstance(p,str) and re.fullmatch(r"COM[1-9][0-9]{0,3}",p,re.I)})
+    if len(ports)==1:return {"kind":"esp32","port":ports[0],"reason":"ESP32 USB device type detected; firmware not yet verified"}
     if len(ports)>1:return {"kind":"select_usb","port":"","reason":"Multiple ESP32 ports; choose one"}
     return {"kind":"unavailable","port":"","reason":info["internal_status"] if info["ally_x"] else "Connect a supported ESP32 or specify its COM port"}
 
