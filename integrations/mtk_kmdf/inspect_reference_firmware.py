@@ -85,7 +85,9 @@ def report_ram_layout(data):
 
 def main():
     exe = str(Path(sys.argv[1]).resolve(strict=True))
+    rehearsal = str(Path(sys.argv[2]).resolve(strict=True))
     failures = []
+    images = {}
     with tempfile.TemporaryDirectory(prefix="pugn-firmware-inspection-") as work:
         for kind, name, size, blob, expected_sha256 in FILES:
             limit = ((size + 2) // 3) * 4 + 4096
@@ -110,9 +112,14 @@ def main():
                 report_ram_layout(data)
             path = Path(work) / name
             path.write_bytes(data)
+            images[kind] = path
             result = subprocess.run([exe, kind, str(path)], timeout=10, check=False)
             if result.returncode:
                 failures.append((kind, result.returncode))
+        if not failures:
+            result = subprocess.run([rehearsal, str(images["patch"]), str(images["ram"])], timeout=30, check=False)
+            if result.returncode:
+                failures.append(("reference-transfer-rehearsal", result.returncode))
         print("PHYSICAL_ACTIVATION_AUTHORIZED=false", flush=True)
     if failures:
         raise SystemExit("Structural reference inspection failed: " + repr(failures))
