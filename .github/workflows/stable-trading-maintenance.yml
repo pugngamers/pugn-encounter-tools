@@ -1,0 +1,55 @@
+name: Stable-based USB trading maintenance validation
+on:
+  push:
+    branches: [fix/3.1.1-trading-reliability]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Test wireless exchange, recovery and radio routing
+        run: |
+          python -m unittest discover -s release_tests -p test_wireless_backend.py -v
+          python -m unittest discover -s release_tests -p test_wireless_trade.py -v
+          python -m unittest discover -s release_tests -p test_trade_save_guard.py -v
+          python -m unittest discover -s release_tests -p test_trade_session_monitor.py -v
+          python -m unittest discover -s release_tests -p test_received_pc.py -v
+          python -m unittest discover -s release_tests -p test_radio_platform.py -v
+          python -m unittest discover -s release_tests -p test_ally_ldn_preflight.py -v
+          python -m py_compile app/wireless_trade.py app/wireless_backend.py app/trade_save_guard.py
+        shell: bash
+      - name: Verify existing Windows workspace and Direct RNG controls
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python -m unittest discover -s release_tests -p test_workspace_page.py -v
+          python -m unittest discover -s release_tests -p test_handheld_ui.py -v
+          python -m unittest discover -s release_tests -p test_intelligent_controls.py -k direct -v
+          python -m unittest discover -s release_tests -p test_intelligent_controls.py -k easy_advanced_and_shiny_state -v
+          python -m unittest discover -s release_tests -p test_intelligent_controls.py -k verified_result_action -v
+      - name: Install Linux GUI test prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb xauth
+      - name: Verify existing Linux workspace and Direct RNG controls
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          xvfb-run -a /usr/bin/python3 -m unittest discover -s release_tests -p test_workspace_page.py -v
+          /usr/bin/python3 -m unittest discover -s release_tests -p test_handheld_ui.py -v
+          /usr/bin/python3 -m unittest discover -s release_tests -p test_intelligent_controls.py -k direct -v
+          xvfb-run -a /usr/bin/python3 -m unittest discover -s release_tests -p test_intelligent_controls.py -k easy_advanced_and_shiny_state -v
+          xvfb-run -a /usr/bin/python3 -m unittest discover -s release_tests -p test_intelligent_controls.py -k verified_result_action -v
+      # Source-level tests only. No installer, signing, release assets or driver activation.
