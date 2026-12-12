@@ -4,6 +4,14 @@ on:
     branches: [research/mt7922-device-owned-dma]
     paths:
       - 'integrations/mtk_kmdf/**'
+      - 'app/radio_platform.py'
+      - 'app/ally_ldn_preflight.py'
+      - 'app/wireless_backend.py'
+      - 'app/wireless_trade.py'
+      - 'app/local_radio.py'
+      - 'release_tests/test_radio_platform.py'
+      - 'release_tests/test_ally_ldn_preflight.py'
+      - 'release_tests/test_wireless_backend.py'
       - '.github/workflows/mtk-kmdf-research.yml'
   workflow_dispatch:
 permissions:
@@ -64,6 +72,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Test read-only routing and preflight policies on Windows
+        shell: pwsh
+        run: |
+          foreach ($test in @('test_radio_platform.py', 'test_ally_ldn_preflight.py', 'test_wireless_backend.py')) {
+            python -m unittest discover -s release_tests -p $test
+            if ($LASTEXITCODE -ne 0) { throw "Windows policy test failed: $test" }
+          }
+      - name: Parse OEM inventory and embedded PnP scripts without executing them
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'integrations/mtk_kmdf/Check-OemRadioPolicy.ps1').Path, [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw "OEM inventory syntax errors: $errors" }
+          $source = python -c "import sys; sys.path.insert(0, 'app'); from radio_platform import PNP_SCRIPT; print(PNP_SCRIPT)"
+          if ($LASTEXITCODE -ne 0) { throw 'Embedded PnP script extraction failed' }
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseInput(($source -join "`n"), [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw "Embedded PnP syntax errors: $errors" }
       - name: Restore pinned official WDK headers
         shell: pwsh
         run: |
