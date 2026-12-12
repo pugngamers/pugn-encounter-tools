@@ -67,12 +67,15 @@ invalid:
  * The first 16 bytes are opaque; then a four-byte little-endian length,
  * padding and tag header, followed by bounded records of the same shape.
  * Nothing in this envelope becomes a downloadable region or capability.
- * Conservative research policy requires the envelope to fill the gap. */
+ * Linux bounds the record length by the table boundary, not equality.
+ * Research policy accepts only exact exhaustion or the observed 16-byte
+ * opaque suffix. Neither prefix nor suffix is downloaded or interpreted. */
 static int validReleaseInfo(const unsigned char *data,size_t bytes) {
     size_t offset=20,end,length,pad;
     if (!data || bytes<20 || bytes>4096) return 0;
     length=(size_t)data[16]|((size_t)data[17]<<8);
-    if (length!=bytes-20 || !length) return 0;
+    if (!length || length>bytes-20) return 0;
+    if (bytes-20-length!=0 && bytes-20-length!=16) return 0;
     end=20+length;
     while(offset<end) {
         if(end-offset<4) return 0;

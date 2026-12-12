@@ -67,6 +67,30 @@ int main(void) {
       for(i=0;i<sizeof(image);++i)
           assert(!PugNParseRam(image,i,&p));
     }
+    /* Actual reference shape: 16-byte prefix, 4-byte envelope header,
+     * two bounded records occupying 108 bytes, 16 opaque trailing bytes.
+     * All bytes here are synthetic; no vendor firmware copied. */
+    { unsigned char image[232]={0},changed[232];
+      putLE(image+156+16,0x100000);putLE(image+156+20,12);
+      image[180]=0x20;image[198]=1;image[199]=2;image[200]=1;
+      image[28]=108;
+      image[32]=82;image[34]=2;image[35]=1;
+      image[120]=16;image[123]=4;
+      memset(image+140,0xa5,16);
+      assert(PugNParseRam(image,sizeof(image),&p));
+      assert(p.count==1 && p.regions[0].offset==0 && p.regions[0].length==12);
+      for(i=0;i<5;++i) {
+          memcpy(changed,image,sizeof(image));
+          switch(i) {
+          case 0: changed[28]=107;break; /* unknown 17-byte suffix */
+          case 1: changed[28]=109;break; /* unknown 15-byte suffix */
+          case 2: changed[28]=125;break; /* envelope exceeds gap */
+          case 3: changed[120]=17;break; /* record crosses declared end */
+          case 4: changed[122]=1;break; /* padding crosses declared end */
+          }
+          assert(!PugNParseRam(changed,sizeof(changed),&p) && !p.count);
+      }
+    }
     for(mask=0;mask<128;++mask) {
         PugNBootContext b={0};
         PugNBootPreconditions a={mask&1,(mask>>1)&1,(mask>>2)&1,(mask>>3)&1,

@@ -67,7 +67,7 @@ def report_ram_layout(data):
     if 20 <= table - total <= 4096:
         envelope = data[total:table]
         length = int.from_bytes(envelope[16:18], "little")
-        print(f"RAM_RELEASE_INFO bytes={len(envelope)} declared_records={length} available_records={len(envelope)-20}", flush=True)
+        print(f"RAM_RELEASE_INFO bytes={len(envelope)} declared_records={length} available_records={len(envelope)-20} opaque_suffix={len(envelope)-20-length}", flush=True)
         if length <= len(envelope)-20:
             pos, end = 20, 20 + length
             while pos < end:
