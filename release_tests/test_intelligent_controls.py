@@ -14,6 +14,33 @@ gui=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gui)
 
 class Controls(unittest.TestCase):
+    def test_direct_defaults_and_persisted_opt_out(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self.assertTrue(gui.direct_preference(d,"manual"))
+            self.assertTrue(gui.direct_preference(d,"route"))
+            gui.save_direct_preference(d,"manual",False)
+            self.assertFalse(gui.direct_preference(d,"manual"))
+            self.assertTrue(gui.direct_preference(d,"route"))
+            gui.save_direct_preference(d,"route",False)
+            gui.save_direct_preference(d,"manual",True)
+            self.assertTrue(gui.direct_preference(d,"manual"))
+            self.assertFalse(gui.direct_preference(d,"route"))
+            (pathlib.Path(d)/"direct-rng-preferences.json").write_text("broken",encoding="utf-8")
+            self.assertFalse(gui.direct_preference(d,"manual"))
+    def test_direct_default_preserves_filters_and_automatic_guard(self):
+        p=dict(mode="wild",shiny_only="1",auto_catch=False,replay="",repeat="1")
+        for mode in ("Easy","Advanced"):
+            cfg=gui.effective_hunt_settings(p,mode)
+            self.assertTrue(gui.manual_direct_active(True,cfg,checker_available=True))
+            self.assertFalse(gui.manual_direct_active(False,cfg,checker_available=True))
+        for change in ({"shiny_only":"0"},{"repeat":"2"},{"replay":"10"},{"mode":"fishing"},{"repeat":"invalid"}):
+            cfg={**p,**change};original=cfg.copy()
+            self.assertFalse(gui.manual_direct_active(True,cfg,checker_available=True))
+            self.assertEqual(cfg,original)
+        for opt in ({"checker_available":False},{"automatic":True},{"queued":True}):
+            self.assertFalse(gui.manual_direct_active(True,p,**{"checker_available":True,**opt}))
+        self.assertTrue(gui.manual_direct_active(True,{**p,"mode":"starter"},checker_available=True))
     def test_installed_direct_rng_policy(self):
         opts=dict(shiny_only='1',auto_catch=False,automatic=False,queued=False,replay='',checker_available=True)
         for mode in ('starter','wild'):
@@ -559,11 +586,15 @@ class Controls(unittest.TestCase):
             nature=tk.StringVar(root,value="Adamant")
             entry=ttk.Entry(form,textvariable=nature);entry.grid(row=5,column=0)
             limit_presets=ttk.Label(form,text="Search presets");limit_presets.grid(row=18,column=0)
+            direct=tk.BooleanVar(root,value=True)
+            direct_control=ttk.Checkbutton(form,text="Direct RNG",variable=direct);direct_control.grid(row=20,column=0)
             section=tk.StringVar(root,value="Hunt")
             mode=tk.StringVar(root,value="Easy")
             sections=gui.HuntSections(form,c,section,mode)
             sections.show();root.update()
             self.assertTrue(shiny.winfo_manager())
+            self.assertTrue(direct_control.winfo_manager())
+            direct_control.invoke();self.assertFalse(direct.get())
             self.assertFalse(entry.winfo_manager())
             self.assertFalse(limit_presets.winfo_manager())
             self.assertEqual(shiny.state_text.get(),"SHINY ON")
@@ -571,6 +602,8 @@ class Controls(unittest.TestCase):
             self.assertEqual(shiny.state_text.get(),"SHINY OFF")
             mode.set("Advanced");sections.show();root.update()
             self.assertTrue(entry.winfo_manager())
+            self.assertTrue(direct_control.winfo_manager())
+            self.assertFalse(direct.get())
             self.assertFalse(limit_presets.winfo_manager())
             section.set("Advanced");sections.show();root.update()
             self.assertTrue(limit_presets.winfo_manager())

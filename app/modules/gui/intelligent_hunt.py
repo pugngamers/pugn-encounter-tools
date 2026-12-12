@@ -11,6 +11,33 @@ from responsive_ui import attach_hunt_wheel, touch_styles, place_window, design_
 
 from intelligent_hunt import NATURES, FIRERED, FIRERED_V10, LEAFGREEN, STARTER_SPECIES, rom_hunt_modes, MAX_WILD_ATTEMPTS, MAX_WILD_HORIZON, DEEP_STARTER_HORIZON, MAX_STARTER_HORIZON, crc32, check_source, command, verify_result, engine_name, report_identity, ivs
 
+def direct_preference(profile_path,kind):
+    """Default on for a new profile; an explicit off survives reopening."""
+    if kind not in ("manual","route"):raise ValueError("Unknown Direct RNG preference.")
+    try:
+        data=json.loads((Path(profile_path)/"direct-rng-preferences.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:return True
+    except (OSError,ValueError):return False
+    return isinstance(data,dict) and data.get(kind,True) is True
+
+def save_direct_preference(profile_path,kind,enabled):
+    from turbo_common import atomic_json
+    if kind not in ("manual","route"):raise ValueError("Unknown Direct RNG preference.")
+    path=Path(profile_path)/"direct-rng-preferences.json"
+    data={k:direct_preference(profile_path,k) for k in ("manual","route")}
+    data[kind]=bool(enabled)
+    atomic_json(path,data)
+
+def manual_direct_active(enabled,settings,*,checker_available,automatic=False,queued=False):
+    """A preference is not authorization; keep every incompatible filter intact."""
+    if not enabled or automatic or queued:return False
+    try:
+        validate_direct_request(settings["mode"],shiny_only=settings["shiny_only"],
+            auto_catch=settings["auto_catch"],automatic=False,queued=False,
+            replay=settings["replay"],checker_available=checker_available,count=int(settings["repeat"]))
+    except (ValueError,TypeError,KeyError):return False
+    return True
+
 def validate_direct_request(mode, *, shiny_only, auto_catch, automatic, queued, replay, checker_available, count=1, route_authorized=False):
     """Explicit Direct RNG; automatic capture is limited to one wild target."""
     if mode not in ("starter","wild"):
@@ -462,10 +489,10 @@ def effective_hunt_settings(settings,ui_mode,automatic=False):
 
 class HuntSections:
     """One shared set of settings; only active section widgets are mapped."""
-    ROWS={"Hunt":frozenset(range(1,12)),
+    ROWS={"Hunt":frozenset((*range(1,12),20)),
           "Advanced":frozenset(range(12,19)),
           "Team":frozenset((19,))}
-    EASY_ROWS=frozenset((1,2,3,10,11))
+    EASY_ROWS=frozenset((1,2,3,10,11,20))
     def __init__(self,form,scroll,selected,ui_mode=None):
         self.form=form;self.scroll=scroll;self.selected=selected;self.ui_mode=ui_mode
         self.widgets=tuple((w,int(w.grid_info()["row"])) for w in form.grid_slaves())
@@ -878,12 +905,18 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         values["mode"].trace_add("write",refresh_limit_mode)
         performance=ttk.Frame(form)
         performance.grid(row=17,column=0,columnspan=2,sticky="ew",padx=8)
-        direct_rng=tk.BooleanVar(win,value=False)
-        preview=os.environ.get("PUGN_ISOLATED_PREVIEW")=="1"
         bundled_checker=(Path(get_base_path())/"intelligent_engine"/"PugN.PKHeXCheck.exe").is_file()
-        if (preview or bundled_checker) and not automatic and queue_job is None:
-            ttk.Checkbutton(performance,text="Direct RNG (shiny starters / wild — experimental)",
-                            variable=direct_rng).pack(anchor="w")
+        direct_rng=tk.BooleanVar(win,value=bundled_checker and not automatic and queue_job is None and direct_preference(profile.path,"manual"))
+        if not automatic and queue_job is None:
+            direct_panel=ttk.Frame(form)
+            direct_panel.grid(row=20,column=0,columnspan=2,sticky="ew",padx=8,pady=(4,8))
+            def remember_direct():
+                try:save_direct_preference(profile.path,"manual",direct_rng.get())
+                except OSError as e:messagebox.showwarning("Direct RNG preference","Preference applies to this hunt only; could not save: "+str(e),parent=win)
+            ttk.Checkbutton(direct_panel,text="Direct RNG (shiny — experimental)",style="Intelligent.TCheckbutton",
+                            variable=direct_rng,command=remember_direct,state="normal" if bundled_checker else "disabled").pack(anchor="w")
+            ttk.Label(direct_panel,text="Single shiny target only. Other searches use natural hunting. PKHeX verification and approval required." if bundled_checker else "Direct RNG unavailable: independent checker missing.",
+                      style="Muted.TLabel",wraplength=300,justify="left").pack(anchor="w")
         ttk.Checkbutton(performance,style="Intelligent.TCheckbutton",text="Balanced CPU usage (wild)",variable=balanced).pack(anchor="w")
         presets=ttk.Frame(performance);presets.pack(anchor="w",pady=2)
         def performance_preset(cap,is_balanced):
@@ -899,7 +932,6 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             starter=values["mode"].get()=="starter"
             catch_control.configure(state="disabled" if starter else "normal")
             repeat_control.configure(state="disabled" if starter else "normal")
-            direct_rng.set(False)
             if starter:
                 auto_catch.set(False);repeat.set("1")
                 values["gender"].set("Any");values["ability"].set("Any")
@@ -911,13 +943,9 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 except ValueError:pass
         values["mode"].trace_add("write",sync_starter_controls)
         sync_starter_controls()
-        def sync_direct_controls(*_):
-            if direct_rng.get():
-                repeat.set("1")
-                repeat_control.configure(state="disabled")
-            else:
-                repeat_control.configure(state="disabled" if values["mode"].get()=="starter" else "normal")
-        direct_rng.trace_add("write",sync_direct_controls)
+        def direct_for(settings):
+            return route_direct or manual_direct_active(direct_rng.get(),settings,
+                checker_available=bundled_checker,automatic=automatic,queued=queue_job is not None)
         def queue_idle():
             if queue_job is not None or (process is not None and process.poll() is None):
                 raise ValueError("Finish or close this hunt before editing the queue.")
@@ -939,9 +967,6 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 gender_ratio=str(sp.gender_ratio if sp else 255),ability_slot=slot,shiny_only=p["shiny_only"])
             return p
         def add_queue():
-            if direct_rng.get():
-                messagebox.showerror("Competitive queue","Add your saved target with Direct RNG disabled here, then opt in to Direct RNG in the route queue.",parent=win)
-                return
             try:
                 queue_idle()
                 p=validated_queue_preset(settings_snapshot())
@@ -1020,9 +1045,11 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             except ValueError:
                 chosen=None;valid=False
             effective_mode="Advanced" if automatic else ui_mode.get()
+            effective=effective_hunt_settings({**{k:v.get() for k,v in values.items()},"auto_catch":auto_catch.get(),"repeat":repeat.get()},effective_mode,automatic)
+            active_direct=direct_for(effective)
             info=describe_hunt(mode,target,route_label,route_ids,chosen.index if chosen else None,valid,
                 values["shiny_only"].get()=="1",auto_catch.get(),repeat.get(),route_only.get(),effective_mode,
-                direct=route_direct or (effective_mode=="Advanced" and direct_rng.get()))
+                direct=active_direct)
             set_if_changed(overview["target"],info["target"])
             set_if_changed(overview["settings"],"\n".join((info["encounter"]+" · "+info["shiny"],info["capture"],"Captures: "+info["count"],"Search: "+info["search"])))
             set_if_changed(overview["location"],info["location"]+" · "+info["scope"])
@@ -1033,8 +1060,8 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 species_text=(f"{len(names)} land species: "+", ".join(names[:10])+ (f" + {len(names)-10} more" if len(names)>10 else "")) if names else "No land Pokémon available."
             set_if_changed(overview["species"],species_text)
             set_if_changed(overview["warning"],info["warning"])
-            set_if_changed(overview["plan"],info["plan"]+"\nSettings shown here are for your next search.")
-        for var in (values["mode"],values["species"],values["shiny_only"],auto_catch,repeat,route_only,direct_rng):
+            set_if_changed(overview["plan"],("Direct RNG active. " if active_direct else "Natural search. ")+info["plan"]+"\nSettings shown here are for your next search.")
+        for var in (values["mode"],values["species"],values["shiny_only"],auto_catch,repeat,route_only,direct_rng,values["replay"]):
             var.trace_add("write",update_overview)
         update_overview()
         def switch_section(*_):
@@ -1042,7 +1069,6 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
             sections.show()
         def switch_mode(*_):
             if ui_mode.get()=="Easy":
-                direct_rng.set(False)
                 mode_hint.set("Choose a Pokémon and start hunting." if not automatic else "Running a saved hunt.")
                 navigation.pack_forget()
                 section.set("Hunt")
@@ -1315,7 +1341,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 species_widget.hide()
                 opts["species"]=str(sp.index if sp else 0)
                 cfg=settings_snapshot()
-                direct=route_direct or bool(direct_rng.get() and ui_mode.get()=="Advanced")
+                direct=direct_for(cfg)
                 authorized=route_direct and route_direct_authorized(queue_run,queue_job,cfg,profile,emulator,route_context()[2])
                 if route_direct and (not authorized or cfg!=preset):raise ValueError("Route Direct RNG authorization or approved settings changed.")
                 pkhex=exe.parent/"PugN.PKHeXCheck.exe"
@@ -1627,7 +1653,10 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         self.window=window;self.queue=HuntQueue(context.profile.path)
         self.rows=[];self.last_render=None
         self.cache=QueueDisplayCache()
-        self.direct_route=tk.BooleanVar(self,value=False)
+        from modules.runtime import get_base_path
+        self._direct_profile=context.profile.path
+        self._direct_checker=(Path(get_base_path())/"intelligent_engine"/"PugN.PKHeXCheck.exe").is_file()
+        self.direct_route=tk.BooleanVar(self,value=self._direct_checker and direct_preference(self._direct_profile,"route"))
         self.columnconfigure(0,weight=1)
         self.info=tk.StringVar(self,value="Reading current route…")
         title_label=ttk.Label(self,textvariable=self.info,style="Section.TLabel",wraplength=530)
@@ -1670,8 +1699,12 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         self._selection_buttons=(queue_buttons[1],queue_buttons[2])
         self._selection_buttons[0].configure(state="disabled")
         self._selection_buttons[1].configure(state="disabled")
-        ttk.Checkbutton(self,text="Direct RNG for route (shiny only)",variable=self.direct_route).grid(row=4,column=0,columnspan=2,sticky="w",padx=4,pady=3)
+        ttk.Checkbutton(self,text="Direct RNG for route (shiny only)",variable=self.direct_route,command=self.remember_direct_route,
+                        state="normal" if self._direct_checker else "disabled").grid(row=4,column=0,columnspan=2,sticky="w",padx=4,pady=3)
         self.refresh()
+    def remember_direct_route(self):
+        try:save_direct_preference(self._direct_profile,"route",self.direct_route.get())
+        except OSError as e:messagebox.showwarning("Direct RNG preference","Preference applies to this session only; could not save: "+str(e),parent=self.window)
     def idle(self):
         from modules.context import context
         if context.bot_mode!="Manual" or getattr(context.gui,"_intelligent_hunt_active",False):
@@ -1776,7 +1809,7 @@ class CompetitiveQueuePanel(ttk.Labelframe):
         def direct_changed():
             if direct.get():shiny.set(True)
             shiny_box.configure(state="disabled" if direct.get() else "normal")
-        ttk.Checkbutton(win,text="Enable Direct RNG (shiny only, manipulated)",variable=direct,command=direct_changed).grid(row=3,column=0,columnspan=2,padx=10,sticky="w")
+        ttk.Checkbutton(win,text="Enable Direct RNG (shiny only, manipulated)",variable=direct,command=direct_changed,state="normal" if self._direct_checker else "disabled").grid(row=3,column=0,columnspan=2,padx=10,sticky="w")
         direct_changed()
         for i,(text,var) in enumerate((("Idle-frame limit per species",horizon),("Attempt limit per species",attempts)),4):
             ttk.Label(win,text=text).grid(row=i,column=0,padx=10,sticky="w")
@@ -1791,6 +1824,7 @@ class CompetitiveQueuePanel(ttk.Labelframe):
                 rows=route_sweep_presets([sp for sp in by_index.values() if sp.name in names],by_index,jobs,quality.get(),shiny.get(),horizon.get(),attempts.get())
                 if rows:self.queue.add_many(rows)
                 self.direct_route.set(direct.get())
+                self.remember_direct_route()
                 win.destroy();self.refresh()
                 if start:self.run()
             except (OSError,ValueError,KeyError,RuntimeError) as e:messagebox.showerror("Route sweep",str(e),parent=win if win.winfo_exists() else self.window)
