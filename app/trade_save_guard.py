@@ -37,6 +37,21 @@ def ensure_no_trade(*, allow_title=False):
     from modules.context import context
     if getattr(context.gui, '_celio_session_active', False):
         raise CloudError('Celio trading is open. Finish and close the trading session before saving or syncing.')
+    _check_live_link(allow_title=allow_title)
+
+def ensure_owned_wireless_trade(owner):
+    """Only the current wireless page may check its own idle game link.
+    The ordinary save/cloud guard remains closed throughout the page lifetime.
+    This is an internal UI ownership check, not a security boundary.
+    """
+    from modules.context import context
+    gui=context.gui
+    if (owner is None or not getattr(gui, '_celio_session_active', False)
+            or getattr(gui, '_wireless_trade_owner', None) is not owner):
+        raise CloudError('Wireless trading session ownership changed; reopen the trading page.')
+    _check_live_link(allow_title=False)
+
+def _check_live_link(*, allow_title=False):
     try:
         from modules.memory import get_game_state, GameState, get_save_block, read_symbol
         from modules.map_data import MapFRLG
