@@ -34,14 +34,33 @@ def configured_keys():
     path=Path.home()/".switch"/"prod.keys"
     return path if path.is_file() else None
 
+def normalize_ports(ports):
+    """Canonical, bounded COM names only; never open a device during discovery."""
+    return sorted({p.upper() for p in ports if isinstance(p,str)
+                   and re.fullmatch(r"COM[1-9][0-9]{0,3}",p,re.ASCII|re.I)},
+                  key=lambda p:int(p[3:]))
+
 def detected_ports(info=None):
-    ports=set((info or {}).get('esp32_ports',[]))
+    ports=list((info or {}).get("esp32_ports") or [])
     try:
         from local_radio import list_ports
-        ports.update(p["port"] for p in list_ports() if p["vid"]=="303a" and p["pid"]=="1001")
+        ports.extend(p.get("port") for p in list_ports() if isinstance(p,dict)
+                     and str(p.get("vid","")).lower()=="303a"
+                     and str(p.get("pid","")).lower()=="1001")
     except (ImportError,OSError):
         pass
-    return sorted(ports)
+    return normalize_ports(ports)
+
+def refreshed_selection(current, previous_auto, available):
+    """Replace stale automatic choices, preserve explicitly entered ports."""
+    choices=normalize_ports(available)
+    current=current.strip().upper()
+    if current and current!=previous_auto:
+        return current,""
+    if current and current in choices:
+        return current,current
+    selected=choices[0] if len(choices)==1 else ""
+    return selected,selected
 
 def command(exe, folder, keys, port, version):
     exe,folder,keys=map(Path,(exe,folder,keys))
