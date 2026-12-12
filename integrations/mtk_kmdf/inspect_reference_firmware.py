@@ -64,6 +64,24 @@ def report_ram_layout(data):
         print(f"RAM_REGION index={index} length={length} flags=0x{flags:02x} type={section[25]} checks={','.join(reasons) or 'ok'}", flush=True)
         total += length
     print(f"RAM_LAYOUT declared_payload={total} available_payload={table} difference={table-total} downloadable_regions={downloads} overrides={overrides}", flush=True)
+    if 20 <= table - total <= 4096:
+        envelope = data[total:table]
+        length = int.from_bytes(envelope[16:18], "little")
+        print(f"RAM_RELEASE_INFO bytes={len(envelope)} declared_records={length} available_records={len(envelope)-20}", flush=True)
+        if length <= len(envelope)-20:
+            pos, end = 20, 20 + length
+            while pos < end:
+                if end-pos < 4:
+                    print("RAM_RELEASE_INFO truncated_record_header", flush=True)
+                    break
+                size = int.from_bytes(envelope[pos:pos+2], "little")
+                pad, tag = envelope[pos+2:pos+4]
+                pos += 4
+                print(f"RAM_RELEASE_RECORD tag={tag} length={size} pad={pad}", flush=True)
+                if size > end-pos or pad > end-pos-size:
+                    print("RAM_RELEASE_INFO record_out_of_bounds", flush=True)
+                    break
+                pos += size+pad
 
 def main():
     exe = str(Path(sys.argv[1]).resolve(strict=True))

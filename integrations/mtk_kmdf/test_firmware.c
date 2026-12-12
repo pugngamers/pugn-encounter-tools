@@ -43,6 +43,30 @@ int main(void) {
     putLE(ram+12+20,13);assert(!PugNParseRam(ram,sizeof(ram),&p));
     putLE(ram+12+20,12);ram[36]=0x60;assert(!PugNParseRam(ram,sizeof(ram),&p));
     ram[36]=0x80;assert(!PugNParseRam(ram,sizeof(ram),&p));
+    /* 12-byte payload + 28-byte release-info + region + trailer.
+     * Synthetic envelope, independently exercise strict length boundaries. */
+    { unsigned char image[116]={0}, changed[116];
+      putLE(image+40+16,0x100000);putLE(image+40+20,12);
+      image[64]=0x20;image[82]=1;image[83]=2;image[84]=1;
+      image[28]=8; /* 4-byte child header + 4-byte opaque record */
+      image[32]=4;image[35]=4;
+      assert(PugNParseRam(image,sizeof(image),&p));
+      assert(p.count==1 && p.regions[0].length==12 && p.regions[0].offset==0);
+      for(i=0;i<6;++i) {
+          memcpy(changed,image,sizeof(image));
+          switch(i) {
+          case 0: changed[28]=7;break; /* outer length short */
+          case 1: changed[28]=9;break; /* outer length long */
+          case 2: changed[32]=5;break; /* record overruns */
+          case 3: changed[34]=1;break; /* padding overruns */
+          case 4: changed[83]=1;break; /* unknown format */
+          case 5: changed[84]=0;break; /* unknown format flag */
+          }
+          assert(!PugNParseRam(changed,sizeof(changed),&p) && !p.count);
+      }
+      for(i=0;i<sizeof(image);++i)
+          assert(!PugNParseRam(image,i,&p));
+    }
     for(mask=0;mask<128;++mask) {
         PugNBootContext b={0};
         PugNBootPreconditions a={mask&1,(mask>>1)&1,(mask>>2)&1,(mask>>3)&1,

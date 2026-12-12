@@ -63,6 +63,27 @@ int PugNParsePatch(const unsigned char *data,size_t bytes,PugNFwPlan *out)
 invalid:
     clearPlan(out); return 0;
 }
+/* Connac2 format v2 release-info envelope, as read by Linux mt792x_core.c.
+ * The first 16 bytes are opaque; then a four-byte little-endian length,
+ * padding and tag header, followed by bounded records of the same shape.
+ * Nothing in this envelope becomes a downloadable region or capability.
+ * Conservative research policy requires the envelope to fill the gap. */
+static int validReleaseInfo(const unsigned char *data,size_t bytes) {
+    size_t offset=20,end,length,pad;
+    if (!data || bytes<20 || bytes>4096) return 0;
+    length=(size_t)data[16]|((size_t)data[17]<<8);
+    if (length!=bytes-20 || !length) return 0;
+    end=20+length;
+    while(offset<end) {
+        if(end-offset<4) return 0;
+        length=(size_t)data[offset]|((size_t)data[offset+1]<<8);
+        pad=data[offset+2];
+        offset+=4;
+        if(length>end-offset || pad>end-offset-length) return 0;
+        offset+=length+pad;
+    }
+    return offset==end;
+}
 int PugNParseRam(const unsigned char *data,size_t bytes,PugNFwPlan *out)
 {
     unsigned count,i,downloads=0;
@@ -97,10 +118,15 @@ int PugNParseRam(const unsigned char *data,size_t bytes,PugNFwPlan *out)
         } else if (flags&0x20u) goto invalid;
         payloadOffset+=length;
     }
-    /* Require an exact payload/table boundary; no accidental download of
-     * metadata or unexplained padding. Actual OEM image compatibility must
-     * be checked, and a different documented format needs a separate parser. */
-    if (!downloads || payloadOffset!=table) goto invalid;
+    /* A nonempty gap must be an explicitly bounded v2 release-info
+     * envelope, not arbitrary padding. It is excluded from the plan.
+     * Legacy exact-boundary fixtures remain accepted. */
+    if (!downloads) goto invalid;
+    if (payloadOffset!=table &&
+        (data[bytes-PUGN_FW_RAM_TRAILER+3u]!=2 ||
+         data[bytes-PUGN_FW_RAM_TRAILER+4u]!=1 ||
+         !validReleaseInfo(data+payloadOffset,table-payloadOffset)))
+        goto invalid;
     out->count=downloads;
     return 1;
 invalid:
