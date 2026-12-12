@@ -16,7 +16,10 @@ typedef struct PugNFwTransportOps {
     /* Exchange must independently establish TX DMA completion, parse
      * the real RX event and match response type, sequence and status
      * against the command schema. These are NOT raw wire reply fields.
-     * Callback implementation must enforce the passed timeout. */
+     * Callback implementation must enforce the passed timeout. A late
+     * return is independently rejected; that cannot interrupt a hung callback.
+     * Legacy ROM replies do not necessarily contain a command echo or status;
+     * never synthesize these fields from the request without verified evidence. */
     int (*exchange)(void *,const unsigned char *,size_t,unsigned,PugNMcuReply *);
     int (*scatter)(void *,const unsigned char *,size_t,unsigned);
     int (*ready)(void *,unsigned);

@@ -4,12 +4,16 @@
 #include <stdio.h>
 typedef struct Fixture {
     unsigned calls,failAt,wrongSeq,wrongCmd,badStatus,commands,scatters;
-    unsigned cancelled;
+    unsigned cancelled,lateAt,backwardAt,cancelAt;
     PugNU64 now;
 } Fixture;
 static int next(Fixture *f,unsigned timeout) {
-    assert(timeout>0 && timeout<=3000);++f->now;
-    return ++f->calls!=f->failAt;
+    assert(timeout>0 && timeout<=3000);++f->calls;
+    if(f->calls==f->lateAt) f->now+=timeout;
+    else if(f->calls==f->backwardAt) f->now-=1;
+    else ++f->now;
+    if(f->calls==f->cancelAt) f->cancelled=1;
+    return f->calls!=f->failAt;
 }
 static int exchange(void *c,const unsigned char *b,size_t n,unsigned timeout,PugNMcuReply *r) {
     Fixture *f=c;unsigned cmd=b[36];
@@ -30,6 +34,7 @@ static const PugNFwTransportOps ops={exchange,scatter,ready,cancelled,now};
 static int run(Fixture *f,int alter) {
     unsigned char patch[168]={0},ram[88]={0};
     PugNFwPlan pp,rp;PugNFwSession s={0};int result;
+    f->now=100;
     patch[47]=1;patch[99]=2;patch[103]=160;patch[107]=8;patch[109]=0x20;patch[115]=8;
     ram[30]=0x10;ram[32]=12;ram[54]=1;
     assert(PugNParsePatch(patch,sizeof(patch),&pp));
@@ -44,11 +49,17 @@ int main(void) {
     unsigned i;Fixture good={0};
     assert(run(&good,0));assert(good.commands==6 && good.scatters==2 && good.calls==9);
     for(i=1;i<=good.calls;++i) {Fixture f={0};f.failAt=i;assert(!run(&f,0));assert(f.calls==i);}
+    for(i=1;i<=good.calls;++i) {
+        Fixture late={0},backward={0},cancel={0};
+        late.lateAt=i;assert(!run(&late,0));assert(late.calls==i);
+        backward.backwardAt=i;assert(!run(&backward,0));assert(backward.calls==i);
+        cancel.cancelAt=i;assert(!run(&cancel,0));assert(cancel.calls==i);
+    }
     {Fixture f={0};f.wrongSeq=1;assert(!run(&f,0));assert(f.calls==1);}
     {Fixture f={0};f.wrongCmd=1;assert(!run(&f,0));assert(f.calls==1);}
     {Fixture f={0};f.badStatus=1;assert(!run(&f,0));assert(f.calls==1);}
     {Fixture f={0};f.cancelled=1;assert(!run(&f,0));assert(!f.calls);}
     {Fixture f={0};assert(!run(&f,1));assert(!f.calls);}
-    puts("PASS: firmware transaction coordination, 9 operation failures, mismatched replies, cancellation, changed plan, retry refusal");
+    puts("PASS: firmware transaction coordination, 9 operation failures and 27 late/clock/cancellation cases, mismatched replies, changed plan, retry refusal");
     return 0;
 }

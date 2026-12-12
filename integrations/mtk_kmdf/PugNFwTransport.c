@@ -16,6 +16,14 @@ static unsigned budget(PugNFwSession *s,const PugNFwTransportOps *o,
     s->lastMs=now;left=FW_BUDGET_MS-(now-s->startedMs);
     return left<limit?(unsigned)left:limit;
 }
+/* Callbacks must obey their deadlines themselves. Also reject late
+ * success after return; an owner may never accept a timed-out operation. */
+static int completedWithin(PugNFwSession *s,const PugNFwTransportOps *o,
+                           void *c,PugNU64 began,unsigned timeout) {
+    PugNU64 ended=o->nowMs(c);
+    if (ended<began || ended-began>=timeout) return 0;
+    return budget(s,o,c,1)!=0;
+}
 static int command(PugNFwSession *s,const PugNFwTransportOps *o,void *c,
                    unsigned cmd,unsigned words,PugNU32 a,PugNU32 b,PugNU32 d,
                    unsigned *status) {
@@ -36,8 +44,12 @@ static int command(PugNFwSession *s,const PugNFwTransportOps *o,void *c,
     put32(frame+64,a);
     if (words>=2u) put32(frame+68,b);
     if (words>=3u) put32(frame+72,d);
-    if (o->exchange(c,frame,size,timeout,&reply)!=1 ||
-        !budget(s,o,c,1) || reply.sequence!=s->sequence ||
+    {
+        PugNU64 began=s->lastMs;
+        if (o->exchange(c,frame,size,timeout,&reply)!=1 ||
+            !completedWithin(s,o,c,began,timeout)) return 0;
+    }
+    if (reply.sequence!=s->sequence ||
         reply.command!=cmd || reply.status>255u) return 0;
     *status=reply.status;
     return 1;
@@ -78,8 +90,9 @@ static int sendRegions(PugNFwSession *s,const PugNFwTransportOps *o,void *c,
             PugNU32 n=r->length-offset;
             unsigned timeout=budget(s,o,c,1000);
             if (n>PUGN_FW_CHUNK) n=PUGN_FW_CHUNK;
+            PugNU64 began=s->lastMs;
             if (!timeout || o->scatter(c,data+r->offset+offset,n,timeout)!=1 ||
-                !budget(s,o,c,1)) return 0;
+                !completedWithin(s,o,c,began,timeout)) return 0;
             offset+=n;
         }
     }
@@ -121,7 +134,9 @@ int PugNFwTransfer(PugNFwSession *s,const PugNFwTransportOps *o,void *c,
         goto fail;
     {
         unsigned timeout=budget(s,o,c,1500);
-        if (!timeout || o->ready(c,timeout)!=1 || !budget(s,o,c,1)) goto fail;
+        PugNU64 began=s->lastMs;
+        if (!timeout || o->ready(c,timeout)!=1 ||
+            !completedWithin(s,o,c,began,timeout)) goto fail;
     }
     s->completed=1;return 1;
 fail:
