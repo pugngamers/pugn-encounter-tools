@@ -168,13 +168,14 @@ def open_dialog(parent):
     style.configure("TradeWarning.TLabel",foreground=design_palette(sheet.box)["warning"],font=("Segoe UI",11,"bold"))
     gui.inputs_enabled=False
     gui._celio_session_active=True
-    from wireless_backend import TradeProcess,configured_keys,detected_ports,locate_backend
+    from wireless_backend import TradeProcess,configured_keys,detected_ports,locate_backend,refreshed_selection
     state={"folder":None,"proc":None,"keys":configured_keys(),"flashing":False,"scanning":True,"review_required":False,"pending":False,"received":None}
-    from radio_platform import inspect,route
+    from radio_platform import inspect
     # Query only when trading opens, never on the emulator frame loop.
     # Start with a responsive window and fill hardware details via a worker.
-    ports=detected_ports()
-    port=tk.StringVar(sheet.box,value=ports[0] if len(ports)==1 else "")
+    ports=[]
+    state["auto_port"]=""
+    port=tk.StringVar(sheet.box,value="")
     mode=tk.StringVar(sheet.box,value="True Trade")
     game=tk.StringVar(sheet.box,value="leafgreen" if crc32(Path(profile.rom.file).read_bytes())==LEAFGREEN else "firered")
     try:
@@ -229,21 +230,27 @@ def open_dialog(parent):
         import threading,queue
         results=queue.Queue()
         def hardware_worker():
-            try:results.put((inspect(),None))
-            except Exception as exc:results.put((None,str(exc)))
+            try:
+                info=inspect()
+                results.put((info,detected_ports(info),None))
+            except Exception as exc:results.put((None,[],type(exc).__name__))
         def finish_hardware():
-            try:info,error=results.get_nowait()
+            try:info,available,error=results.get_nowait()
             except queue.Empty:
                 sheet.box.after(150,finish_hardware);return
             state["scanning"]=False
             if error is not None:
-                hardware_label.configure(text="Adapter detection failed: "+error)
+                state.pop("hardware",None)
+                state.pop("internal_preflight",None)
+                port_box.configure(values=[])
+                selected,state["auto_port"]=refreshed_selection(port.get(),state["auto_port"],[])
+                port.set(selected)
+                hardware_label.configure(text="Adapter detection failed: "+error+". Refresh or enter the actual COM port.")
                 update_setup();return
             state["hardware"]=info
-            available=detected_ports(info)
-            choice=route(info,available)
             port_box.configure(values=available)
-            if not port.get() and choice["port"]:port.set(choice["port"])
+            selected,state["auto_port"]=refreshed_selection(port.get(),state["auto_port"],available)
+            if selected!=port.get():port.set(selected)
             if info["ally_x"]:
                 chip=", ".join(c["chipset"] for c in info["internal_wifi"]) or "chipset not verified"
                 detail="ROG Ally X detected · "+chip+". "+info["internal_status"]+". "
@@ -254,6 +261,8 @@ def open_dialog(parent):
                 detail+=" OEM DMA policy: "+policy+" (not native readiness)."
             else:
                 detail="USB radio: "+(", ".join(available) if available else "No compatible port automatically detected; choose the actual COM port.")
+            if selected and selected not in available:
+                detail+=" Selected COM port was not automatically detected; verify it before trading."
             if info["device_query_error"]:detail+=" "+info["device_query_error"]
             hardware_label.configure(text=detail)
             update_setup()
