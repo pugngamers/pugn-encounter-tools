@@ -1,5 +1,7 @@
 # Private RC, reuses already built/verified native engines and pinned PokeLDN.
+param([ValidateSet('3.1.0','3.1.1')][string]$Version = '3.1.0')
 $ErrorActionPreference = 'Stop'
+$Setup = "dist-rc/PokeBot_Turbo_${Version}_Setup.exe"
 Set-Location (Join-Path $PSScriptRoot '..')
 function Check-Exit([string]$Task) {
     if ($LASTEXITCODE -ne 0) { throw "$Task failed (exit $LASTEXITCODE)" }
@@ -16,13 +18,13 @@ Copy-Item mgba-legacy/LICENSE rc-native/mGBA-0.10.2-LICENSE.txt
 Copy-Item dist-checker/PugN.PKHeXCheck.exe rc-native/
 Copy-Item upstream-pkhex/LICENSE rc-native/PKHeX-LICENSE.txt
 Copy-Item engine3/vendor/pokefinder/LICENSE rc-native/PokeFinder-LICENSE.txt
-python build_release.py --repo pugngamers/pugn-encounter-tools --version 3.1.0 --external-metadata --native-folder rc-native --pokeldn-archive third-party-stage/pokeldn-windows-x64.zip --pokeldn-source third-party-stage/pokeldn-source.zip --out dist-rc
+python build_release.py --repo pugngamers/pugn-encounter-tools --version $Version --external-metadata --native-folder rc-native --pokeldn-archive third-party-stage/pokeldn-windows-x64.zip --pokeldn-source third-party-stage/pokeldn-source.zip --out dist-rc
 Check-Exit 'Build 3.1 installer candidate'
-python release_tests/verify_external_payload.py dist-rc/PokeBot_Turbo_3.1.0_Setup.exe
+python release_tests/verify_external_payload.py $Setup
 Check-Exit 'Verify external metadata policy'
-python release_tests/verify_31_candidate.py dist-rc/PokeBot_Turbo_3.1.0_Setup.exe
+python release_tests/verify_31_candidate.py $Setup $Version
 Check-Exit 'Verify complete USB companion and experimental exclusion'
-$env:PBT_SETUP_TEST = (Resolve-Path dist-rc/PokeBot_Turbo_3.1.0_Setup.exe).Path
+$env:PBT_SETUP_TEST = (Resolve-Path $Setup).Path
 Push-Location build
 try {
     go test -count=1 ./installer
@@ -37,7 +39,7 @@ try {
 }
 # Source snapshots for review and matching release source. No secret material,
 # ROMs or private signing key copied by this script.
-git archive --format=zip --prefix=PokeBot-Turbo-3.1.0/ --output=dist-rc/PokeBot_Turbo_3.1.0_Source.zip HEAD
+git archive --format=zip "--prefix=PokeBot-Turbo-$Version/" "--output=dist-rc/PokeBot_Turbo_${Version}_Source.zip" HEAD
 Check-Exit 'Archive exact candidate source'
 git -C mgba-reference archive --format=zip --prefix=mgba-modern/ --output="$env:GITHUB_WORKSPACE/dist-rc/mGBA-modern-source.zip" HEAD
 Check-Exit 'Archive modern engine source'
@@ -45,7 +47,7 @@ git -C mgba-legacy archive --format=zip --prefix=mgba-legacy/ --output="$env:GIT
 Check-Exit 'Archive legacy engine source'
 git -C upstream-pkhex archive --format=zip --prefix=PKHeX/ --output="$env:GITHUB_WORKSPACE/dist-rc/PKHeX-source.zip" HEAD
 Check-Exit 'Archive PKHeX source'
-Copy-Item RELEASE_NOTES_3.1.md dist-rc/
+if ($Version -eq '3.1.1') { Copy-Item RELEASE_NOTES_3.1.1.md dist-rc/ } else { Copy-Item RELEASE_NOTES_3.1.md dist-rc/ }
 git rev-parse HEAD | Set-Content -Encoding ascii dist-rc/SOURCE-COMMIT.txt
 Check-Exit 'Record exact candidate revision'
 Write-Host '3.1 RC staged. No public release, signature or update feed created.'

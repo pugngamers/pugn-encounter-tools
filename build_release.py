@@ -83,7 +83,7 @@ EXPERIMENTAL_RADIO_MODULES=frozenset({
 def build(repo,version,out,external_metadata=False,native_folder=None,*,pokeldn_archive=None,pokeldn_source=None):
     if (pokeldn_archive is None)!=(pokeldn_source is None):
         raise ValueError("Both pinned PokeLDN archives required")
-    if version=="3.1.0" and pokeldn_archive is None:
+    if version.startswith("3.1.") and pokeldn_archive is None:
         raise ValueError("3.1 installer requires verified PokeLDN bundle")
     if not external_metadata or repo!='pugngamers/pugn-encounter-tools':
         raise ValueError('Private staging: use --external-metadata and the new repository identity.')
