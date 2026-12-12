@@ -38,6 +38,19 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -o /tmp/pugn-receipts integrations/mtk_kmdf/PugNReceipt.c integrations/mtk_kmdf/test_receipt.c
           timeout 15s /tmp/pugn-receipts
 
+  reference-firmware-inspection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile read-only structural inspector
+        run: cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -o /tmp/pugn-inspect integrations/mtk_kmdf/PugNFirmware.c integrations/mtk_kmdf/inspect_firmware.c
+      - name: Inspect pinned upstream reference files without hardware
+        run: python3 integrations/mtk_kmdf/inspect_reference_firmware.py /tmp/pugn-inspect
+      # No firmware redistribution, install, activation, cache or artifact.
+
   wdk-compile:
     runs-on: windows-2025
     timeout-minutes: 12
