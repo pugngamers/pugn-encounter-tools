@@ -9,6 +9,8 @@ on:
       - 'app/wireless_backend.py'
       - 'app/wireless_trade.py'
       - 'app/local_radio.py'
+      - 'app/trade_save_guard.py'
+      - 'release_tests/test_trade_save_guard.py'
       - 'release_tests/test_radio_platform.py'
       - 'release_tests/test_ally_ldn_preflight.py'
       - 'release_tests/test_wireless_backend.py'
@@ -25,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Test read-only routing and preflight policies
-        run: python3 -m unittest discover -s release_tests -p test_radio_platform.py && python3 -m unittest discover -s release_tests -p test_ally_ldn_preflight.py && python3 -m unittest discover -s release_tests -p test_wireless_backend.py
+        run: python3 -m unittest discover -s release_tests -p test_radio_platform.py && python3 -m unittest discover -s release_tests -p test_ally_ldn_preflight.py && python3 -m unittest discover -s release_tests -p test_wireless_backend.py && python3 -m unittest discover -s release_tests -p test_trade_save_guard.py
       - name: Check read-only live Linux evidence script syntax
         run: bash -n integrations/mtk_kmdf/Collect-LinuxReferenceEvidence.sh
       - name: Compile exact shared lifecycle and allocation-plan headers
@@ -75,7 +77,7 @@ jobs:
       - name: Test read-only routing and preflight policies on Windows
         shell: pwsh
         run: |
-          foreach ($test in @('test_radio_platform.py', 'test_ally_ldn_preflight.py', 'test_wireless_backend.py')) {
+          foreach ($test in @('test_radio_platform.py', 'test_ally_ldn_preflight.py', 'test_wireless_backend.py', 'test_trade_save_guard.py')) {
             python -m unittest discover -s release_tests -p $test
             if ($LASTEXITCODE -ne 0) { throw "Windows policy test failed: $test" }
           }
