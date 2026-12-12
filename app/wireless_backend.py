@@ -90,6 +90,41 @@ def command(exe, folder, keys, port, version):
         PYTHONUNBUFFERED="1")
     return args,env
 
+MAX_COMPLETION_LOG = 8 * 1024 * 1024
+_TIMED_EVENT = re.compile(r"\[\s*(\d+(?:\.\d+)?)s\] (Trade confirmed\.|Link closed\.)",re.ASCII)
+_DONE_EVENT = re.compile(r"\[done\] trade (\d+) complete",re.ASCII)
+
+def completion_evidence(raw):
+    """Conservative evidence for one clean exchange, not proof of console save.
+
+    Conflicting, duplicated, truncated or out-of-order markers require manual
+    reconciliation. Other routine informational lines are ignored.
+    """
+    if not raw or len(raw)>MAX_COMPLETION_LOG or not raw.endswith(b"\n"):
+        return False
+    try:
+        lines=raw.decode("utf-8",errors="strict").splitlines()
+    except UnicodeError:
+        return False
+    events=[]
+    timestamps=[]
+    for line in lines:
+        line=line.strip()
+        lower=line.lower()
+        if any(word in lower for word in ("trade cancelled","declining the trade","traceback (most recent call last)")):
+            return False
+        timed=_TIMED_EVENT.fullmatch(line)
+        if timed:
+            events.append(timed.group(2))
+            timestamps.append(float(timed.group(1)))
+            continue
+        done=_DONE_EVENT.fullmatch(line)
+        if done:
+            if done.group(1)!="1":return False
+            events.append("done")
+    return (events==["Trade confirmed.","done","Link closed."]
+            and timestamps[0]<=timestamps[1])
+
 class TradeProcess:
     def __init__(self,exe,folder,keys,port,version):
         self.folder=Path(folder)
@@ -119,6 +154,9 @@ class TradeProcess:
             except OSError:pass
     def force_stop(self):
         if self.poll() is None:
+            # Latch uncertainty before terminating, even if termination fails.
+            self.stopping=True
+            if self.stop_at is None:self.stop_at=time.monotonic()
             self.proc.terminate()
     def session_status(self):
         # Read bounded new output only. The UI never parses key or trainer values.
@@ -147,16 +185,13 @@ class TradeProcess:
         # backend's log. This is evidence, not a substitute for console save.
         if self.poll()!=0 or self.stopping:return False
         try:
-            if self.log_path.stat().st_size>8*1024*1024:return False
-            text=self.log_path.read_text(encoding="utf-8",errors="replace")
-            confirmed=re.search(r"(?m)^\[\s*\d+(?:\.\d+)?s\] Trade confirmed\.\s*$",text)
-            done=re.search(r"(?m)^\[done\] trade 1 complete\s*$",text)
-            closed=re.search(r"(?m)^\[\s*\d+(?:\.\d+)?s\] Link closed\.\s*$",text)
-            return bool(confirmed and done and closed and confirmed.start()<done.start()<closed.start())
+            with self.log_path.open("rb") as log:
+                return completion_evidence(log.read(MAX_COMPLETION_LOG+1))
         except OSError:return False
     def finish(self):
         code=self.poll()
         if code is None:raise ValueError("Trade still running.")
         if self.proc.stdin and not self.proc.stdin.closed:
-            self.proc.stdin.close()
+            try:self.proc.stdin.close()
+            except (OSError,ValueError):self.stopping=True
         return code
