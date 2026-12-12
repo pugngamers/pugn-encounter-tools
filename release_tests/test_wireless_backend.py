@@ -8,6 +8,28 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
 import wireless_backend as b
 
 class BackendTests(unittest.TestCase):
+    def test_discovery_normalizes_and_filters_both_sources(self):
+        rows=[{"port":"com5","vid":"303A","pid":"1001"},
+              {"port":"COM10","vid":"303a","pid":"1001"},
+              {"port":"COM0","vid":"303a","pid":"1001"},
+              {"port":"COM6 --live","vid":"303a","pid":"1001"},
+              {"port":"COM8","vid":"0000","pid":"1001"}, {}, None]
+        with patch("local_radio.list_ports",return_value=rows):
+            self.assertEqual(b.detected_ports({"esp32_ports":["COM5","com2",None,"COM10000"]}),
+                             ["COM2","COM5","COM10"])
+        with patch("local_radio.list_ports",side_effect=OSError("unavailable")):
+            self.assertEqual(b.detected_ports({"esp32_ports":["com5","COM5"]}),["COM5"])
+    def test_refresh_replaces_only_stale_automatic_selection(self):
+        cases=[("","",["COM5"],("COM5","COM5")),
+               ("","",["COM5","COM6"],("","")),
+               ("COM5","COM5",["COM6"],("COM6","COM6")),
+               ("COM5","COM5",[],("","")),
+               ("COM5","COM5",["COM5","COM6"],("COM5","COM5")),
+               ("COM9","COM5",["COM6"],("COM9","")),
+               (" com9 ","",[],("COM9",""))]
+        for current,auto,available,expected in cases:
+            with self.subTest(current=current,auto=auto,available=available):
+                self.assertEqual(b.refreshed_selection(current,auto,available),expected)
     def test_pinned_headless_single_trade(self):
         with tempfile.TemporaryDirectory() as temp:
             p=Path(temp);exe=p/"pokeldn.exe";keys=p/"prod.keys"
