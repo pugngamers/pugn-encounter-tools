@@ -33,6 +33,11 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -o /tmp/pugn-fw-transfer integrations/mtk_kmdf/PugNFirmware.c integrations/mtk_kmdf/PugNFwTransport.c integrations/mtk_kmdf/test_fw_transport.c
           timeout 15s /tmp/pugn-fw-transfer
 
+      - name: Exercise serialized receipt accounting with synthetic completions
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -o /tmp/pugn-receipts integrations/mtk_kmdf/PugNReceipt.c integrations/mtk_kmdf/test_receipt.c
+          timeout 15s /tmp/pugn-receipts
+
   wdk-compile:
     runs-on: windows-2025
     timeout-minutes: 12
