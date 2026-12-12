@@ -29,6 +29,7 @@ static int command(PugNFwSession *s,const PugNFwTransportOps *o,void *c,
                    unsigned *status) {
     unsigned char frame[PUGN_MCU_FRAME_MAX]={0};
     PugNMcuReply reply={0};
+    PugNReceipt receipt={0};
     unsigned timeout=budget(s,o,c,3000),size=64u+words*4u;
     if (!timeout || words>3u || s->sequence>=15u) return 0;
     /* Never reuse a 4-bit MCU sequence in the initial ROM epoch. If an
@@ -44,13 +45,17 @@ static int command(PugNFwSession *s,const PugNFwTransportOps *o,void *c,
     put32(frame+64,a);
     if (words>=2u) put32(frame+68,b);
     if (words>=3u) put32(frame+72,d);
+    if (!PugNReceiptBegin(&s->receipts,PugnReceiptCommand,size,s->sequence,cmd,&receipt))
+        return 0;
     {
         PugNU64 began=s->lastMs;
-        if (o->exchange(c,frame,size,timeout,&reply)!=1 ||
+        if (o->exchange(c,frame,size,timeout,&receipt,&reply)!=1 ||
             !completedWithin(s,o,c,began,timeout)) return 0;
     }
-    if (reply.sequence!=s->sequence ||
-        reply.command!=cmd || reply.status>255u) return 0;
+    if (reply.status>255u ||
+        !PugNReceiptTx(&s->receipts,&reply.tx.receipt,reply.tx.completedBytes,reply.tx.verified) ||
+        !PugNReceiptReply(&s->receipts,&reply.tx.receipt,reply.sequence,reply.command,reply.schemaVerified) ||
+        !PugNReceiptRetire(&s->receipts,&receipt)) return 0;
     *status=reply.status;
     return 1;
 }
@@ -89,10 +94,15 @@ static int sendRegions(PugNFwSession *s,const PugNFwTransportOps *o,void *c,
         while(offset<r->length) {
             PugNU32 n=r->length-offset;
             unsigned timeout=budget(s,o,c,1000);
-            if (n>PUGN_FW_CHUNK) n=PUGN_FW_CHUNK;
             PugNU64 began=s->lastMs;
-            if (!timeout || o->scatter(c,data+r->offset+offset,n,timeout)!=1 ||
-                !completedWithin(s,o,c,began,timeout)) return 0;
+            PugNReceipt receipt={0};
+            PugNFwTxEvidence tx={0};
+            if (n>PUGN_FW_CHUNK) n=PUGN_FW_CHUNK;
+            if (!timeout || !PugNReceiptBegin(&s->receipts,PugnReceiptScatter,n,0,0,&receipt) ||
+                o->scatter(c,data+r->offset+offset,n,timeout,&receipt,&tx)!=1 ||
+                !completedWithin(s,o,c,began,timeout) ||
+                !PugNReceiptTx(&s->receipts,&tx.receipt,tx.completedBytes,tx.verified) ||
+                !PugNReceiptRetire(&s->receipts,&receipt)) return 0;
             offset+=n;
         }
     }
@@ -110,7 +120,8 @@ int PugNFwTransfer(PugNFwSession *s,const PugNFwTransportOps *o,void *c,
     s->started=1;
     if (!o || !o->exchange || !o->scatter || !o->ready ||
         !o->cancelled || !o->nowMs || !patchPlan || !ramPlan ||
-        s->sequence || s->semHeld) goto fail;
+        s->sequence || s->semHeld || s->receipts.issued || s->receipts.pending.ticket ||
+        s->receipts.closed || s->receipts.fault || s->receipts.txSeen || s->receipts.replySeen) goto fail;
     if (!PugNParsePatch(patch,patchBytes,&scratch) || !samePlan(&scratch,patchPlan) ||
         !PugNParseRam(ram,ramBytes,&scratch) || !samePlan(&scratch,ramPlan))
         goto fail;
@@ -138,11 +149,14 @@ int PugNFwTransfer(PugNFwSession *s,const PugNFwTransportOps *o,void *c,
         if (!timeout || o->ready(c,timeout)!=1 ||
             !completedWithin(s,o,c,began,timeout)) goto fail;
     }
+    PugNReceiptClose(&s->receipts);
+    if (s->receipts.fault) goto fail;
     s->completed=1;return 1;
 fail:
     /* Never transmit another command after ambiguous response or timeout.
      * The owner must stop and reset using the independent shutdown path;
      * semHeld records the last confirmed acquisition, not certainty that
      * the semaphore is currently held. No automatic release/retry. */
+    PugNReceiptClose(&s->receipts);
     s->failed=1;return 0;
 }
