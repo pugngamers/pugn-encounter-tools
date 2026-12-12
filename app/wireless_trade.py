@@ -137,7 +137,7 @@ def open_dialog(parent):
     from modules.memory import GameState,get_game_state
     from modules.runtime import get_base_path
     from celio_trade import snapshot
-    from trade_save_guard import ensure_no_trade
+    from trade_save_guard import ensure_no_trade,ensure_owned_wireless_trade
     from responsive_ui import Sheet,InlinePage,design_palette
     from trade_workspace import TradeWorkspace,trade_page_width,matching_rows,trade_readiness,trade_effect
     from turbo_worker import ACTIVE
@@ -167,6 +167,8 @@ def open_dialog(parent):
     style.configure("Trade.Primary.TButton",font=("Segoe UI",12,"bold"),padding=(14,11))
     style.configure("TradeWarning.TLabel",foreground=design_palette(sheet.box)["warning"],font=("Segoe UI",11,"bold"))
     gui.inputs_enabled=False
+    owner=object()
+    gui._wireless_trade_owner=owner
     gui._celio_session_active=True
     from wireless_backend import TradeProcess,configured_keys,detected_ports,locate_backend,refreshed_selection
     state={"folder":None,"proc":None,"keys":configured_keys(),"flashing":False,"scanning":True,"review_required":False,"pending":False,"received":None}
@@ -431,7 +433,7 @@ def open_dialog(parent):
             from celio_trade import prepare_import,PENDING
             from cloud_save import write_bytes
             if running() or state["flashing"]:raise ValueError("Finish the wireless session first.")
-            ensure_no_trade()
+            ensure_owned_wireless_trade(owner)
             if context.profile is not profile or context.emulator is not emulator or snapshot(profile,emulator)!=before:
                 raise ValueError("Profile changed; reopen the trading dialog after saving normally.")
             if (profile.path/PENDING).exists() or (profile.path/".cloud-import-pending.json").exists():
@@ -454,6 +456,9 @@ def open_dialog(parent):
             effect=("True Trade: remove the exact offered Pokémon at "+offer[0]+". " if offer else "Copy Trade: retain the original offer. ")
             if not messagebox.askyesno("Apply verified exchange",effect+f"Add species #{obj['species']} to PC Box {box}, Slot {slot} on next profile open. All other Pokémon remain. Confirm Switch has saved the completed trade. Pokedex flags and evolution are not changed. Continue?",parent=sheet.box):
                 return
+            ensure_owned_wireless_trade(owner)
+            if context.profile is not profile or context.emulator is not emulator or snapshot(profile,emulator)!=before:
+                raise ValueError("Profile changed during confirmation; no exchange queued.")
             write_bytes(folder/"before.sav",before)
             write_bytes(folder/"Trade.sav",after)
             prepare_import(profile,folder)
@@ -515,7 +520,7 @@ def open_dialog(parent):
                 if state["review_required"]:raise ValueError("Check the previous trade on both devices and reopen this window before trading again.")
                 if state["scanning"]:raise ValueError("Still looking for your adapter. Try again after the adapter check finishes.")
                 if context.profile is not profile or context.emulator is not emulator or snapshot(profile,emulator)!=before:raise ValueError("Save changed; reopen the trading dialog.")
-                ensure_no_trade()
+                ensure_owned_wireless_trade(owner)
                 selected=tree.selection()
                 if len(selected)!=1:raise ValueError("Tap one Pokémon in the list first.")
                 offer=entries[int(selected[0])]
@@ -531,6 +536,9 @@ def open_dialog(parent):
                 selected_mode="true" if mode.get()=="True Trade" else "copy"
                 effect="Your "+name+" will leave this profile after a verified exchange." if selected_mode=="true" else "You will keep your "+name+"."
                 if not messagebox.askyesno("Trade "+name+"?",effect+" On your own Switch, choose Direct Corner → Become Leader. Check the offered Pokémon on Switch before confirming. Ready to trade?",parent=sheet.box):return
+                ensure_owned_wireless_trade(owner)
+                if context.profile is not profile or context.emulator is not emulator or snapshot(profile,emulator)!=before:
+                    raise ValueError("Save changed during confirmation; reopen the trading dialog.")
                 folder=prepare_export(profile.path,before,offer,checker,selected_mode)
                 state["folder"]=folder
                 state["locked_selection"]=int(selected[0])
@@ -640,6 +648,7 @@ def open_dialog(parent):
         sheet.box.bind("<Escape>",lambda _: (close(),"break")[1])
         sheet.wait()
     finally:
+        gui._wireless_trade_owner=None
         gui._celio_session_active=False
         gui.inputs_enabled=old
         emulator.set_inputs(0)
