@@ -41,6 +41,49 @@ class Controls(unittest.TestCase):
         for opt in ({"checker_available":False},{"automatic":True},{"queued":True}):
             self.assertFalse(gui.manual_direct_active(True,p,**{"checker_available":True,**opt}))
         self.assertTrue(gui.manual_direct_active(True,{**p,"mode":"starter"},checker_available=True))
+    def test_verified_result_action_copy(self):
+        for shiny in ("0","1"):
+            report={"shiny":shiny}
+            for mode in ("starter","wild"):
+                title,button,instruction=gui.verified_action_copy(report,mode,False,"Pikachu")
+                self.assertIn("Pikachu",title)
+                self.assertEqual("shiny" in title,shiny=="1")
+                self.assertTrue(button.startswith("Load"))
+                self.assertIn("save",instruction)
+                self.assertIn("choose your starter" if mode=="starter" else "catch",instruction)
+            _,button,instruction=gui.verified_action_copy(report,"wild",True,"Pikachu")
+            self.assertEqual(button,"Load & start auto-catch")
+            self.assertIn("automatically",instruction)
+
+    def test_verified_result_action_widget(self):
+        root=tk.Tk()
+        try:
+            root.geometry("760x480")
+            from responsive_ui import apply_design
+            apply_design(root,theme="gengar")
+            hits=[]
+            panel=gui.VerifiedResultAction(root,lambda:hits.append(True))
+            panel.grid(row=0,column=0,sticky="ew")
+            panel.hide()
+            root.update()
+            self.assertFalse(panel.winfo_manager())
+            panel.button.invoke()
+            self.assertEqual(hits,[])
+            panel.present(*gui.verified_action_copy({"shiny":"1"},"starter",False,"Charmander"))
+            root.update()
+            self.assertTrue(panel.winfo_ismapped())
+            self.assertEqual(panel.button.cget("text"),"Load shiny starter")
+            self.assertEqual(panel.button.grid_info()["sticky"],"ew")
+            panel.button.invoke()
+            self.assertEqual(hits,[True])
+            panel.busy();panel.button.invoke()
+            self.assertEqual(hits,[True])
+            panel.present(*gui.verified_action_copy({"shiny":"1"},"wild",True,"Oddish"))
+            self.assertEqual(panel.button.cget("text"),"Load & start auto-catch")
+            panel.hide();panel.button.invoke()
+            self.assertEqual(hits,[True])
+        finally:root.destroy()
+
     def test_installed_direct_rng_policy(self):
         opts=dict(shiny_only='1',auto_catch=False,automatic=False,queued=False,replay='',checker_available=True)
         for mode in ('starter','wild'):

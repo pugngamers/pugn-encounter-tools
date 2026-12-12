@@ -57,6 +57,49 @@ def validate_direct_request(mode, *, shiny_only, auto_catch, automatic, queued, 
         raise ValueError("Independent PKHeX companion is missing.")
 
 
+def verified_action_copy(report,mode,capture,species_name):
+    """Describe the next actual action, never claim an encounter is caught."""
+    shiny=report["shiny"]=="1"
+    title=f"Verified {'shiny ' if shiny else ''}{species_name} found!"
+    if capture:
+        action="Load & start auto-catch"
+        instruction="Tap below to load the encounter, then catch and save automatically."
+    elif mode=="starter":
+        action="Load shiny starter" if shiny else "Load verified starter"
+        instruction="Tap below to return to the game, then choose your starter and save."
+    else:
+        action="Load shiny encounter" if shiny else "Load verified encounter"
+        instruction="Tap below to return to the game, then catch the Pokémon and save."
+    return title,action,instruction
+
+
+class VerifiedResultAction(ttk.Frame):
+    """One explicit action for a verified result; no emulator or save access."""
+    def __init__(self,parent,command):
+        super().__init__(parent,padding=(4,3))
+        style=ttk.Style(self)
+        style.configure("HuntResult.TLabel",foreground=design_palette(self)["success"],
+                        font=("Segoe UI",13,"bold"))
+        self.columnconfigure(0,weight=1)
+        self.title=ttk.Label(self,style="HuntResult.TLabel",wraplength=320,justify="left")
+        self.title.grid(row=0,column=0,sticky="w")
+        self.instruction=ttk.Label(self,style="Intelligent.TLabel",wraplength=320,justify="left")
+        self.instruction.grid(row=1,column=0,sticky="w",pady=(2,4))
+        self.button=ttk.Button(self,style="Hunt.Primary.TButton",command=command,state="disabled")
+        self.button.grid(row=2,column=0,sticky="ew",pady=(0,2))
+    def present(self,title,action,instruction):
+        self.title.configure(text=title)
+        self.instruction.configure(text=instruction)
+        self.button.configure(text=action,state="normal")
+        self.grid()
+        self.button.focus_set()
+    def hide(self):
+        self.button.configure(state="disabled")
+        self.grid_remove()
+    def busy(self):
+        self.button.configure(state="disabled")
+
+
 def search_metrics(line,horizon,attempt_limit):
     """Parse actual native counters; ETA is for the frame ceiling, not a catch."""
     fields=dict(part.split("=",1) for part in line.split()[1:] if "=" in part)
@@ -1279,15 +1322,27 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                     from intelligent_hunt import verify_pkhex
                     verify_pkhex(result["pkhex"],result["out"],report)
                     checked=True
+                if ("--starter-direct" in result["args"] or "--wild-direct" in result["args"]) and (not checked or report.get("acquisition")!="direct_rng"):
+                    raise ValueError("Direct RNG target lacks independent verification.")
             except (OSError,ValueError,KeyError) as e:
                 run.configure(state="normal")
                 status.set(f"No verified exact target exported. Original game unchanged. {e}. Log: {result['log']}")
                 return
             result.update(data=data,report=report,pkhex_verified=checked)
-            status.set(("PKHeX verified · " if checked else "")+("Direct RNG (manipulated). " if report.get("acquisition")=="direct_rng" else "")+f"Verified {'shiny' if report['shiny']=='1' else 'competitive'} target! Species {report['species']}, {NATURES[int(report['nature'])]}, IV total {report['iv_total']}. "+("Automatically loading approved target." if result["auto_apply"] else "Choose Load to play or Close to keep the exported checkpoint."))
-            load.configure(state="normal")
+            status.set(("PKHeX verified · " if checked else "")+("Direct RNG (manipulated). " if report.get("acquisition")=="direct_rng" else "")+
+                       f"{NATURES[int(report['nature'])]} nature · IV total {report['iv_total']}. "+
+                       ("Automatically loading approved target." if result["auto_apply"] else "Not caught yet. Close keeps the exported checkpoint."))
             dashboard.set(f"Finished in {time.monotonic()-result['started']:.1f}s")
             if result["auto_apply"]:apply()
+            else:show_verified_action()
+        def show_verified_action():
+            report=result["report"]
+            species=by_index.get(int(report["species"]))
+            name=species.name if species is not None else "Pokémon"
+            metrics_panel.grid_remove()
+            buttons.grid_remove()
+            save_button.pack_forget()
+            verified_action.present(*verified_action_copy(report,result["mode"],result["settings"]["auto_catch"],name))
         def start():
             nonlocal process,log,repeat_authorized,queue_started
             try:
@@ -1324,7 +1379,7 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 metrics_text.set("Idle frames: — | Native attempts: —")
                 detail_text.set("")
                 dashboard.set("Preparing search")
-                load.configure(state="disabled")
+                verified_action.hide()
                 root=profile.path/"intelligent_hunts"
                 root.mkdir(exist_ok=True)
                 folder=Path(tempfile.mkdtemp(prefix="hunt-",dir=root))
@@ -1450,7 +1505,9 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 messagebox.showerror("Intelligent hunt",str(e),parent=win)
         def apply():
             nonlocal queue_handed_off
-            if "data" not in result:return
+            if "data" not in result or result.get("applying"):return
+            result["applying"]=True
+            verified_action.busy()
             try:
                 if context.emulator is not emulator or context.profile is not profile or context.bot_mode!="Manual" or emulator.get_frame_count()!=result["frame"] or bytes(emulator.get_save_state())!=result["source"]:
                     raise ValueError("The active checkpoint changed. Load the exported result manually instead.")
@@ -1529,6 +1586,10 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
                 except OSError:pass
                 status.set("Automatic/manual load stopped: "+str(e))
                 messagebox.showerror("Intelligent hunt",str(e),parent=win)
+            finally:
+                result["applying"]=False
+                if win.winfo_exists() and not result.get("auto_apply",False):
+                    show_verified_action()
         buttons=ttk.Frame(footer);buttons.grid(row=3,column=0,pady=(4,2),sticky="ew")
         run=ttk.Button(buttons,text="Start hunt",style="Hunt.Primary.TButton",command=start);run.pack(side="left",padx=3,fill="x",expand=True)
         queue_button=ttk.Button(buttons,text="Add to competitive queue",style="Touch.TButton",command=add_queue)
@@ -1538,8 +1599,11 @@ def open_dialog(parent, preset=None, automatic=False, queue_job=None, queue_run=
         values["mode"].trace_add("write",sync_queue_button)
         sync_queue_button()
         secondary=ttk.Frame(footer);secondary.grid(row=4,column=0,pady=(0,3))
-        load=ttk.Button(secondary,text="Load verified target",command=apply,state="disabled");load.pack(side="left",padx=3)
-        ttk.Button(secondary,text="Save preset",command=save_preset).pack(side="left",padx=3)
+        verified_action=VerifiedResultAction(footer,apply)
+        verified_action.grid(row=3,column=0,sticky="ew",pady=(2,3))
+        verified_action.hide()
+        save_button=ttk.Button(secondary,text="Save preset",command=save_preset)
+        save_button.pack(side="left",padx=3)
         ttk.Button(secondary,text="Cancel / Close",command=close).pack(side="left",padx=3)
         win.protocol("WM_DELETE_WINDOW",close)
         win.update_idletasks()

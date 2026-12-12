@@ -18,6 +18,7 @@ jobs:
       - run: /usr/bin/python3 -m unittest discover -s release_tests -p test_handheld_ui.py -v
       - run: /usr/bin/python3 -m unittest discover -s release_tests -p test_intelligent_controls.py -k direct -v
       - run: xvfb-run -a /usr/bin/python3 -m unittest discover -s release_tests -p test_intelligent_controls.py -k easy_advanced_and_shiny_state -v
+      - run: xvfb-run -a /usr/bin/python3 -m unittest discover -s release_tests -p test_intelligent_controls.py -k verified_result_action -v
       - run: /usr/bin/python3 -m py_compile app/touch_ui.py app/modules/gui/select_profile_screen.py app/modules/gui/create_profile_screen.py app/trade_workspace.py app/hunt_workspace.py app/responsive_ui.py app/modules/gui/__init__.py app/modules/gui/emulator_screen.py app/modules/gui/emulator_controls.py app/modules/gui/intelligent_hunt.py app/modules/gui/special_hunt.py app/wireless_trade.py
 
   windows-tk:
@@ -35,3 +36,4 @@ jobs:
       - run: python -m unittest discover -s release_tests -p test_handheld_ui.py -v
       - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -k direct -v
       - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -k easy_advanced_and_shiny_state -v
+      - run: python -m unittest discover -s release_tests -p test_intelligent_controls.py -k verified_result_action -v
