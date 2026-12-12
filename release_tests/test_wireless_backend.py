@@ -61,6 +61,38 @@ class BackendTests(unittest.TestCase):
                 self.assertTrue(proc.completed_exchange())
                 proc.log_path.write_text("[done] trade 1 complete\n")
                 self.assertFalse(proc.completed_exchange())
+    def test_completion_evidence_fails_closed(self):
+        confirmed=b"[  67.1s] Trade confirmed.\n"
+        done=b"[done] trade 1 complete\n"
+        closed=b"[  93.3s] Link closed.\n"
+        self.assertTrue(b.completion_evidence(confirmed+done+closed))
+        self.assertTrue(b.completion_evidence(b"Connecting\r\n"+confirmed+done+closed))
+        bad=[b"",confirmed+closed,done+confirmed+closed,confirmed+done,
+             confirmed+done+closed[:-1],confirmed+confirmed+done+closed,
+             confirmed+done+done+closed,confirmed+done+closed+closed,
+             confirmed+done.replace(b"1",b"2")+closed,
+             confirmed+done+closed+b"Trade cancelled by one side\n",
+             b"Declining the trade\n"+confirmed+done+closed,
+             confirmed+done+closed.replace(b"93.3",b"10.0"),
+             b"\xff\n"+confirmed+done+closed,
+             b"x"*(b.MAX_COMPLETION_LOG+1)+b"\n"]
+        for i,raw in enumerate(bad):
+            with self.subTest(case=i):self.assertFalse(b.completion_evidence(raw))
+    def test_forced_stop_cannot_report_success(self):
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp);exe=p/"pokeldn.exe";keys=p/"prod.keys"
+            for f in (exe,keys,p/"offer.pk3"):f.write_bytes(b"fixture")
+            with patch.object(b.subprocess,"Popen") as spawn:
+                child=spawn.return_value
+                child.poll.return_value=None
+                proc=b.TradeProcess(exe,p,keys,"COM5","firered")
+                child.terminate.side_effect=OSError("termination failed")
+                with self.assertRaises(OSError):proc.force_stop()
+                self.assertTrue(proc.stopping)
+                self.assertIsNotNone(proc.stop_at)
+                child.poll.return_value=0
+                proc.log_path.write_bytes(b"[  67.1s] Trade confirmed.\n[done] trade 1 complete\n[  93.3s] Link closed.\n")
+                self.assertFalse(proc.completed_exchange())
     def test_process_single_attempt_and_stop(self):
         with tempfile.TemporaryDirectory() as temp:
             p=Path(temp);exe=p/"pokeldn.exe";keys=p/"prod.keys"
